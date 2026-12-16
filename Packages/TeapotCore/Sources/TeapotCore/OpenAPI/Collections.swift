@@ -28,13 +28,18 @@ public struct CollectionsConfig: Codable, Hashable, Sendable {
         /// `nil` = first scheme of the spec's `security`; `"none"` = no auth.
         public var authScheme: String?
         public var authVariables: AuthVariables?
+        /// `Security.Auth` profile used for `oauth2` / `openIdConnect` schemes
+        /// (`Authorization: Bearer {{$auth.token("profile")}}`).
+        public var authProfile: String?
         /// Index into `servers`; `nil` = environment `baseUrl` when defined, else the first server.
         public var server: Int?
         public var serverVariables: [String: String]?
 
-        public init(authScheme: String? = nil, authVariables: AuthVariables? = nil, server: Int? = nil, serverVariables: [String: String]? = nil) {
+        public init(authScheme: String? = nil, authVariables: AuthVariables? = nil, authProfile: String? = nil,
+                    server: Int? = nil, serverVariables: [String: String]? = nil) {
             self.authScheme = authScheme
             self.authVariables = authVariables
+            self.authProfile = authProfile
             self.server = server
             self.serverVariables = serverVariables
         }

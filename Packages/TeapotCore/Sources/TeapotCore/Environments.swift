@@ -33,7 +33,11 @@ public struct EnvironmentSet: Hashable, Sendable {
         var shared: [String: String] = [:]
         for (name, value) in root {
             guard let dict = value as? [String: Any] else { continue }
-            let vars = dict.compactMapValues(stringify)
+            // `Security` (OAuth configurations) and `{"keychain": true}` references are not values.
+            let vars = dict.filter { key, value in
+                guard let obj = value as? [String: Any] else { return true }
+                return key != EnvironmentDocument.securityKey && obj["keychain"] == nil
+            }.compactMapValues(stringify)
             if name == sharedKey { shared = vars } else { envs[name] = vars }
         }
         return EnvironmentSet(environments: envs, shared: shared)

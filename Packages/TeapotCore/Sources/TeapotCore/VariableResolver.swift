@@ -15,6 +15,9 @@ public struct VariableResolver: Sendable {
     public var layers: [[String: String]]
     public var dynamic: DynamicVariables
     public var maxDepth = 8
+    /// Values for `$auth.token("id")` / `$auth.idToken("id")`, keyed by `AuthCall.key`
+    /// (fetched asynchronously before the request is built).
+    public var authValues: [String: String] = [:]
 
     public init(layers: [[String: String]], dynamic: DynamicVariables = DynamicVariables()) {
         self.layers = layers
@@ -39,6 +42,7 @@ public struct VariableResolver: Sendable {
     }
 
     public func lookup(_ name: String) -> String? {
+        if name.hasPrefix("$auth.") { return AuthCall(variable: name).flatMap { authValues[$0.key] } }
         if name.hasPrefix("$") { return dynamic.value(for: name) }
         for layer in layers { if let v = layer[name] { return v } }
         return nil

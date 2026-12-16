@@ -255,7 +255,7 @@ public struct OperationRequestGenerator: Sendable {
 
     /// Builds the request. `baseURL` is e.g. `{{baseUrl}}` or `https://api.example.com/v1`.
     public func generate(_ state: OperationFormState, baseURL: String, auth: OpenAPISecurityScheme? = nil,
-                         authVariables: AuthVariables = AuthVariables()) -> GeneratedRequest {
+                         authVariables: AuthVariables = AuthVariables(), authProfile: String? = nil) -> GeneratedRequest {
         var path = operation.path
         var query: [String] = []
         var headers: [HTTPHeader] = []
@@ -297,7 +297,8 @@ public struct OperationRequestGenerator: Sendable {
                 case .path: break
                 }
             case .oauth2, .openIdConnect:
-                headers.append(HTTPHeader(name: "Authorization", value: "Bearer {{\(authVariables.token)}}"))
+                let token = authProfile.map { "$auth.token(\"\($0)\")" } ?? authVariables.token
+                headers.append(HTTPHeader(name: "Authorization", value: "Bearer {{\(token)}}"))
             case .mutualTLS, .unknown:
                 break
             }

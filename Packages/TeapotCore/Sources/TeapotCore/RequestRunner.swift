@@ -48,15 +48,29 @@ public struct RunContext: Sendable {
     /// Selected environment (`$shared` + env + private overrides).
     public var environment: [String: String]
     public var settings: ExecutionSettings
+    /// Provides `{{$auth.token("id")}}` values (OAuth profiles of the selected environment).
+    public var auth: AuthTokenProviding?
+    /// Masks secrets in console output (OAuth tokens obtained during the run are added).
+    public var redactor: Redactor
 
     public init(file: HTTPFile, fileName: String = "request.http", baseDirectory: URL? = nil,
-                environment: [String: String] = [:], settings: ExecutionSettings = .init()) {
+                environment: [String: String] = [:], settings: ExecutionSettings = .init(),
+                auth: AuthTokenProviding? = nil, redactor: Redactor = Redactor()) {
         self.file = file
         self.fileName = fileName
         self.baseDirectory = baseDirectory
         self.environment = environment
         self.settings = settings
+        self.auth = auth
+        self.redactor = redactor
     }
+}
+
+/// An auth profile could not provide a token for a request.
+public struct AuthFailure: Error, CustomStringConvertible {
+    public var id: String
+    public var underlying: Error
+    public var description: String { "Auth \"\(id)\": \(underlying)" }
 }
 
 /// Runs requests with their scripts: pre-request scripts → loop expansion → for every
@@ -90,8 +104,10 @@ public actor RequestRunner {
     /// Runs one request (once, or once per loop iteration).
     public func run(_ def: HTTPRequestDefinition, context: RunContext, onResult: ResultHandler = { _ in }) async -> [ExchangeResult] {
         let state = ScriptState(environment: context.environment, globals: globals)
+        var redactor = context.redactor
+        var authValues: [String: String] = [:]
         state.substitute = { [unowned state] text in
-            self.resolver(state: state, context: context, extra: [:]).resolve(text).text
+            self.resolver(state: state, context: context, extra: [:], auth: [:]).resolve(text).text
         }
         defer { state.substitute = { $0 } }
 
@@ -105,6 +121,7 @@ public actor RequestRunner {
             if let error = outcome.error {
                 pending.error = "Pre-request script failed: \(error)"
                 pending.scriptError = error
+                pending.console = pending.console.map(redactor.redact)
                 await onResult(pending)
                 return [pending]
             }
@@ -133,9 +150,23 @@ public actor RequestRunner {
             }
             var extra = plan.pathValues
             extra.merge(plan.layer(for: i)) { _, new in new }
-            let builder = RequestBuilder(resolver: resolver(state: state, context: context, extra: extra),
-                                         baseDirectory: context.baseDirectory)
             do {
+                // `{{$auth.token("id")}}`: acquire / refresh tokens before building.
+                let plain = resolver(state: state, context: context, extra: extra, auth: [:])
+                for call in Self.authCalls(in: def, resolver: plain) where authValues[call.key] == nil {
+                    guard let auth = context.auth else {
+                        throw OAuthError.missingConfiguration("$auth.\(call.kind.rawValue)(\"\(call.id)\") needs a Security.Auth configuration")
+                    }
+                    do {
+                        let value = try await auth.value(for: call)
+                        authValues[call.key] = value
+                        redactor.add([value])
+                    } catch {
+                        throw AuthFailure(id: call.id, underlying: error)
+                    }
+                }
+                let builder = RequestBuilder(resolver: resolver(state: state, context: context, extra: extra, auth: authValues),
+                                             baseDirectory: context.baseDirectory)
                 var prepared = try builder.build(def)
                 for (name, value) in globals.headers.sorted(by: { $0.key < $1.key })
                 where !prepared.headers.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
@@ -160,6 +191,7 @@ public actor RequestRunner {
                 if Task.isCancelled { break }
                 item.error = String(describing: error)
             }
+            item.console = item.console.map(redactor.redact)
             results.append(item)
             await onResult(item)
         }
@@ -167,8 +199,9 @@ public actor RequestRunner {
     }
 
     /// request.variables > path expressions/loop values > file `@vars` > environment > globals.
-    nonisolated private func resolver(state: ScriptState, context: RunContext, extra: [String: String]) -> VariableResolver {
-        VariableResolver(
+    nonisolated private func resolver(state: ScriptState, context: RunContext, extra: [String: String],
+                                      auth: [String: String]) -> VariableResolver {
+        var r = VariableResolver(
             layers: [
                 extra,
                 state.requestVariables.mapValues(\.stringValue),
@@ -178,6 +211,28 @@ public actor RequestRunner {
             ],
             dynamic: dynamic
         )
+        r.authValues = auth
+        return r
+    }
+
+    /// `$auth.*` calls in the request, directly or one variable deep
+    /// (`Authorization: {{authHeader}}` with `authHeader = Bearer {{$auth.token("x")}}`).
+    static func authCalls(in def: HTTPRequestDefinition, resolver: VariableResolver) -> [AuthCall] {
+        var texts = [def.url] + def.headers.flatMap { [$0.name, $0.value] }
+        for part in def.body?.parts ?? [] { if case .text(let t) = part { texts.append(t) } }
+        var seen = Set<AuthCall>()
+        var out: [AuthCall] = []
+        func scan(_ text: String, depth: Int) {
+            for name in VariableResolver.variableNames(in: text) {
+                if let call = AuthCall(variable: name) {
+                    if seen.insert(call).inserted { out.append(call) }
+                } else if depth < 3, !name.hasPrefix("$"), let value = resolver.lookup(name) {
+                    scan(value, depth: depth + 1)
+                }
+            }
+        }
+        texts.forEach { scan($0, depth: 0) }
+        return out
     }
 
     private func runScript(_ script: RequestScript, context: RunContext, request: ScriptRequestContext,
