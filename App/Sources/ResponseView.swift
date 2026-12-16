@@ -6,19 +6,24 @@ struct ResponseView: View {
     @Environment(Workspace.self) private var workspace
 
     enum Tab: String, CaseIterable, Identifiable {
-        case body = "Body", headers = "Headers", raw = "Raw"
+        case body = "Body", headers = "Headers", raw = "Raw", tests = "Tests", console = "Console"
         var id: String { rawValue }
     }
 
-    @State private var tab: Tab = .body
+    // `-TeapotResponseTab Tests` preselects a tab (used for screenshots).
+    @State private var tab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "TeapotResponseTab") ?? "") ?? .body
     @State private var pretty = true
 
     var body: some View {
         VStack(spacing: 0) {
-            if let response = workspace.response {
-                summary(response)
+            if workspace.results.count > 1 {
+                IterationsList()
                 Divider()
-                content(response)
+            }
+            if let result = workspace.selectedResult {
+                header(result)
+                Divider()
+                content(result)
             } else if let error = workspace.runError {
                 ContentUnavailableView {
                     Label("Request failed", systemImage: "exclamationmark.triangle")
@@ -31,64 +36,56 @@ struct ResponseView: View {
                 ContentUnavailableView(
                     "No response yet",
                     systemImage: "cup.and.saucer",
-                    description: Text("Run a request with ⌘↩ or the ▶ marker in the gutter.")
+                    description: Text("Run a request with ⌘↩, the ▶ marker in the gutter, or all requests with ⇧⌘↩.")
                 )
             }
         }
         .frame(minWidth: 320)
         .overlay(alignment: .top) {
-            if workspace.isRunning && workspace.response != nil {
+            if workspace.isRunning && !workspace.results.isEmpty {
                 ProgressView().progressViewStyle(.linear).frame(height: 2)
             }
         }
     }
 
-    private func summary(_ r: HTTPResponseRecord) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Text("\(r.statusCode) \(r.reasonPhrase)")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Theme.statusColor(r.statusCode))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .glassEffect(.regular.tint(Theme.statusColor(r.statusCode).opacity(0.25)), in: .capsule)
-                Label(Format.duration(r.duration), systemImage: "clock")
-                    .help("Total time")
-                Label(Format.size(r.totalSize), systemImage: "arrow.down.circle")
-                    .help("Body \(Format.size(r.bodySize)) + headers \(Format.size(r.headersSize))")
-                if !r.redirects.isEmpty {
-                    Label("\(r.redirects.count)", systemImage: "arrow.triangle.turn.up.right.diamond")
-                        .help("Redirects:\n" + r.redirects.map(\.absoluteString).joined(separator: "\n"))
-                }
-                Spacer()
-                Button("Copy as cURL") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(r.request.curlCommand, forType: .string)
-                }
-                .buttonStyle(.link)
-            }
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .labelStyle(.titleAndIcon)
+    // MARK: Header
 
+    private func header(_ result: ExchangeResult) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let r = result.response {
+                summary(r)
+            } else if let error = result.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .font(.callout)
+                    .textSelection(.enabled)
+                    .lineLimit(4)
+            }
+            if let scriptError = result.scriptError, result.response != nil {
+                Label("Response handler: \(scriptError.description)", systemImage: "curlybraces")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+                    .help(scriptError.description)
+            }
             HStack {
                 Picker("Response view", selection: $tab) {
                     ForEach(Tab.allCases) { t in
-                        Text(t == .headers ? "Headers \(r.headers.count)" : t.rawValue).tag(t)
+                        Text(title(for: t, result: result)).tag(t)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
                 Spacer()
-                if tab == .body, r.isJSON {
+                if tab == .body, result.response?.isJSON == true {
                     Toggle("Pretty", isOn: $pretty)
                         .toggleStyle(.switch)
                         .controlSize(.mini)
                 }
             }
-            if !r.request.unresolvedVariables.isEmpty {
-                Label("Unresolved: " + r.request.unresolvedVariables.joined(separator: ", "), systemImage: "exclamationmark.triangle.fill")
+            if let unresolved = result.prepared?.unresolvedVariables, !unresolved.isEmpty {
+                Label("Unresolved: " + unresolved.joined(separator: ", "), systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
@@ -97,17 +94,69 @@ struct ResponseView: View {
         .padding(.vertical, 10)
     }
 
-    @ViewBuilder
-    private func content(_ r: HTTPResponseRecord) -> some View {
-        switch tab {
-        case .body:
-            if r.isJSON, pretty, let formatted = JSONFormatter.prettyPrint(r.body) {
-                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false)
-            } else if r.body.isEmpty {
-                ContentUnavailableView("Empty body", systemImage: "doc")
-            } else {
-                CodeEditor(text: .constant(r.bodyText), mode: r.isJSON ? .json : .plain, isEditable: false)
+    private func summary(_ r: HTTPResponseRecord) -> some View {
+        HStack(spacing: 12) {
+            StatusPill(code: r.statusCode, text: "\(r.statusCode) \(r.reasonPhrase)")
+            Label(Format.duration(r.duration), systemImage: "clock")
+                .help("Total time")
+            Label(Format.size(r.totalSize), systemImage: "arrow.down.circle")
+                .help("Body \(Format.size(r.bodySize)) + headers \(Format.size(r.headersSize))")
+            if !r.redirects.isEmpty {
+                Label("\(r.redirects.count)", systemImage: "arrow.triangle.turn.up.right.diamond")
+                    .help("Redirects:\n" + r.redirects.map(\.absoluteString).joined(separator: "\n"))
             }
+            Spacer()
+            Button("Copy as cURL") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(r.request.curlCommand, forType: .string)
+            }
+            .buttonStyle(.link)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .labelStyle(.titleAndIcon)
+    }
+
+    /// Tests and Console aggregate the whole run; Body / Headers / Raw show the selected exchange.
+    private func title(for tab: Tab, result: ExchangeResult) -> String {
+        switch tab {
+        case .headers:
+            return result.response.map { "Headers \($0.headers.count)" } ?? "Headers"
+        case .tests:
+            let all = workspace.results.flatMap(\.tests)
+            guard !all.isEmpty else { return "Tests" }
+            let failed = all.filter { !$0.passed }.count
+            return failed == 0 ? "Tests ✓\(all.count)" : "Tests ✓\(all.count - failed) ✗\(failed)"
+        case .console:
+            let n = workspace.results.reduce(0) { $0 + $1.console.count }
+            return n == 0 ? "Console" : "Console \(n)"
+        default:
+            return tab.rawValue
+        }
+    }
+
+    // MARK: Content
+
+    @ViewBuilder
+    private func content(_ result: ExchangeResult) -> some View {
+        switch tab {
+        case .body, .headers, .raw:
+            if let r = result.response {
+                responseContent(r)
+            } else {
+                ContentUnavailableView("No response", systemImage: "exclamationmark.triangle",
+                                       description: Text(result.error ?? "The request was not sent."))
+            }
+        case .tests:
+            TestsList()
+        case .console:
+            ConsoleList()
+        }
+    }
+
+    @ViewBuilder
+    private func responseContent(_ r: HTTPResponseRecord) -> some View {
+        switch tab {
         case .headers:
             Table(r.headers.enumerated().map { IndexedHeader(id: $0.offset, header: $0.element) }) {
                 TableColumn("Name") { Text($0.header.name).foregroundStyle(Color(nsColor: Theme.headerName)) }
@@ -117,6 +166,201 @@ struct ResponseView: View {
             .font(.system(size: 12, design: .monospaced))
         case .raw:
             CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false)
+        default:
+            if r.isJSON, pretty, let formatted = JSONFormatter.prettyPrint(r.body) {
+                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false)
+            } else if r.body.isEmpty {
+                ContentUnavailableView("Empty body", systemImage: "doc")
+            } else {
+                CodeEditor(text: .constant(r.bodyText), mode: r.isJSON ? .json : .plain, isEditable: false)
+            }
+        }
+    }
+}
+
+private struct StatusPill: View {
+    let code: Int
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .foregroundStyle(Theme.statusColor(code))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .glassEffect(.regular.tint(Theme.statusColor(code).opacity(0.25)), in: .capsule)
+    }
+}
+
+extension ExchangeResult {
+    /// "#3 · 409 Conflict" for loop iterations, "Login · 200 OK" (or "Login #2 · …") for Run All.
+    func label(includeName: Bool) -> String {
+        let status = response.map { "\($0.statusCode) \($0.reasonPhrase)" } ?? "Error"
+        let number = iteration.map { "#\($0 + 1)" }
+        let head = includeName ? [requestName, number].compactMap { $0 }.joined(separator: " ") : (number ?? requestName)
+        return "\(head) · \(status)"
+    }
+}
+
+/// Iterations of a loop (or requests of Run All); selecting one shows its response.
+private struct IterationsList: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        @Bindable var workspace = workspace
+        let distinctRequests = Set(workspace.results.map(\.requestIndex)).count
+        let includeName = workspace.isRunAll || distinctRequests > 1
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(includeName ? "Requests" : "Iterations")
+                    .font(.headline)
+                Text("\(workspace.results.count)")
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Spacer()
+                Text("\(workspace.okCount) ok")
+                    .foregroundStyle(Theme.statusColor(200))
+                Text("·").foregroundStyle(.tertiary)
+                Text("\(workspace.failedCount) failed")
+                    .foregroundStyle(workspace.failedCount > 0 ? Theme.statusColor(500) : .secondary)
+                if workspace.isRunning {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            .font(.callout)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+
+            List(selection: $workspace.selectedResultID) {
+                ForEach(workspace.results) { result in
+                    HStack(spacing: 8) {
+                        Image(systemName: result.isSuccess ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .foregroundStyle(result.isSuccess ? Theme.statusColor(200) : Theme.statusColor(500))
+                        Text(result.label(includeName: includeName))
+                            .font(.system(size: 12, design: .monospaced))
+                            .lineLimit(1)
+                        if !result.loopValues.isEmpty {
+                            Text(result.loopValues.joined(separator: ", "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        Spacer(minLength: 4)
+                        if !result.tests.isEmpty {
+                            Text("\(result.passedTests)/\(result.tests.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(result.failedTests > 0 ? Theme.statusColor(500) : .secondary)
+                                .help("Tests passed")
+                        }
+                        if let r = result.response {
+                            Text(Format.duration(r.duration))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tag(result.id)
+                    .help(result.iteration.map { "request.iteration() = \($0)" } ?? result.requestName)
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .frame(height: min(CGFloat(workspace.results.count) * 26 + 8, 190))
+        }
+    }
+}
+
+/// `client.test` results of the whole run, grouped per exchange when there are several.
+private struct TestsList: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        let groups = workspace.results.filter { !$0.tests.isEmpty }
+        if groups.isEmpty {
+            ContentUnavailableView("No tests", systemImage: "checklist",
+                                   description: Text("Add client.test(\"name\", () => { … }) to a response handler."))
+        } else {
+            let includeName = workspace.isRunAll || Set(workspace.results.map(\.requestIndex)).count > 1
+            List {
+                ForEach(groups) { result in
+                    Section {
+                        ForEach(result.tests) { test in
+                            TestRow(test: test)
+                        }
+                    } header: {
+                        if groups.count > 1 || result.iteration != nil {
+                            Text(result.label(includeName: includeName))
+                        }
+                    }
+                }
+            }
+            .listStyle(.inset)
+        }
+    }
+}
+
+private struct TestRow: View {
+    let test: TestResult
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: test.passed ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                .foregroundStyle(test.passed ? Theme.statusColor(200) : Theme.statusColor(500))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(test.name)
+                if let message = test.message, !test.passed {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(Theme.statusColor(500))
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer()
+            Text(Format.duration(test.duration))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+    }
+}
+
+/// `client.log` output, loop warnings and script errors of the whole run.
+private struct ConsoleList: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        let groups = workspace.results.filter { !$0.console.isEmpty }
+        if groups.isEmpty {
+            ContentUnavailableView("Console is empty", systemImage: "terminal",
+                                   description: Text("client.log(…) output and script errors appear here."))
+        } else {
+            let includeName = workspace.isRunAll || Set(workspace.results.map(\.requestIndex)).count > 1
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 3) {
+                    ForEach(groups) { result in
+                        if groups.count > 1 || result.iteration != nil {
+                            Text(result.label(includeName: includeName))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 6)
+                        }
+                        ForEach(result.console) { line in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                switch line.kind {
+                                case .log: Text("›").foregroundStyle(.tertiary)
+                                case .warning: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                                case .error: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                                }
+                                Text(line.text)
+                                    .foregroundStyle(line.kind == .error ? .red : .primary)
+                                    .textSelection(.enabled)
+                            }
+                            .font(.system(size: 12, design: .monospaced))
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(14)
+            }
         }
     }
 }

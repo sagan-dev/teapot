@@ -61,7 +61,7 @@ private struct RequestBar: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 0.5))
 
             if workspace.isRunning {
-                Button("Cancel", systemImage: "stop.fill") { workspace.cancelRun() }
+                Button("Stop", systemImage: "stop.fill") { workspace.cancelRun() }
                     .buttonStyle(.glass)
                     .controlSize(.large)
             } else {
@@ -112,8 +112,8 @@ private struct StatusBar: View {
             if let r = workspace.currentRequest {
                 Text(r.displayName).lineLimit(1)
                 if !r.preRequestScripts.isEmpty || !r.responseHandlers.isEmpty {
-                    Label("scripts run in M2", systemImage: "curlybraces")
-                        .help("Pre-request and response-handler scripts are parsed but not executed yet.")
+                    Label(Self.scriptSummary(r), systemImage: "curlybraces")
+                        .help("Scripts run in JavaScriptCore: pre-request before sending, response handlers after every response.")
                 }
             }
             if let d = file.parsed.diagnostics.first {
@@ -128,5 +128,12 @@ private struct StatusBar: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .frame(height: 24)
+    }
+
+    static func scriptSummary(_ r: HTTPRequestDefinition) -> String {
+        var parts: [String] = []
+        if !r.preRequestScripts.isEmpty { parts.append("pre-request") }
+        if !r.responseHandlers.isEmpty { parts.append(r.responseHandlers.count == 1 ? "handler" : "\(r.responseHandlers.count) handlers") }
+        return parts.joined(separator: " + ")
     }
 }

@@ -32,7 +32,10 @@ struct TeapotApp: App {
             CommandMenu("Request") {
                 Button("Run Request at Cursor") { workspace.runAtCursor() }
                     .keyboardShortcut(.return, modifiers: .command)
-                Button("Cancel Request") { workspace.cancelRun() }
+                Button("Run All Requests in File") { workspace.runAllInFile() }
+                    .keyboardShortcut(.return, modifiers: [.command, .shift])
+                    .disabled(workspace.selectedFile == nil || workspace.isRunning)
+                Button("Stop") { workspace.cancelRun() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!workspace.isRunning)
                 Divider()
@@ -45,6 +48,9 @@ struct TeapotApp: App {
                     }
                 }
                 .keyboardShortcut("c", modifiers: [.command, .option])
+                Divider()
+                Button("Clear Global Variables") { workspace.clearGlobals() }
+                    .help("Removes all client.global values and headers of this folder")
             }
         }
 

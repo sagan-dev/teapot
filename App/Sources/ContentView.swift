@@ -47,10 +47,18 @@ struct ContentView: View {
             EnvironmentPicker()
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
-        ToolbarItem(placement: .primaryAction) {
-            Button("Run", systemImage: "play.fill") { workspace.runAtCursor() }
-                .disabled(workspace.currentRequest == nil || workspace.isRunning)
-                .help("Run request under cursor (⌘↩)")
+        ToolbarItemGroup(placement: .primaryAction) {
+            if workspace.isRunning {
+                Button("Stop", systemImage: "stop.fill") { workspace.cancelRun() }
+                    .help("Stop the running request, loop or Run All (⌘.)")
+            } else {
+                Button("Run", systemImage: "play.fill") { workspace.runAtCursor() }
+                    .disabled(workspace.currentRequest == nil)
+                    .help("Run request under cursor (⌘↩)")
+                Button("Run All", systemImage: "forward.fill") { workspace.runAllInFile() }
+                    .disabled(workspace.selectedFile?.parsed.requests.isEmpty ?? true)
+                    .help("Run all requests in this file, in order (⇧⌘↩)")
+            }
         }
     }
 }

@@ -62,7 +62,7 @@ public struct RunContext: Sendable {
 /// Runs requests with their scripts: pre-request scripts → loop expansion → for every
 /// iteration build, send and run response handlers. Globals persist in `globals`.
 public actor RequestRunner {
-    public let globals: GlobalVariableStore
+    nonisolated public let globals: GlobalVariableStore
     private let executor: HTTPExecutor
     private let engine: ScriptEngine
     private let dynamic: DynamicVariables

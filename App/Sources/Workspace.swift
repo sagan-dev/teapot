@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Observation
 import TeapotCore
@@ -90,15 +91,30 @@ final class Workspace {
     /// Bumped to ask the editor to move the caret to a line (e.g. sidebar click).
     private(set) var revealRequest: (line: Int, token: Int)?
 
-    // Response state
-    private(set) var response: HTTPResponseRecord?
-    private(set) var responseRequestTitle: String?
+    // Run state: one entry per HTTP exchange (a request, a loop iteration, or each
+    // request of "Run All").
+    private(set) var results: [ExchangeResult] = []
+    var selectedResultID: ExchangeResult.ID?
+    private(set) var runTitle: String?
+    private(set) var isRunAll = false
     private(set) var runError: String?
     private(set) var isRunning = false
     private(set) var history: [HistoryEntry] = []
     @ObservationIgnored private var runTask: Task<Void, Never>?
+    @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private let executor = HTTPExecutor()
+    @ObservationIgnored private var runner: RequestRunner
     @ObservationIgnored private var accessedURL: URL?
+
+    /// The exchange shown in Body / Headers / Raw.
+    var selectedResult: ExchangeResult? {
+        results.first { $0.id == selectedResultID } ?? results.first
+    }
+
+    var response: HTTPResponseRecord? { selectedResult?.response }
+
+    var okCount: Int { results.filter(\.isSuccess).count }
+    var failedCount: Int { results.count - okCount }
 
     private enum Keys {
         static let bookmark = "folderBookmark"
@@ -110,6 +126,23 @@ final class Workspace {
     init() {
         UserDefaults.standard.register(defaults: [Keys.followRedirects: true, Keys.timeout: 30.0])
         selectedEnvironment = UserDefaults.standard.string(forKey: Keys.environment)
+        runner = RequestRunner(globals: GlobalVariableStore(), executor: executor)
+    }
+
+    /// `client.global` values of the opened folder (persisted in Application Support).
+    var globals: GlobalVariableStore { runner.globals }
+
+    /// Globals are kept per folder, outside the folder itself (never in the user's repo).
+    static func globalsURL(for folder: URL) -> URL {
+        let key = SHA256.hash(data: Data(folder.standardizedFileURL.path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return URL.applicationSupportDirectory
+            .appendingPathComponent("Globals", isDirectory: true)
+            .appendingPathComponent("\(folder.lastPathComponent)-\(key).json")
+    }
+
+    func clearGlobals() {
+        globals.clearAll()
+        globals.save()
     }
 
     var selectedFile: HTTPFileDocument? {
@@ -128,7 +161,7 @@ final class Workspace {
     var resolver: VariableResolver {
         VariableResolver(
             fileVariables: selectedFile?.parsed.variables ?? [:],
-            environment: environments.variables(for: selectedEnvironment)
+            environment: environments.variables(for: selectedEnvironment).merging(globals.stringValues) { env, _ in env }
         )
     }
 
@@ -164,9 +197,13 @@ final class Workspace {
         guard let bundled = Bundle.main.url(forResource: "samples", withExtension: nil) else { return }
         let fm = FileManager.default
         let target = URL.applicationSupportDirectory.appendingPathComponent("Samples", isDirectory: true)
-        if !fm.fileExists(atPath: target.path) {
-            try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? fm.copyItem(at: bundled, to: target)
+        try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+        // Copy files that are missing (new samples), never overwrite the user's edits.
+        for name in (try? fm.contentsOfDirectory(atPath: bundled.path)) ?? [] {
+            let dest = target.appendingPathComponent(name)
+            if !fm.fileExists(atPath: dest.path) {
+                try? fm.copyItem(at: bundled.appendingPathComponent(name), to: dest)
+            }
         }
         open(folder: target, saveBookmark: true)
     }
@@ -175,6 +212,9 @@ final class Workspace {
         accessedURL?.stopAccessingSecurityScopedResource()
         accessedURL = url.startAccessingSecurityScopedResource() ? url : nil
         folderURL = url
+        runTask?.cancel()
+        results = []
+        runner = RequestRunner(globals: GlobalVariableStore(fileURL: Self.globalsURL(for: url)), executor: executor)
         if saveBookmark {
             let data = (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
                 ?? (try? url.bookmarkData())
@@ -261,43 +301,75 @@ final class Workspace {
     }
 
     func run(_ request: HTTPRequestDefinition, in file: HTTPFileDocument) {
+        start(title: "\(request.method) \(request.displayName)", runAll: false, file: file) { runner, context, onResult in
+            await runner.run(request, context: context, onResult: onResult)
+        }
+    }
+
+    /// Runs every request of the selected file in order (⇧⌘↩), sharing globals between them.
+    func runAllInFile() {
+        guard let file = selectedFile, !file.parsed.requests.isEmpty else {
+            runError = "The file has no requests."
+            return
+        }
+        start(title: "Run all · \(file.name)", runAll: true, file: file) { runner, context, onResult in
+            await runner.runAll(context: context, onResult: onResult)
+        }
+    }
+
+    private func start(
+        title: String, runAll: Bool, file: HTTPFileDocument,
+        body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
+    ) {
         runTask?.cancel()
+        file.saveNow()
         runError = nil
+        results = []
+        selectedResultID = nil
+        isRunAll = runAll
         isRunning = true
-        responseRequestTitle = "\(request.method) \(request.displayName)"
-        let builder = RequestBuilder(
-            resolver: VariableResolver(fileVariables: file.parsed.variables, environment: environments.variables(for: selectedEnvironment)),
-            baseDirectory: file.url.deletingLastPathComponent()
+        runTitle = title
+        let context = RunContext(
+            file: file.parsed, fileName: file.name, baseDirectory: file.url.deletingLastPathComponent(),
+            environment: environments.variables(for: selectedEnvironment), settings: settings
         )
-        let settings = settings
+        let runner = runner
+        let fileURL = file.url
+        let id = UUID()
+        runID = id
+        let sink: RequestRunner.ResultHandler = { [weak self] result in
+            await self?.append(result, fileURL: fileURL, runID: id)
+        }
         runTask = Task { [weak self] in
-            guard let self else { return }
-            defer { self.isRunning = false }
-            do {
-                let prepared = try builder.build(request)
-                let result = try await executor.execute(prepared, settings: settings)
-                guard !Task.isCancelled else { return }
-                response = result
-                record(request, file: file, status: result.statusCode)
-            } catch is CancellationError {
-            } catch {
-                guard !Task.isCancelled else { return }
-                response = nil
-                runError = String(describing: error)
-                record(request, file: file, status: nil)
-            }
+            let final = await body(runner, context, sink)
+            guard let self, !Task.isCancelled, runID == id else { return }
+            isRunning = false
+            // Jump to the first failure so a red iteration is visible right away.
+            if final.count > 1, let failed = final.first(where: { !$0.isSuccess }) { selectedResultID = failed.id }
+            if final.isEmpty { runError = "Nothing was sent." }
+        }
+    }
+
+    private func append(_ result: ExchangeResult, fileURL: URL, runID id: UUID) {
+        guard isRunning, runID == id else { return }
+        results.append(result)
+        if selectedResultID == nil { selectedResultID = result.id }
+        // One history entry per request; a loop shows its worst status so far.
+        let status = result.response?.statusCode
+        if result.iteration ?? 0 > 0, let first = history.first, first.fileURL == fileURL, first.requestIndex == result.requestIndex {
+            let worst = [first.status, status].compactMap { $0 }.max()
+            history[0] = HistoryEntry(method: first.method, title: first.title, status: status == nil ? nil : worst,
+                                      fileURL: fileURL, requestIndex: first.requestIndex)
+        } else {
+            history.insert(HistoryEntry(method: result.method, title: result.requestName, status: status,
+                                        fileURL: fileURL, requestIndex: result.requestIndex), at: 0)
+            if history.count > 20 { history.removeLast(history.count - 20) }
         }
     }
 
     func cancelRun() {
         runTask?.cancel()
         isRunning = false
-    }
-
-    private func record(_ request: HTTPRequestDefinition, file: HTTPFileDocument, status: Int?) {
-        history.insert(HistoryEntry(method: request.method, title: request.displayName, status: status,
-                                    fileURL: file.url, requestIndex: request.index), at: 0)
-        if history.count > 20 { history.removeLast(history.count - 20) }
     }
 
     /// Runs a request by name once the folder is loaded (used for demo screenshots).

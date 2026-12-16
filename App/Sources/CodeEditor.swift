@@ -149,9 +149,26 @@ struct CodeEditor: NSViewRepresentable {
             }
             let lineRange = ns.lineRange(for: NSRange(location: min(loc, ns.length), length: 0))
             textView.setSelectedRange(NSRange(location: lineRange.location, length: 0))
-            textView.scrollRangeToVisible(lineRange)
+            // Scroll to the start of the line only: the full line range (with its newline) spans the
+            // unbounded container width and would scroll the editor horizontally.
+            textView.scrollRangeToVisible(NSRange(location: lineRange.location, length: 0))
             textView.showFindIndicator(for: NSRange(location: lineRange.location, length: max(0, lineRange.length - 1)))
             textView.window?.makeFirstResponder(textView)
+            // The caret is at column 1, so keep the editor scrolled fully left (also after the
+            // split view settles its widths on first layout).
+            let resetX = { [weak textView] in
+                guard let scroll = textView?.enclosingScrollView else { return }
+                let clip = scroll.contentView
+                // The leftmost legal origin is not always 0 (the gutter ruler acts as an inset).
+                var leftmost = clip.bounds
+                leftmost.origin.x = -100_000
+                let x = clip.constrainBoundsRect(leftmost).origin.x
+                guard clip.bounds.origin.x != x else { return }
+                clip.scroll(to: NSPoint(x: x, y: clip.bounds.origin.y))
+                scroll.reflectScrolledClipView(clip)
+            }
+            resetX()
+            DispatchQueue.main.async { resetX() }
         }
 
         func highlight() {
