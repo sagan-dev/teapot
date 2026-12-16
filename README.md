@@ -4,7 +4,7 @@ A native HTTP client for macOS (iPadOS later) that speaks the JetBrains HTTP Cli
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
-![M3: an OpenAPI operation as a generated form](docs/m3-form.png)
+![M4: Environments & Variables with a Keychain secret](docs/m4-variables.png)
 
 ## Requirements
 
@@ -18,7 +18,8 @@ locks them into a database.
 |---|---|---|---|
 | [Yams](https://github.com/jpsim/Yams) | 6.x (resolved 6.4.1) | MIT (bundles libyaml, MIT) | Reading YAML OpenAPI specs |
 
-Everything else uses Apple frameworks (Foundation, SwiftUI, JavaScriptCore, CryptoKit).
+Everything else uses Apple frameworks (Foundation, SwiftUI, JavaScriptCore, CryptoKit,
+Security, Network, AuthenticationServices).
 JSON specs are read by TeapotCore's own order-preserving parser.
 
 ## Build & run
@@ -84,6 +85,20 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
       OperationSearch.swift       token search across collections
       StructuralDiff.swift        example vs actual: missing / extra / type mismatch
       Collections.swift           .teapot/collections.json, spec file discovery
+    Variables/
+      OrderedJSON.swift           order-preserving JSON for editing env files in place
+      EnvironmentStore.swift      env documents, Keychain references, write-back, Security.Auth merge
+      SecretStore.swift           SecretStore protocol, Keychain and in-memory stores
+      VariableCatalog.swift       every variable with its sources and the winning value
+      Redactor.swift              masking of credential headers and secret values
+    Auth/
+      AuthConfig.swift            JetBrains Security.Auth profiles, $auth.token / $auth.idToken
+      OAuthClient.swift           token endpoint grants, PKCE, discovery, device flow
+      AuthManager.swift           token cache (Keychain), refresh, sign-in orchestration
+      LoopbackRedirectServer.swift  http://127.0.0.1 redirect listener (RFC 8252)
+    JWT/
+      JWT.swift                   JWS decode, time claims, JWE detection, token finder
+      JWTVerifier.swift           HS/RS/PS/ES verification, PEM / JWK / JWKS keys
   Tests/TeapotCoreTests/          Swift Testing suites + local NWListener test server
 App/
   Sources/                        SwiftUI macOS app
@@ -99,10 +114,14 @@ App/
     SchemaForm.swift              Form tab generated from parameters and the body schema
     OperationTabs.swift           Params / Headers tables, Auth, Body, Examples (+ compare with actual)
     ZebraTable.swift              the shared table style (zebra rows, vertical separators)
+    Workspace+Variables.swift     variables editing, Keychain moves, auth profiles, ASWebAuthenticationSession
+    VariablesView.swift           Environments & Variables window
+    AuthProfilesView.swift        Auth Profiles window (status, sign in / refresh / sign out, device code)
+    JWTInspectorView.swift        JWT Inspector window and the response JWT tab
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
     Theme.swift                   colours from the Figma file, formatting helpers
   Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
-samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, env files,
+samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, auth.http, env files,
                                   teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml
 docs/roadmap.md                   M2–M6
 ```
@@ -116,10 +135,10 @@ docs/roadmap.md                   M2–M6
   exact range of its request line, which the editor uses for gutter Run markers
   and for "run request under cursor".
 - **Variables** resolve in this order: dynamic (`$uuid`, `$timestamp`,
-  `$isoTimestamp`, `$randomInt`, `$random.*`, `$env.NAME`) → loop value of the
+  `$isoTimestamp`, `$randomInt`, `$random.*`, `$env.NAME`, `$auth.*`) → loop value of the
   current iteration → `request.variables` set by the pre-request script → in-place
-  `@var` of the file → selected environment (private file merged over public, over
-  `$shared`) → `client.global`.
+  `@var` of the file → selected environment (private env incl. Keychain → env.json →
+  private `$shared` → `$shared`) → `client.global`.
   Values may reference other variables (bounded recursion). Unresolved variables
   in the URL stop the request; elsewhere they are sent as-is and reported.
 - **Execution** uses an ephemeral `URLSession` (cookies kept for the app session,
@@ -131,8 +150,8 @@ docs/roadmap.md                   M2–M6
   ruler with clickable Run markers, caret-line tracking and programmatic caret
   moves are first-class in AppKit and still awkward/expensive in `TextEditor`.
   The tokenizer lives in TeapotCore so a UITextView editor on iPad can share it.
-- **Sandbox**: the app is sandboxed (`network.client`,
-  `files.user-selected.read-write`). The opened folder is remembered with a
+- **Sandbox**: the app is sandboxed (`network.client`, `network.server` for the
+  loopback OAuth redirect listener, `files.user-selected.read-write`). The opened folder is remembered with a
   security-scoped bookmark. ATS allows arbitrary loads — an HTTP client has to
   reach plain-http and local servers.
 - **Files** autosave 0.8 s after the last edit (and on ⌘S / quit); the folder is
@@ -290,8 +309,139 @@ from validating the JSON body against the documented response schema of that sta
 | Parameters in path / query / header / cookie, `style` + `explode` (matrix, label, form, simple, spaceDelimited, pipeDelimited, deepObject), `allowReserved`, `content` (sent as JSON) | ✅ |
 | Request bodies: JSON (`+json`), `application/x-www-form-urlencoded`, `multipart/form-data` (fields; binary parts as file references), others as raw text | ✅ (`encoding` objects ignored) |
 | Responses per status (`200`, `4XX`, `default`) and content type, incl. `application/problem+json` | ✅ |
-| Security schemes: http basic / bearer, apiKey (header / query / cookie), oauth2 (flows parsed), openIdConnect (parsed) | ✅ (OAuth / OIDC sign-in in M4) |
+| Security schemes: http basic / bearer, apiKey (header / query / cookie), oauth2, openIdConnect | ✅ (OAuth / OIDC through auth profiles, M4) |
 | `callbacks`, `links`, `webhooks`, response headers' schemas, XML | ❌ ignored |
+
+## Variables, secrets and auth (M4)
+
+![M4: JWT inspector](docs/m4-jwt.png)
+
+### Environments & Variables (⌥⌘E)
+
+A window that lists every variable a request sees in the chosen environment: **Name |
+Value | Source | Scope**, in the shared zebra-table style. *Source* is `env.json`,
+`private.env.json`, `Keychain` / `iCloud Keychain`, `client.global` or `file @var`; a `+N`
+badge means the value overrides N other definitions, and the inspector on the right
+shows the whole resolution chain (which one *wins*, which are *overridden*).
+
+- Values are edited in place (Return or leaving the cell saves). *+ Variable* asks for
+  the environment and the store (env.json, private env, Keychain, iCloud Keychain);
+  *+ Environment* adds an empty environment.
+- Changes are written back to the right file with the original key order and 2-space
+  indentation (`OrderedJSON`); other keys and the `Security` section are untouched.
+- Secrets (Keychain and private-file values) are masked; the eye button / context
+  menu reveals them.
+- **Unresolved** `{{names}}` of the current `.http` file are listed with *Create*.
+- `client.global` values are shown and can be cleared one by one or all at once.
+
+### Secrets model
+
+- A variable marked secret lives in the Keychain: `kSecClassGenericPassword`, service
+  `dev.sagan.teapot`, account `<workspace id>/<environment>/<name>`
+  (`$shared` for shared values). The workspace id is a random UUID stored in
+  `.teapot/workspace.json` (safe to commit — it is not a secret).
+- `http-client.private.env.json` keeps only a reference, so the file stays valid JSON
+  and the JetBrains client can still open it:
+
+  ```json
+  { "dev": { "token": { "keychain": true }, "apiKey": { "keychain": "icloud" } } }
+  ```
+
+  `"icloud"` = synchronizable (iCloud Keychain), off by default. iCloud Keychain needs
+  the data-protection keychain and therefore a signed build with a keychain access
+  group; ad-hoc builds store local items only. **JetBrains compatibility:** the
+  JetBrains client sees `{"keychain": true}` as an object value, not the secret — use
+  a plain value in a separate private file there, or keep values in the private file
+  if you switch clients often.
+- **Move to Keychain** (inspector, context menu, or *Tools → Move Private Values to
+  Keychain* for all at once) migrates values out of the private file; *Move Back to
+  Private File* reverses it. Deleting a variable deletes its Keychain item.
+- Secrets never go into `.http` files. Console output (`client.log`), **Copy as cURL**
+  (the menu offers an explicit *Including Secrets* variant) and history entries mask
+  `Authorization` / `Proxy-Authorization` / `Cookie` / API-key headers (`Bearer ••••••`)
+  and every Keychain value, private-file value and OAuth token obtained in the session.
+- Tests use an in-memory store; one real-Keychain test uses the service
+  `dev.sagan.teapot.tests` and deletes its item.
+
+### OAuth 2 / OpenID Connect (JetBrains `Security.Auth`)
+
+Auth profiles are defined per environment exactly like in the JetBrains HTTP Client,
+and used with `{{$auth.token("id")}}` (access token, or the ID token when
+`"Use ID Token": true`) and `{{$auth.idToken("id")}}`:
+
+```json
+{
+  "local": {
+    "Security": {
+      "Auth": {
+        "tea-shop": {
+          "Type": "OAuth2",
+          "Grant Type": "Authorization Code",
+          "Issuer": "https://auth.teashop.example",
+          "Client ID": "teapot-demo",
+          "Scope": "openid orders:read",
+          "Redirect URL": "http://127.0.0.1:41800/callback",
+          "PKCE": true
+        }
+      }
+    }
+  }
+}
+```
+
+```http
+GET {{localUrl}}/orders
+Authorization: Bearer {{$auth.token("tea-shop")}}
+```
+
+- Supported keys: `Type` (`OAuth2`, `Mock` with `Token` / `ID Token`), `Grant Type`
+  (`Authorization Code`, `Client Credentials`, `Password`, `Device Authorization`),
+  `Auth URL`, `Token URL`, `Device Auth URL`, `Client ID`, `Client Secret`,
+  `Client Credentials` (`basic` default, `in body`, `none`), `Redirect URL`, `Scope`,
+  `PKCE` (`true` = S256, or `{"Code Challenge Method": "Plain"|"SHA-256", "Code Verifier": …}`),
+  `Username`, `Password`, `Use ID Token`, `Acquire Automatically` (default `true`),
+  `Open Complete URI`, `Custom Request Parameters` and `Custom Request Headers`
+  (`Use`: `Everywhere` / `In Auth Request` / `In Token Request`). Values may contain
+  `{{variables}}`, so `"Client Secret": "{{clientSecret}}"` can come from the Keychain.
+  Keys of the same profile in the private env file are merged over the public ones.
+- Teapot extension: `"Issuer"` (or `"Discovery URL"`) fills missing endpoints from
+  `/.well-known/openid-configuration`. JetBrains ignores it.
+- Tokens are fetched before the request is built, cached in the Keychain
+  (`<workspace>/<env>/$auth/<id>`) with their expiry, refreshed with the refresh token
+  when expired (30 s leeway), and re-acquired when the refresh fails. Changing the
+  profile (endpoints, client, scope) invalidates the cache. With
+  `"Acquire Automatically": false` you sign in from *Auth Profiles* first.
+- **Auth Profiles** window (*Tools*, ⌥⇧⌘A): status (signed in / expired / signed out),
+  valid until, scopes, refresh / ID token present, *Sign In*, *Refresh*, *Sign Out*; the
+  device flow shows the user code and the verification page.
+- **Authorization Code + PKCE** runs in `ASWebAuthenticationSession`.
+  **Redirect URL to register with your IdP:**
+  - default / recommended: `http://127.0.0.1:41800/callback` — a loopback redirect
+    (RFC 8252 §7.3). Teapot listens on that port only during sign-in; any free port works
+    if you put it in `Redirect URL`.
+  - or a custom scheme such as `dev.sagan.teapot:/oauth/callback` — the sign-in sheet
+    completes on it directly (no listener).
+  The `state` parameter is checked on the redirect; `error` responses are shown.
+- The Implicit grant is not supported (use Authorization Code + PKCE).
+- **OpenAPI:** for `oauth2` / `openIdConnect` schemes the collection's Auth tab picks an
+  auth profile (`Authorization: Bearer {{$auth.token("profile")}}`) or creates one in the
+  selected environment from the spec (flows, URLs, scopes, discovery URL).
+
+### JWT inspector (⌥⌘J)
+
+- Paste a token in *Tools → JWT Inspector*, right-click a token in a response body or
+  header → **Inspect JWT**, or open the **JWT** tab that appears (with a badge next to the
+  status) when a response contains JWT-looking strings.
+- Header and payload as a claims table or pretty JSON (claim order kept); `exp` / `iat` /
+  `nbf` / `auth_time` shown as dates with “in 12 min” / “3 h ago”.
+- Verdicts: signature valid / invalid / unverified, expired / not yet valid (±30 s skew),
+  no `exp`, `alg: none` warning, symmetric-algorithm note, issuer.
+- Signature checks with CryptoKit / Security only: HS256/384/512 (secret), RS256/384/512,
+  PS256/384/512, ES256/384/512 with a PEM public key (`PUBLIC KEY`, `RSA PUBLIC KEY`),
+  a certificate, a JWK, a JWKS, or the issuer's JWKS fetched via discovery (`jwks_uri`).
+  Keys are matched by `kid`; a key of the wrong type never verifies (no algorithm confusion).
+- Encrypted tokens (JWE, five parts) are recognised and reported as
+  “Encrypted token, cannot be decoded”.
 
 ## Done in M1
 
@@ -320,6 +470,20 @@ from validating the JSON body against the documented response schema of that sta
   Params / Headers / Auth / Body / Examples, server and auth settings per collection, contract
   badge, compare with actual, save to `.http`; zebra tables everywhere
 - Samples: `teashop.openapi.yaml` (3.1), `kettle.openapi.json` (3.0), `shared/problem.yaml`
+
+## Done in M4
+
+- TeapotCore: ordered JSON editing of env files, Keychain-backed variables, variable
+  catalog (sources, precedence, unresolved names), redaction, JetBrains `Security.Auth`
+  profiles with Authorization Code + PKCE, Client Credentials, Password, Device
+  Authorization, refresh, OIDC discovery and a Keychain token cache, `$auth.token` /
+  `$auth.idToken`, JWT decode and HS/RS/PS/ES verification with PEM / JWK / JWKS;
+  207 Swift Testing tests in total (mock IdP, loopback redirect, keys generated per test)
+- macOS app: Environments & Variables, Auth Profiles and JWT Inspector windows, JWT tab and
+  badge in the response viewer, *Inspect JWT* context menu, masked Copy as cURL, auth
+  profiles in the OpenAPI Auth tab
+- Samples: `auth.http` and auth profiles in the sample environments (fictional
+  `*.example` issuer, a demo JWT signed with `teapot-demo-secret`)
 
 ## Not done yet / known limitations
 
@@ -352,6 +516,17 @@ from validating the JSON body against the documented response schema of that sta
   `.http` files, may need incremental highlighting for very large files.
 - Environment files are read from the opened folder root only (JetBrains also
   looks next to each `.http` file).
+- Variables window: values set by scripts (`request.variables`) exist only during a run
+  and are not listed; the window shows one environment at a time (no all-environments
+  matrix yet); object/array env values are edited as text and written back as strings.
+- OAuth: no Implicit grant, no token revocation endpoint, no `private_key_jwt` / mTLS
+  client authentication, no per-request `Custom Request Headers` on API calls; the
+  `$auth.*` lookup follows variables one level deep (e.g. `Authorization: {{authHeader}}`).
+- iCloud Keychain (`"keychain": "icloud"`) needs a signed build with a keychain access
+  group; with the ad-hoc local signing used here writing such an item is expected to
+  fail with a Keychain error (not verified with a signed build yet).
+- JWT: JWE cannot be decrypted; `crit` headers and `x5c` chains are not validated; `aud`
+  is shown but not checked against an expected value.
 - Response headers come from `HTTPURLResponse` (case/order normalised, duplicates merged).
 - Binary responses are shown as text (no image/PDF preview yet).
 - Unsigned (ad-hoc) builds only; no App Store / TestFlight setup.

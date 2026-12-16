@@ -37,12 +37,22 @@ bodies, pre-request scripts per loop iteration.
 Left for later: Swagger 2.0, remote `$ref`s, `.http` → form parsing, callbacks/links/webhooks,
 spec file watching, persisting form state.
 
-## M4 — Variables, secrets, auth
+## M4 — Variables, secrets, auth (done)
 
-- Variables inspector (where each value comes from), Keychain-backed secrets
-  instead of `http-client.private.env.json` values.
-- OIDC / OAuth 2 flows (authorization code + PKCE, client credentials, refresh).
-- JWT decode and validation (signature for unencrypted JWS only; JWE not supported).
+- Environments & Variables window: Name / Value / Source / Scope, resolution chain
+  (wins / overridden), in-place editing written back to the env files (stable key order,
+  2-space indent), unresolved `{{vars}}` with *Create*, `client.global` values.
+- Keychain-backed secrets (`{"keychain": true}` references in the private env, optional
+  iCloud Keychain), *Move to Keychain* migration, masking in console / history / cURL.
+- JetBrains `Security.Auth` profiles and `$auth.token` / `$auth.idToken`: Authorization
+  Code + PKCE (`ASWebAuthenticationSession`, loopback or custom-scheme redirect), Client
+  Credentials, Password, Device Authorization, refresh, OIDC discovery, Keychain token
+  cache; Auth Profiles window; OpenAPI `oauth2` / `openIdConnect` → auth profile.
+- JWT inspector: decode, time claims, HS/RS/PS/ES signature checks with PEM / JWK / JWKS
+  (issuer discovery), JWE detection; JWT tab and *Inspect JWT* in responses.
+
+Left for later: Implicit grant, token revocation, `private_key_jwt`, all-environments
+matrix view, `aud` expectations in the JWT inspector, JWE decryption.
 
 ## M5 — Import, data, git
 
