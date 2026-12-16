@@ -97,8 +97,30 @@ final class Workspace {
     private(set) var environments = EnvironmentSet()
     private(set) var environmentError: String?
     var selectedEnvironment: String? {
-        didSet { UserDefaults.standard.set(selectedEnvironment, forKey: Keys.environment) }
+        didSet {
+            UserDefaults.standard.set(selectedEnvironment, forKey: Keys.environment)
+            if oldValue != selectedEnvironment { configureAuth() }
+        }
     }
+
+    // Variables & secrets (M4)
+    /// Both env files as edited documents; `environments` is derived from it.
+    var envStore = EnvironmentStore()
+    @ObservationIgnored let secrets: SecretStore
+    /// OAuth tokens obtained this session — masked like other secrets.
+    var obtainedTokens: [String] = []
+    var variablesError: String?
+
+    // Auth profiles (M4)
+    @ObservationIgnored let authManager: AuthManager
+    @ObservationIgnored let authAgent = WebAuthAgent()
+    var authStatuses: [AuthProfileStatus] = []
+    var authBusy: Set<String> = []
+    var authErrors: [String: String] = [:]
+    var deviceCode: (profile: String, device: DeviceAuthorization)?
+
+    // JWT inspector (M4)
+    var jwtInput = ""
 
     // Editor state
     var cursorLine = 1
@@ -142,6 +164,25 @@ final class Workspace {
         UserDefaults.standard.register(defaults: [Keys.followRedirects: true, Keys.timeout: 30.0])
         selectedEnvironment = UserDefaults.standard.string(forKey: Keys.environment)
         runner = RequestRunner(globals: GlobalVariableStore(), executor: executor)
+        // `-TeapotDemoSecrets YES` keeps "Keychain" values in memory (screenshots, demos).
+        secrets = UserDefaults.standard.bool(forKey: "TeapotDemoSecrets") ? InMemorySecretStore() : KeychainSecretStore()
+        authManager = AuthManager(cache: TokenCache(store: secrets, prefix: "none"))
+        connectAuthManager()
+    }
+
+    private func connectAuthManager() {
+        let agent = authAgent
+        let manager = authManager
+        let userAgent = AppAuthUserAgent(agent: agent, workspace: self)
+        let observer: @Sendable (OAuthToken) -> Void = { [weak self] token in
+            Task { @MainActor in
+                self?.obtainedTokens += [token.accessToken, token.idToken, token.refreshToken].compactMap { $0 }
+            }
+        }
+        Task {
+            await manager.setUserAgent(userAgent)
+            await manager.setTokenObserver(observer)
+        }
     }
 
     /// `client.global` values of the opened folder (persisted in Application Support).
@@ -263,14 +304,22 @@ final class Workspace {
     func loadEnvironments() {
         guard let folderURL else { return }
         do {
-            environments = try EnvironmentSet.load(from: folderURL)
+            envStore = try EnvironmentStore.load(from: folderURL)
             environmentError = nil
         } catch {
-            environments = EnvironmentSet()
+            envStore = EnvironmentStore(directory: nil)
             environmentError = String(describing: error)
         }
+        seedDemoSecretsIfNeeded()
+        refreshEnvironmentValues()
         if let sel = selectedEnvironment, !environments.names.contains(sel) { selectedEnvironment = nil }
-        if selectedEnvironment == nil { selectedEnvironment = environments.names.first }
+        if selectedEnvironment == nil { selectedEnvironment = envStore.environmentNames.first }
+        configureAuth()
+    }
+
+    /// Recomputes the flat environment values (after edits or Keychain changes).
+    func refreshEnvironmentValues() {
+        environments = envStore.environmentSet(secrets: secrets)
     }
 
     static func scan(_ root: URL) -> [URL] {
@@ -370,7 +419,8 @@ final class Workspace {
         runTitle = title
         let context = RunContext(
             file: file, fileName: fileName, baseDirectory: baseDirectory,
-            environment: environments.variables(for: selectedEnvironment), settings: settings
+            environment: environments.variables(for: selectedEnvironment), settings: settings,
+            auth: authManager, redactor: redactor
         )
         let runner = runner
         let id = UUID()

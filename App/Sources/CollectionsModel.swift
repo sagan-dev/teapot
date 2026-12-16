@@ -354,7 +354,8 @@ final class OperationSession: Identifiable {
     func generated(in workspace: Workspace) -> GeneratedRequest {
         let settings = workspace.settings(for: collection)
         return generator.generate(state, baseURL: workspace.baseURL(for: collection, document: document, operation: operation),
-                                  auth: auth(in: workspace), authVariables: settings.authVariables ?? AuthVariables())
+                                  auth: auth(in: workspace), authVariables: settings.authVariables ?? AuthVariables(),
+                                  authProfile: settings.authProfile)
     }
 
     /// The `.http` text that is sent (the edited text when the user changed it).

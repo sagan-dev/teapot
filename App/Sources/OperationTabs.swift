@@ -175,6 +175,7 @@ private struct CustomRow: View {
 /// Auth tab: the scheme of this request (override) and the collection's defaults.
 struct AuthView: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.openWindow) private var openWindow
     @Bindable var session: OperationSession
 
     var body: some View {
@@ -193,23 +194,47 @@ struct AuthView: View {
                 }
                 if let effective {
                     LabeledContent("Uses", value: "\(effective.name) (\(effective.summary))")
-                    ForEach(Self.variables(for: effective, vars), id: \.self) { name in
-                        LabeledContent("{{\(name)}}") {
-                            if workspace.resolver.lookup(name) != nil || env[name] != nil {
-                                Label("defined in \(workspace.selectedEnvironment ?? "environment")", systemImage: "checkmark.circle.fill")
+                    if Self.isOAuth(effective), let profile = settings.authProfile {
+                        LabeledContent("Token") {
+                            let status = workspace.authStatuses.first { $0.id == profile }
+                            if let status {
+                                Label("{{$auth.token(\"\(profile)\")}} · \(status.token == nil ? "signs in on first send" : "signed in")",
+                                      systemImage: "person.badge.key.fill")
                                     .foregroundStyle(Theme.statusColor(200))
                             } else {
-                                Label("missing — add it to http-client.private.env.json", systemImage: "exclamationmark.triangle.fill")
+                                Label("profile \"\(profile)\" is not defined in \(workspace.selectedEnvironment ?? "this environment")", systemImage: "exclamationmark.triangle.fill")
                                     .foregroundStyle(.orange)
                             }
                         }
+                    } else {
+                        ForEach(Self.variables(for: effective, vars), id: \.self) { name in
+                            LabeledContent("{{\(name)}}") {
+                                if workspace.resolver.lookup(name) != nil || env[name] != nil {
+                                    Label("defined in \(workspace.selectedEnvironment ?? "environment")", systemImage: "checkmark.circle.fill")
+                                        .foregroundStyle(Theme.statusColor(200))
+                                } else {
+                                    Label("missing — add it in Variables (⌥⌘E)", systemImage: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
                     }
-                    if case .openIdConnect(let url) = effective.kind {
-                        Text("OpenID Connect sign-in comes in M4; for now put an access token into {{\(vars.token)}}. Discovery: \(url)")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if case .oauth2 = effective.kind {
-                        Text("OAuth 2 flows come in M4; for now put an access token into {{\(vars.token)}}.")
+                    if Self.isOAuth(effective) {
+                        Picker("Auth profile", selection: Binding(
+                            get: { settings.authProfile },
+                            set: { p in workspace.updateSettings(for: session.collection) { $0.authProfile = p } }
+                        )) {
+                            Text("None — use {{\(vars.token)}}").tag(String?.none)
+                            ForEach(workspace.authProfileIDs, id: \.self) { Text($0).tag(String?.some($0)) }
+                        }
+                        HStack {
+                            Button("Create Profile from Spec") {
+                                workspace.createAuthProfile(from: effective, collection: session.collection)
+                            }
+                            .disabled(workspace.selectedEnvironment == nil)
+                            Button("Auth Profiles…") { openWindow(id: "auth") }
+                        }
+                        Text("A profile is a JetBrains Security.Auth entry of the selected environment; Teapot signs in, caches the token in the Keychain and refreshes it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
@@ -241,7 +266,7 @@ struct AuthView: View {
                 variableField("Username variable", \.username, vars)
                 variableField("Password variable", \.password, vars)
                 variableField("API key variable", \.apiKey, vars)
-                Text("Values come from the selected environment (keep secrets in http-client.private.env.json). These settings are saved in .teapot/collections.json.")
+                Text("Values come from the selected environment (keep secrets in the Keychain via Variables). These settings are saved in .teapot/collections.json.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -272,6 +297,13 @@ struct AuthView: View {
             }
         ))
         .font(.system(size: 12, design: .monospaced))
+    }
+
+    static func isOAuth(_ scheme: OpenAPISecurityScheme) -> Bool {
+        switch scheme.kind {
+        case .oauth2, .openIdConnect: true
+        default: false
+        }
     }
 
     static func variables(for scheme: OpenAPISecurityScheme, _ v: AuthVariables) -> [String] {

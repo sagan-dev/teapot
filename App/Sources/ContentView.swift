@@ -3,6 +3,7 @@ import TeapotCore
 
 struct ContentView: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         NavigationSplitView {
@@ -15,6 +16,15 @@ struct ContentView: View {
         .navigationSubtitle(workspace.activeSession.map { "\($0.collection.name) · \($0.operation.id)" } ?? workspace.selectedFile?.relativePath ?? "")
         .toolbar { toolbar }
         .frame(minWidth: 900, minHeight: 560)
+        .task {
+            // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.
+            let d = UserDefaults.standard
+            if let token = d.string(forKey: "TeapotInspectJWT") { workspace.jwtInput = token }
+            if let id = d.string(forKey: "TeapotOpenWindow") {
+                try? await Task.sleep(for: .milliseconds(600))
+                openWindow(id: id)
+            }
+        }
     }
 
     @ViewBuilder
@@ -55,6 +65,10 @@ struct ContentView: View {
         ToolbarItem(placement: .primaryAction) {
             EnvironmentPicker()
         }
+        ToolbarItem(placement: .primaryAction) {
+            Button("Variables", systemImage: "curlybraces.square") { openWindow(id: "variables") }
+                .help("Environments & Variables (⌥⌘E)")
+        }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
             if workspace.isRunning {
@@ -74,6 +88,7 @@ struct ContentView: View {
 
 struct EnvironmentPicker: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Menu {
@@ -89,6 +104,8 @@ struct EnvironmentPicker: View {
             .pickerStyle(.inline)
             Divider()
             Button("Reload Environments") { workspace.loadEnvironments() }
+            Button("Environments & Variables…") { openWindow(id: "variables") }
+            Button("Auth Profiles…") { openWindow(id: "auth") }
             if let err = workspace.environmentError {
                 Text(err)
             }

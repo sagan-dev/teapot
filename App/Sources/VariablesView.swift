@@ -1,0 +1,547 @@
+import SwiftUI
+import TeapotCore
+
+/// "Environments & Variables": every variable a request sees in an environment, where each
+/// value comes from, which definition wins, and where secrets are stored.
+struct VariablesView: View {
+    @Environment(Workspace.self) private var workspace
+    @State private var environment: String?
+    @State private var selection: String?
+    @State private var revealed: Set<String> = []
+    @State private var adding: NewVariable?
+    @State private var newEnvironment = ""
+    @State private var showNewEnvironment = false
+
+    var body: some View {
+        let env = environment ?? workspace.selectedEnvironment
+        let catalog = workspace.variableCatalog(environment: env)
+        VStack(spacing: 0) {
+            header(env: env)
+            Divider()
+            HStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        table(catalog, env: env)
+                        UnresolvedSection(env: env) { name in
+                            adding = NewVariable(name: name, scope: env ?? EnvironmentSet.sharedKey)
+                        }
+                        GlobalsSection()
+                        BuiltInsSection()
+                        Text("Resolution order: request.variables (scripts) → @variables of the .http file → private env (incl. Keychain) → env.json → private $shared → $shared → client.global.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(16)
+                }
+                .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                VariableInspector(row: selection.flatMap { catalog.row($0) }, env: env, revealed: $revealed)
+                    .frame(width: 300)
+            }
+            Divider()
+            footer
+        }
+        .frame(minWidth: 900, minHeight: 520)
+        .sheet(item: $adding) { item in
+            AddVariableSheet(item: item, environments: [EnvironmentSet.sharedKey] + workspace.envStore.environmentNames) { v in
+                workspace.addVariable(v.name, env: v.scope, value: v.value, location: v.location)
+                selection = v.name
+            }
+        }
+        .alert("New environment", isPresented: $showNewEnvironment) {
+            TextField("Name", text: $newEnvironment)
+            Button("Add") {
+                workspace.addEnvironment(newEnvironment)
+                environment = newEnvironment
+                newEnvironment = ""
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Adds an empty environment to http-client.env.json.")
+        }
+        .onAppear {
+            if let name = UserDefaults.standard.string(forKey: "TeapotSelectVariable") { selection = name }
+        }
+    }
+
+    private func header(env: String?) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Variables").font(.title3.weight(.semibold))
+                Text("Shared values are committed. Secrets live in the private file or the Keychain and never reach git.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("Environment", selection: Binding(get: { env }, set: { environment = $0 })) {
+                Text("$shared only").tag(String?.none)
+                ForEach(workspace.envStore.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            Button("Environment", systemImage: "plus") { showNewEnvironment = true }
+                .help("Add an environment to http-client.env.json")
+            Button("Variable", systemImage: "plus") {
+                adding = NewVariable(scope: env ?? EnvironmentSet.sharedKey)
+            }
+            .buttonStyle(.glassProminent)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private static let columns = [
+        ZebraColumn(title: "Name", width: 170),
+        ZebraColumn(title: "Value"),
+        ZebraColumn(title: "Source", width: 170),
+        ZebraColumn(title: "Scope", width: 110),
+    ]
+
+    @ViewBuilder
+    private func table(_ catalog: VariableCatalog, env: String?) -> some View {
+        if catalog.rows.isEmpty {
+            ContentUnavailableView("No variables", systemImage: "curlybraces",
+                                   description: Text("Add one, or create http-client.env.json in the folder."))
+        } else {
+            ZebraTable(columns: Self.columns) {
+                ForEach(Array(catalog.rows.enumerated()), id: \.element.id) { i, row in
+                    ZebraRow(index: i, columns: Self.columns) { column in
+                        cell(column, row: row)
+                    }
+                    .background(selection == row.name ? Color.accentColor.opacity(0.14) : .clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture { selection = row.name }
+                    .contextMenu { contextMenu(row, env: env) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func cell(_ column: ZebraColumn, row: VariableCatalog.Row) -> some View {
+        let w = row.winner
+        switch column.title {
+        case "Name":
+            HStack(spacing: 5) {
+                Text(row.name)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color(nsColor: Theme.headerName))
+                    .lineLimit(1)
+                if row.isSecret {
+                    Image(systemName: "lock.fill").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        case "Value":
+            VariableValueCell(candidate: w, revealed: revealed.contains(row.name)) { value in
+                workspace.updateVariable(row.name, env: w.scope, value: value)
+            }
+        case "Source":
+            HStack(spacing: 4) {
+                SourceLabel(candidate: w)
+                if row.candidates.count > 1 {
+                    Text("+\(row.candidates.count - 1)")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 4)
+                        .background(.quaternary, in: .capsule)
+                        .help("Overrides " + row.candidates.dropFirst().map { "\($0.source.rawValue) (\($0.scope))" }.joined(separator: ", "))
+                }
+            }
+        default:
+            Text(w.scope).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private func contextMenu(_ row: VariableCatalog.Row, env: String?) -> some View {
+        let w = row.winner
+        Button(revealed.contains(row.name) ? "Hide Value" : "Reveal Value") { toggleReveal(row.name) }
+        if w.source == .privateEnv || w.source == .publicEnv {
+            Button("Move to Keychain") { workspace.moveToKeychain(row.name, env: w.scope, synchronizable: false) }
+        }
+        if w.source == .keychain {
+            Button("Move to Private File") { workspace.moveToPrivateFile(row.name, env: w.scope) }
+        }
+        if [.privateEnv, .publicEnv, .keychain].contains(w.source) {
+            Divider()
+            Button("Delete \(row.name) from \(w.scope)", role: .destructive) { workspace.removeVariable(row.name, env: w.scope) }
+        }
+        if w.source == .global {
+            Button("Clear Global", role: .destructive) { workspace.clearGlobal(row.name) }
+        }
+    }
+
+    private func toggleReveal(_ name: String) {
+        if revealed.contains(name) { revealed.remove(name) } else { revealed.insert(name) }
+    }
+
+    private var footer: some View {
+        let plain = workspace.envStore.privatePlainValues
+        return HStack(spacing: 10) {
+            if let error = workspace.variablesError ?? workspace.environmentError {
+                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).lineLimit(2)
+            } else if plain.isEmpty {
+                Label("No plain secrets in http-client.private.env.json", systemImage: "checkmark.shield.fill")
+                    .foregroundStyle(Theme.statusColor(200))
+            } else {
+                Label("\(plain.count) plain value\(plain.count == 1 ? "" : "s") in http-client.private.env.json", systemImage: "doc.badge.ellipsis")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !plain.isEmpty {
+                Button("Move All to Keychain", systemImage: "key.fill") { workspace.moveAllPrivateValuesToKeychain() }
+                    .help("Values go to the Keychain; the file keeps {\"keychain\": true} references")
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
+    }
+}
+
+/// Source with an icon (env.json / private / Keychain / …).
+struct SourceLabel: View {
+    let candidate: VariableCatalog.Candidate
+
+    var body: some View {
+        let (icon, text): (String, String) = switch candidate.source {
+        case .publicEnv: ("doc.text", "env.json")
+        case .privateEnv: ("eye.slash", "private.env.json")
+        case .keychain: ("key.fill", candidate.synchronizable ? "iCloud Keychain" : "Keychain")
+        case .global: ("globe", "client.global")
+        case .fileVariable: ("at", "file @var")
+        case .script: ("curlybraces", "script")
+        }
+        Label(text, systemImage: icon)
+            .font(.caption)
+            .foregroundStyle(candidate.error != nil ? .orange : .secondary)
+            .lineLimit(1)
+            .help(candidate.error ?? text)
+    }
+}
+
+/// Value cell: editable for env-file and Keychain values, masked for secrets.
+private struct VariableValueCell: View {
+    let candidate: VariableCatalog.Candidate
+    let revealed: Bool
+    let commit: (String) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var editable: Bool { [.publicEnv, .privateEnv, .keychain].contains(candidate.source) }
+    private var masked: Bool { (candidate.source == .keychain || candidate.source == .privateEnv) && !revealed }
+
+    var body: some View {
+        Group {
+            if let error = candidate.error, candidate.value == nil {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            } else if !editable {
+                Text(candidate.value ?? "").font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+            } else if masked {
+                SecureField("value", text: $text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .focused($focused)
+                    .onSubmit { commit(text) }
+            } else {
+                TextField("value", text: $text)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color(nsColor: Theme.jsonString))
+                    .focused($focused)
+                    .onSubmit { commit(text) }
+            }
+        }
+        .onAppear { text = candidate.value ?? "" }
+        .onChange(of: candidate.value) { _, v in if !focused { text = v ?? "" } }
+        .onChange(of: focused) { _, f in
+            if !f, text != (candidate.value ?? "") { commit(text) }
+        }
+    }
+}
+
+/// Right column: the resolution chain of the selected variable and storage actions.
+private struct VariableInspector: View {
+    @Environment(Workspace.self) private var workspace
+    let row: VariableCatalog.Row?
+    let env: String?
+    @Binding var revealed: Set<String>
+    @State private var iCloud = false
+
+    var body: some View {
+        if let row {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text(row.name).font(.system(size: 15, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Color(nsColor: Theme.headerName))
+                        if row.isSecret {
+                            Text("SECRET").font(.caption2.weight(.bold)).foregroundStyle(.red)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(.red.opacity(0.12), in: .rect(cornerRadius: 4))
+                        }
+                        Spacer()
+                        Button(revealed.contains(row.name) ? "Hide" : "Reveal", systemImage: revealed.contains(row.name) ? "eye.slash" : "eye") {
+                            if revealed.contains(row.name) { revealed.remove(row.name) } else { revealed.insert(row.name) }
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Reveal or hide secret values")
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("RESOLUTION").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(Array(row.candidates.enumerated()), id: \.element.id) { i, c in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Image(systemName: i == 0 ? "checkmark.circle.fill" : "circle.dashed")
+                                    .foregroundStyle(i == 0 ? Theme.statusColor(200) : .secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        SourceLabel(candidate: c)
+                                        Text(c.scope).font(.caption).foregroundStyle(.tertiary)
+                                        Spacer()
+                                        Text(i == 0 ? "wins" : "overridden").font(.caption2).foregroundStyle(i == 0 ? Theme.statusColor(200) : .secondary)
+                                    }
+                                    Text(display(c, revealed: revealed.contains(row.name)))
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(i == 0 ? .primary : .secondary)
+                                        .strikethrough(i > 0)
+                                        .lineLimit(2)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .padding(8)
+                            .background(.background.secondary, in: .rect(cornerRadius: 6))
+                        }
+                    }
+
+                    storage(row)
+
+                    Label("Masked in History, Console and “Copy as cURL”. Never written to .http files.", systemImage: "checkmark.shield.fill")
+                        .font(.caption)
+                        .foregroundStyle(Theme.statusColor(200))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.statusColor(200).opacity(0.1), in: .rect(cornerRadius: 6))
+                        .opacity(row.isSecret || row.winner.source == .privateEnv ? 1 : 0)
+                }
+                .padding(14)
+            }
+        } else {
+            ContentUnavailableView("Select a variable", systemImage: "sidebar.right",
+                                   description: Text("See where its value comes from and where it is stored."))
+        }
+    }
+
+    @ViewBuilder
+    private func storage(_ row: VariableCatalog.Row) -> some View {
+        let w = row.winner
+        VStack(alignment: .leading, spacing: 8) {
+            Text("STORAGE").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            switch w.source {
+            case .privateEnv, .publicEnv:
+                Toggle("Sync with iCloud Keychain", isOn: $iCloud).controlSize(.small)
+                Button("Move to Keychain", systemImage: "key.fill") {
+                    workspace.moveToKeychain(row.name, env: w.scope, synchronizable: iCloud)
+                }
+                Text("The file keeps {\"keychain\": true}; the value goes to the Keychain (service dev.sagan.teapot).")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .keychain:
+                Text(w.synchronizable ? "iCloud Keychain · synced to your devices" : "Keychain · this Mac only")
+                    .font(.callout)
+                Button("Move Back to Private File", systemImage: "doc") { workspace.moveToPrivateFile(row.name, env: w.scope) }
+            case .global:
+                Button("Clear Global", systemImage: "xmark.circle") { workspace.clearGlobal(row.name) }
+                Text("Set by a response handler with client.global.set(); kept per folder outside it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .fileVariable:
+                Text("Declared in \(w.scope) with @\(row.name) = …").font(.caption).foregroundStyle(.secondary)
+            case .script:
+                EmptyView()
+            }
+            if [.privateEnv, .publicEnv, .keychain].contains(w.source) {
+                Button("Delete from \(w.scope)", systemImage: "trash", role: .destructive) {
+                    workspace.removeVariable(row.name, env: w.scope)
+                }
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private func display(_ c: VariableCatalog.Candidate, revealed: Bool) -> String {
+        if let e = c.error, c.value == nil { return e }
+        guard let v = c.value else { return "—" }
+        if (c.source == .keychain || c.source == .privateEnv) && !revealed { return String(repeating: "•", count: min(max(v.count, 6), 16)) }
+        return v
+    }
+}
+
+private struct UnresolvedSection: View {
+    @Environment(Workspace.self) private var workspace
+    let env: String?
+    let create: (String) -> Void
+
+    var body: some View {
+        let names = workspace.unresolvedInCurrentFile
+        if let file = workspace.selectedFile, !names.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("Unresolved in \(file.name)", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.headline)
+                    Text("in \(workspace.selectedEnvironment ?? "no environment")").font(.caption).foregroundStyle(.secondary)
+                }
+                FlowChips(items: names) { name in
+                    HStack(spacing: 6) {
+                        Text("{{\(name)}}").font(.system(size: 12, design: .monospaced))
+                        Button("Create") { create(name) }.buttonStyle(.link).font(.caption)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct GlobalsSection: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        let _ = workspace.obtainedTokens.count // re-render after clearing
+        let globals = workspace.globals.variables.sorted { $0.key < $1.key }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Runtime · client.global").font(.headline)
+                Text("Set by response handler scripts, kept per folder outside it.").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                if !globals.isEmpty {
+                    Button("Clear All") {
+                        workspace.clearGlobals()
+                        workspace.obtainedTokens = workspace.obtainedTokens
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+            if globals.isEmpty {
+                Text("No global values.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                FlowChips(items: globals.map(\.key)) { name in
+                    HStack(spacing: 6) {
+                        Text(name).foregroundStyle(Color(nsColor: Theme.headerName))
+                        Text("= " + workspace.redactor.redact(String((globals.first { $0.key == name }?.value.stringValue ?? "").prefix(24))))
+                            .foregroundStyle(.secondary)
+                        Button { workspace.clearGlobal(name) } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless)
+                            .help("Clear \(name)")
+                    }
+                    .font(.system(size: 12, design: .monospaced))
+                }
+            }
+        }
+    }
+}
+
+private struct BuiltInsSection: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Built-in").font(.headline)
+                Text("Generated on every send.").font(.caption).foregroundStyle(.secondary)
+            }
+            let auth = workspace.authProfileIDs.map { "$auth.token(\"\($0)\")" }
+            FlowChips(items: ["$uuid", "$timestamp", "$isoTimestamp", "$random.integer(1, 20)", "$random.email", "$env.HOME"] + auth) { name in
+                Text("{{\(name)}}")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(Color(nsColor: Theme.variable))
+            }
+        }
+    }
+}
+
+/// Wrapping row of chips.
+struct FlowChips<Item: Hashable, Content: View>: View {
+    let items: [Item]
+    @ViewBuilder var content: (Item) -> Content
+
+    var body: some View {
+        FlowLayout(spacing: 6) {
+            ForEach(items, id: \.self) { item in
+                content(item)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.background.secondary, in: .rect(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator, lineWidth: 0.5))
+            }
+        }
+    }
+}
+
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 600
+        var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
+        for s in subviews {
+            let size = s.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: width, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
+        for s in subviews {
+            let size = s.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += rowHeight + spacing; rowHeight = 0 }
+            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
+struct NewVariable: Identifiable {
+    let id = UUID()
+    var name = ""
+    var value = ""
+    var scope: String
+    var location: EnvironmentStore.Location = .publicFile
+}
+
+private struct AddVariableSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var item: NewVariable
+    let environments: [String]
+    let save: (NewVariable) -> Void
+
+    var body: some View {
+        Form {
+            TextField("Name", text: $item.name).font(.system(.body, design: .monospaced))
+            if item.location == .publicFile || item.location == .privateFile {
+                TextField("Value", text: $item.value).font(.system(.body, design: .monospaced))
+            } else {
+                SecureField("Value", text: $item.value)
+            }
+            Picker("Environment", selection: $item.scope) {
+                ForEach(environments, id: \.self) { Text($0).tag($0) }
+            }
+            Picker("Store in", selection: $item.location) {
+                Text("http-client.env.json (shared, committed)").tag(EnvironmentStore.Location.publicFile)
+                Text("http-client.private.env.json (git-ignored)").tag(EnvironmentStore.Location.privateFile)
+                Text("Keychain (this Mac)").tag(EnvironmentStore.Location.keychain(synchronizable: false))
+                Text("iCloud Keychain").tag(EnvironmentStore.Location.keychain(synchronizable: true))
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 460)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add") { save(item); dismiss() }.disabled(item.name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+    }
+}

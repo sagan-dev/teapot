@@ -20,6 +20,8 @@ struct CodeEditor: NSViewRepresentable {
     var revealLine: (line: Int, token: Int)?
     var onCursorLine: ((Int) -> Void)?
     var onRunLine: ((Int) -> Void)?
+    /// Adds "Inspect JWT" to the context menu when the click / selection is on a JWT.
+    var onInspectJWT: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -121,6 +123,34 @@ struct CodeEditor: NSViewRepresentable {
             let loc = textView.selectedRange().location
             parent.onCursorLine?(Self.line(at: loc, in: textView.string as NSString))
             ruler?.needsDisplay = true
+        }
+
+        func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            guard parent.onInspectJWT != nil else { return menu }
+            let ns = view.string as NSString
+            let selected = ns.substring(with: view.selectedRange())
+            var token = JWT.candidates(in: selected).first
+            if token == nil, charIndex < ns.length {
+                // The JWT under the pointer: search its line.
+                let lineRange = ns.lineRange(for: NSRange(location: charIndex, length: 0))
+                let line = ns.substring(with: lineRange)
+                for candidate in JWT.candidates(in: line) {
+                    let r = (line as NSString).range(of: candidate)
+                    if NSLocationInRange(charIndex - lineRange.location, r) { token = candidate; break }
+                }
+                if token == nil { token = JWT.candidates(in: line).first }
+            }
+            guard let token else { return menu }
+            let item = NSMenuItem(title: "Inspect JWT", action: #selector(inspectJWT(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = token
+            menu.insertItem(item, at: 0)
+            menu.insertItem(.separator(), at: 1)
+            return menu
+        }
+
+        @objc func inspectJWT(_ sender: NSMenuItem) {
+            if let token = sender.representedObject as? String { parent.onInspectJWT?(token) }
         }
 
         static func line(at location: Int, in ns: NSString) -> Int {

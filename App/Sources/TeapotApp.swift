@@ -4,6 +4,7 @@ import TeapotCore
 @main
 struct TeapotApp: App {
     @State private var workspace = Workspace()
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("418 Teapot", id: "main") {
@@ -19,6 +20,17 @@ struct TeapotApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .commands {
+            CommandMenu("Tools") {
+                Button("Environments & Variables") { openWindow(id: "variables") }
+                    .keyboardShortcut("e", modifiers: [.command, .option])
+                Button("Auth Profiles") { openWindow(id: "auth") }
+                    .keyboardShortcut("a", modifiers: [.command, .option, .shift])
+                Button("JWT Inspector") { openWindow(id: "jwt") }
+                    .keyboardShortcut("j", modifiers: [.command, .option])
+                Divider()
+                Button("Move Private Values to Keychain") { workspace.moveAllPrivateValuesToKeychain() }
+                    .disabled(workspace.envStore.privatePlainValues.isEmpty)
+            }
             CommandGroup(after: .newItem) {
                 Button("Open Folder…") { workspace.chooseFolder() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
@@ -39,20 +51,30 @@ struct TeapotApp: App {
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!workspace.isRunning)
                 Divider()
-                Button("Copy Request as cURL") {
-                    guard let req = workspace.currentRequest, let file = workspace.selectedFile else { return }
-                    let builder = RequestBuilder(resolver: workspace.resolver, baseDirectory: file.url.deletingLastPathComponent())
-                    if let prepared = try? builder.build(req) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(prepared.curlCommand, forType: .string)
-                    }
-                }
-                .keyboardShortcut("c", modifiers: [.command, .option])
+                Button("Copy Request as cURL") { workspace.copyCurrentRequestAsCurl(includeSecrets: false) }
+                    .keyboardShortcut("c", modifiers: [.command, .option])
+                Button("Copy Request as cURL (Including Secrets)") { workspace.copyCurrentRequestAsCurl(includeSecrets: true) }
+                    .help("Credentials and secret variables are masked in a normal copy")
                 Divider()
                 Button("Clear Global Variables") { workspace.clearGlobals() }
                     .help("Removes all client.global values and headers of this folder")
             }
         }
+
+        Window("Environments & Variables", id: "variables") {
+            VariablesView().environment(workspace)
+        }
+        .defaultSize(width: 1180, height: 720)
+
+        Window("Auth Profiles", id: "auth") {
+            AuthProfilesView().environment(workspace)
+        }
+        .defaultSize(width: 760, height: 520)
+
+        Window("JWT Inspector", id: "jwt") {
+            JWTToolView().environment(workspace)
+        }
+        .defaultSize(width: 900, height: 760)
 
         Settings {
             SettingsView()

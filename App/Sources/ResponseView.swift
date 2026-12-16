@@ -6,9 +6,11 @@ struct ResponseView: View {
     @Environment(Workspace.self) private var workspace
 
     enum Tab: String, CaseIterable, Identifiable {
-        case body = "Body", headers = "Headers", raw = "Raw", tests = "Tests", console = "Console"
+        case body = "Body", headers = "Headers", raw = "Raw", tests = "Tests", console = "Console", jwt = "JWT"
         var id: String { rawValue }
     }
+
+    @Environment(\.openWindow) private var openWindow
 
     // `-TeapotResponseTab Tests` preselects a tab (used for screenshots).
     @State private var tab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "TeapotResponseTab") ?? "") ?? .body
@@ -70,7 +72,7 @@ struct ResponseView: View {
             }
             HStack {
                 Picker("Response view", selection: $tab) {
-                    ForEach(Tab.allCases) { t in
+                    ForEach(Tab.allCases.filter { $0 != .jwt || !(result.response?.jwtCandidates.isEmpty ?? true) }) { t in
                         Text(title(for: t, result: result)).tag(t)
                     }
                 }
@@ -102,16 +104,39 @@ struct ResponseView: View {
             Label(Format.size(r.totalSize), systemImage: "arrow.down.circle")
                 .help("Body \(Format.size(r.bodySize)) + headers \(Format.size(r.headersSize))")
             ContractBadge(response: r)
+            if !r.jwtCandidates.isEmpty {
+                Button {
+                    tab = .jwt
+                } label: {
+                    Label("JWT", systemImage: "key.viewfinder")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(nsColor: Theme.variable))
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color(nsColor: Theme.variable).opacity(0.12), in: .capsule)
+                        .fixedSize()
+                }
+                .buttonStyle(.plain)
+                .help("The response contains \(r.jwtCandidates.count) JWT-looking token(s) — inspect them")
+            }
             if !r.redirects.isEmpty {
                 Label("\(r.redirects.count)", systemImage: "arrow.triangle.turn.up.right.diamond")
                     .help("Redirects:\n" + r.redirects.map(\.absoluteString).joined(separator: "\n"))
             }
             Spacer()
-            Button("Copy as cURL") {
+            Menu {
+                Button("Copy as cURL (Including Secrets)") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(r.request.curlCommand, forType: .string)
+                }
+            } label: {
+                Text("Copy as cURL")
+            } primaryAction: {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(r.request.curlCommand, forType: .string)
+                NSPasteboard.general.setString(r.request.curlCommand(redactor: workspace.redactor), forType: .string)
             }
-            .buttonStyle(.link)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Credentials and secret variables are masked; the menu copies them unmasked")
         }
         .font(.callout)
         .foregroundStyle(.secondary)
@@ -131,9 +156,16 @@ struct ResponseView: View {
         case .console:
             let n = workspace.results.reduce(0) { $0 + $1.console.count }
             return n == 0 ? "Console" : "Console \(n)"
+        case .jwt:
+            return "JWT \(result.response?.jwtCandidates.count ?? 0)"
         default:
             return tab.rawValue
         }
+    }
+
+    private func inspect(_ token: String) {
+        workspace.jwtInput = token
+        openWindow(id: "jwt")
     }
 
     // MARK: Content
@@ -152,6 +184,12 @@ struct ResponseView: View {
             TestsList()
         case .console:
             ConsoleList()
+        case .jwt:
+            if let tokens = result.response?.jwtCandidates, !tokens.isEmpty {
+                ResponseJWTView(tokens: tokens)
+            } else {
+                ContentUnavailableView("No JWT in this response", systemImage: "key.viewfinder")
+            }
         }
     }
 
@@ -168,6 +206,11 @@ struct ResponseView: View {
                                 Text(h.name).foregroundStyle(Color(nsColor: Theme.headerName))
                             } else {
                                 Text(h.value).textSelection(.enabled)
+                                    .contextMenu {
+                                        if let token = JWT.candidates(in: h.value).first {
+                                            Button("Inspect JWT") { inspect(token) }
+                                        }
+                                    }
                             }
                         }
                     }
@@ -179,11 +222,11 @@ struct ResponseView: View {
             CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false)
         default:
             if r.isJSON, pretty, let formatted = JSONFormatter.prettyPrint(r.body) {
-                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false)
+                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false, onInspectJWT: inspect)
             } else if r.body.isEmpty {
                 ContentUnavailableView("Empty body", systemImage: "doc")
             } else {
-                CodeEditor(text: .constant(r.bodyText), mode: r.isJSON ? .json : .plain, isEditable: false)
+                CodeEditor(text: .constant(r.bodyText), mode: r.isJSON ? .json : .plain, isEditable: false, onInspectJWT: inspect)
             }
         }
     }

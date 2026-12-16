@@ -83,7 +83,7 @@ public struct AuthProfileStatus: Hashable, Sendable, Identifiable {
 /// Acquires, refreshes and caches tokens for the `Security.Auth` profiles of the
 /// selected environment. Concurrent requests for the same profile share one flow.
 public actor AuthManager: AuthTokenProviding {
-    public let client: OAuthClient
+    nonisolated public let client: OAuthClient
     private var configs: [String: AuthConfig] = [:]
     private var order: [String] = []
     private var cache: TokenCache
