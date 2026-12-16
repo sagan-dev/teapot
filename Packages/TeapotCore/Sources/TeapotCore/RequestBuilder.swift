@@ -10,9 +10,12 @@ public struct PreparedRequest: Hashable, Sendable {
     public var timeout: TimeInterval?
     /// Variables that could not be resolved (left as `{{name}}` in the output).
     public var unresolvedVariables: [String]
+    /// Set for `GRAPHQL` requests: the operation that is sent and how to map error locations.
+    public var graphQL: GQLPreparedOperation?
 
     public init(method: String, url: URL, headers: [HTTPHeader] = [], body: Data? = nil,
-                followRedirects: Bool = true, timeout: TimeInterval? = nil, unresolvedVariables: [String] = []) {
+                followRedirects: Bool = true, timeout: TimeInterval? = nil, unresolvedVariables: [String] = [],
+                graphQL: GQLPreparedOperation? = nil) {
         self.method = method
         self.url = url
         self.headers = headers
@@ -20,6 +23,7 @@ public struct PreparedRequest: Hashable, Sendable {
         self.followRedirects = followRedirects
         self.timeout = timeout
         self.unresolvedVariables = unresolvedVariables
+        self.graphQL = graphQL
     }
 
     public var urlRequest: URLRequest {
@@ -33,6 +37,10 @@ public struct PreparedRequest: Hashable, Sendable {
 
     /// `curl` command line equivalent (single-quoted for POSIX shells).
     public var curlCommand: String {
+        if graphQL?.isWebSocket == true {
+            return "# GraphQL subscription over WebSocket (graphql-transport-ws) — not expressible as cURL\n# \(url.absoluteString)\n"
+                + (body.flatMap { String(data: $0, encoding: .utf8) }.map { "# subscribe payload: \($0)" } ?? "")
+        }
         func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         var parts = ["curl"]
         if method != "GET" || body != nil { parts += ["-X", method] }
@@ -51,6 +59,9 @@ public enum RequestBuildError: Error, Equatable, CustomStringConvertible {
     case unresolvedVariables([String])
     case bodyFileNotFound(String)
     case unsupportedMethod(String)
+    case invalidGraphQLVariables(String)
+    case graphQLQueryFileNotFound(String)
+    case graphQLOperationNotFound(String)
 
     public var description: String {
         switch self {
@@ -58,6 +69,9 @@ public enum RequestBuildError: Error, Equatable, CustomStringConvertible {
         case .unresolvedVariables(let names): "Unresolved variables: " + names.joined(separator: ", ")
         case .bodyFileNotFound(let p): "Body file not found: \(p)"
         case .unsupportedMethod(let m): "\(m) requests are not supported yet"
+        case .invalidGraphQLVariables(let m): "GraphQL variables are not valid JSON: \(m)"
+        case .graphQLQueryFileNotFound(let p): "GraphQL query file not found: \(p)"
+        case .graphQLOperationNotFound(let n): "Operation \"\(n)\" is not defined in the document"
         }
     }
 }
@@ -68,6 +82,10 @@ public struct RequestBuilder: Sendable {
     public var baseDirectory: URL?
     /// When true (default), unresolved variables in the URL are an error.
     public var failOnUnresolvedURLVariables = true
+    /// `GRAPHQL`: the operation to send (picker / caret); falls back to `# @operation` and the first operation.
+    public var graphQLOperationName: String?
+    /// `GRAPHQL` with `# @apq`: `nil` derives `.hashOnly` from the tag; the runner sets `.register` for the retry.
+    public var persistedQuery: GQLPersistedQueryMode?
 
     public init(resolver: VariableResolver, baseDirectory: URL?) {
         self.resolver = resolver
@@ -84,6 +102,7 @@ public struct RequestBuilder: Sendable {
             throw RequestBuildError.unresolvedVariables(urlResult.unresolved)
         }
         let url = try Self.makeURL(urlResult.text)
+        if def.method == "GRAPHQL" { return try buildGraphQL(def, url: url, unresolved: unresolved) }
 
         var headers: [HTTPHeader] = []
         for h in def.headers {
@@ -122,17 +141,7 @@ public struct RequestBuilder: Sendable {
             }
             body = data
         }
-        // GraphQL requests are POSTed as JSON `{ "query": ... }` per the JetBrains client.
-        var method = def.method
-        if method == "GRAPHQL" {
-            method = "POST"
-            let query = body.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-            body = try JSONSerialization.data(withJSONObject: ["query": query])
-            if !headers.contains(where: { $0.name.lowercased() == "content-type" }) {
-                headers.append(HTTPHeader(name: "Content-Type", value: "application/json"))
-            }
-        }
-
+        let method = def.method
         var seen = Set<String>()
         return PreparedRequest(
             method: method, url: url, headers: headers, body: body,
@@ -154,6 +163,16 @@ public struct RequestBuilder: Sendable {
         if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded) }
         let base = baseDirectory ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         return base.appendingPathComponent(expanded).standardizedFileURL
+    }
+
+    /// Resolved headers (`Authorization: Basic user pass` expanded).
+    func resolvedHeaders(_ def: HTTPRequestDefinition, unresolved: inout [String]) -> [HTTPHeader] {
+        def.headers.map { h in
+            let name = resolver.resolve(h.name)
+            let value = resolver.resolve(h.value)
+            unresolved += name.unresolved + value.unresolved
+            return HTTPHeader(name: name.text, value: Self.expandBasicAuth(name: name.text, value: value.text), line: h.line)
+        }
     }
 
     static func makeURL(_ string: String) throws -> URL {

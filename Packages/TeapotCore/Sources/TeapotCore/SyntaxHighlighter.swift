@@ -10,6 +10,8 @@ public struct SyntaxToken: Hashable, Sendable {
         case variable
         case jsonKey, jsonString, jsonNumber, jsonLiteral
         case scriptDelimiter, script, filePath
+        // GraphQL (GRAPHQL request bodies, .graphql files)
+        case gqlKeyword, gqlType, gqlField, gqlArgument, gqlVariable, gqlDirective, gqlString, gqlNumber, gqlLiteral, gqlComment, gqlPunctuation
     }
 
     public var kind: Kind
@@ -32,7 +34,7 @@ public enum SyntaxHighlighter {
             }
         }
 
-        enum Role { case other, requestLine, header, body, script, fileRef }
+        enum Role { case other, requestLine, header, body, script, fileRef, graphql }
         var roles = [Role](repeating: .other, count: lines.count)
         for r in parsed.requests {
             roles[safe: r.requestLineRange.startLine - 1] = .requestLine
@@ -46,6 +48,23 @@ public enum SyntaxHighlighter {
         }
 
         var tokens: [SyntaxToken] = []
+        // GRAPHQL bodies: the inline document and the JSON variables block.
+        for r in parsed.requests where r.method == "GRAPHQL" {
+            guard let body = r.body, case .text(let first)? = body.parts.first else { continue }
+            let firstLine = body.range.startLine - 1
+            guard firstLine >= 0, firstLine < starts.count else { continue }
+            let base = starts[firstLine]
+            let (query, _, varsOffset) = GQLRequestParts.splitText(first)
+            for t in graphQLTokens(for: query) { tokens.append(SyntaxToken(kind: t.kind, range: NSRange(location: base + t.range.location, length: t.range.length))) }
+            if let varsOffset {
+                let vars = (first as NSString).substring(from: varsOffset)
+                for t in jsonTokens(for: vars) {
+                    tokens.append(SyntaxToken(kind: t.kind, range: NSRange(location: base + varsOffset + t.range.location, length: t.range.length)))
+                }
+            }
+            let lineCount = first.components(separatedBy: "\n").count
+            for l in firstLine..<min(lines.count, firstLine + lineCount) { roles[l] = .graphql }
+        }
         func add(_ kind: SyntaxToken.Kind, _ line: Int, _ col: Int, _ len: Int) {
             guard len > 0 else { return }
             tokens.append(SyntaxToken(kind: kind, range: NSRange(location: starts[line] + col, length: len)))
@@ -94,6 +113,8 @@ public enum SyntaxHighlighter {
                 } else {
                     add(.script, i, lead, len)
                 }
+            case .graphql:
+                break
             case .fileRef, .other:
                 if HTTPFileParser.isComment(trimmed) {
                     let body = HTTPFileParser.commentBody(trimmed)
@@ -106,7 +127,7 @@ public enum SyntaxHighlighter {
             }
 
             // Variables overlay everything except comments.
-            if roles[i] != .script, !HTTPFileParser.isComment(trimmed) || roles[i] == .body {
+            if roles[i] != .script, roles[i] != .graphql, !HTTPFileParser.isComment(trimmed) || roles[i] == .body {
                 var idx = 0
                 while idx + 1 < u.count {
                     if u[idx] == 0x7B, u[idx + 1] == 0x7B { // {{
@@ -123,6 +144,85 @@ public enum SyntaxHighlighter {
             }
         }
         return tokens
+    }
+
+    /// GraphQL tokens for a document (offsets relative to `text`). Names are classified by
+    /// context: keywords, types, fields, arguments, variables, directives, enum literals.
+    public static func graphQLTokens(for text: String) -> [SyntaxToken] {
+        let (all, _) = GQLLexer.tokenize(text)
+        let toks = all.filter { $0.kind != .eof }
+        var out: [SyntaxToken] = []
+        var stack: [Character] = [] // "s" selection, "p" paren, "b" bracket, "o" object value
+        var lastSignificant: GQLToken?
+        var expectType = false
+        func add(_ kind: SyntaxToken.Kind, _ t: GQLToken) { out.append(SyntaxToken(kind: kind, range: t.span.nsRange)) }
+        let keywords: Set<String> = ["query", "mutation", "subscription", "fragment", "on", "schema", "scalar", "type", "interface",
+                                     "union", "enum", "input", "directive", "extend", "implements", "repeatable"]
+        for (i, t) in toks.enumerated() {
+            let next = toks[(i + 1)...].first { $0.kind != .comment }
+            let inValue = ["p", "b", "o"].contains(stack.last ?? "s")
+            switch t.kind {
+            case .comment: add(.gqlComment, t); continue
+            case .string, .blockString: add(.gqlString, t)
+            case .int, .float: add(.gqlNumber, t)
+            case .template: add(.variable, t)
+            case .dollar:
+                if let n = next, n.kind == .name, n.span.start == t.span.end {
+                    out.append(SyntaxToken(kind: .gqlVariable, range: NSRange(location: t.span.start, length: n.span.end - t.span.start)))
+                }
+            case .at:
+                if let n = next, n.kind == .name {
+                    out.append(SyntaxToken(kind: .gqlDirective, range: NSRange(location: t.span.start, length: n.span.end - t.span.start)))
+                }
+            case .name:
+                if lastSignificant?.kind == .dollar || lastSignificant?.kind == .at { break }
+                if expectType || lastSignificant?.value == "on" && lastSignificant?.kind == .name {
+                    add(.gqlType, t)
+                } else if inValue && next?.kind == .colon {
+                    add(.gqlArgument, t)
+                } else if inValue && (t.value == "true" || t.value == "false" || t.value == "null") {
+                    add(.gqlLiteral, t)
+                } else if inValue {
+                    add(lastSignificant?.kind == .colon && stack.last == "p" && isVariableDefinitionType(toks, i) ? .gqlType : .gqlLiteral, t)
+                } else if stack.isEmpty && keywords.contains(t.value) {
+                    add(.gqlKeyword, t)
+                } else if t.value == "on" && lastSignificant?.kind == .spread {
+                    add(.gqlKeyword, t)
+                } else if stack.isEmpty {
+                    add(lastSignificant.map { keywords.contains($0.value) && $0.value != "fragment" && $0.value != "query" && $0.value != "mutation" && $0.value != "subscription" } == true ? .gqlType : .gqlField, t)
+                } else {
+                    add(.gqlField, t)
+                }
+            case .braceL: stack.append(inValue ? "o" : "s"); add(.gqlPunctuation, t)
+            case .braceR: _ = stack.popLast(); add(.gqlPunctuation, t)
+            case .parenL: stack.append("p"); add(.gqlPunctuation, t)
+            case .parenR: _ = stack.popLast(); add(.gqlPunctuation, t)
+            case .bracketL: stack.append("b")
+            case .bracketR: _ = stack.popLast()
+            case .spread: add(.gqlPunctuation, t)
+            default: break
+            }
+            expectType = false
+            if t.kind == .colon, stack.last == "p", isVariableDefinitionContext(toks, i) { expectType = true }
+            if t.kind == .bracketL, expectTypeAfterBracket(toks, i) { expectType = true }
+            lastSignificant = t
+        }
+        return out
+    }
+
+    /// `$name:` inside parentheses — the next name is a type.
+    private static func isVariableDefinitionContext(_ toks: [GQLToken], _ colon: Int) -> Bool {
+        colon >= 2 && toks[colon - 1].kind == .name && toks[colon - 2].kind == .dollar
+    }
+
+    private static func isVariableDefinitionType(_ toks: [GQLToken], _ i: Int) -> Bool {
+        i >= 3 && toks[i - 1].kind == .colon && toks[i - 2].kind == .name && toks[i - 3].kind == .dollar
+    }
+
+    private static func expectTypeAfterBracket(_ toks: [GQLToken], _ i: Int) -> Bool {
+        var j = i - 1
+        while j >= 0, toks[j].kind == .bracketL { j -= 1 }
+        return j >= 2 && toks[j].kind == .colon && isVariableDefinitionContext(toks, j)
     }
 
     /// JSON tokens for a whole document (used by the response viewer).

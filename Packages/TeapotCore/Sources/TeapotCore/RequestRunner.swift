@@ -19,6 +19,10 @@ public struct ExchangeResult: Sendable, Identifiable {
     public var scriptError: ScriptError?
     public var tests: [TestResult] = []
     public var console: [ConsoleLine] = []
+    /// Parsed GraphQL response(s) of a `GRAPHQL` request over HTTP (several for `# @batch`).
+    public var graphQL: [GQLResponse]?
+    /// A GraphQL subscription over WebSocket.
+    public var stream: GQLStreamLog?
 
     public init(requestIndex: Int, requestName: String, method: String, iteration: Int? = nil, iterationCount: Int = 1) {
         self.requestIndex = requestIndex
@@ -33,7 +37,10 @@ public struct ExchangeResult: Sendable, Identifiable {
 
     /// No error, a non-4xx/5xx status, no failing test and no script error.
     public var isSuccess: Bool {
+        if let stream { return error == nil && stream.error == nil }
         guard error == nil, scriptError == nil, failedTests == 0, let response else { return false }
+        // A GraphQL request error (no data at all) is a failure even with HTTP 200.
+        if let graphQL, graphQL.contains(where: \.isRequestError) { return false }
         return response.statusCode < 400
     }
 }
@@ -52,6 +59,12 @@ public struct RunContext: Sendable {
     public var auth: AuthTokenProviding?
     /// Masks secrets in console output (OAuth tokens obtained during the run are added).
     public var redactor: Redactor
+    /// `GRAPHQL`: operation to send per request index (operation picker / caret).
+    public var graphQLOperations: [Int: String] = [:]
+    /// Stops a running GraphQL subscription gracefully.
+    public var subscriptionControl: GQLSubscriptionControl?
+    /// Receives subscription frames as they arrive.
+    public var onStreamMessage: (@Sendable (GQLStreamMessage) async -> Void)?
 
     public init(file: HTTPFile, fileName: String = "request.http", baseDirectory: URL? = nil,
                 environment: [String: String] = [:], settings: ExecutionSettings = .init(),
@@ -165,16 +178,64 @@ public actor RequestRunner {
                         throw AuthFailure(id: call.id, underlying: error)
                     }
                 }
-                let builder = RequestBuilder(resolver: resolver(state: state, context: context, extra: extra, auth: authValues),
+                var builder = RequestBuilder(resolver: resolver(state: state, context: context, extra: extra, auth: authValues),
                                              baseDirectory: context.baseDirectory)
-                var prepared = try builder.build(def)
-                for (name, value) in globals.headers.sorted(by: { $0.key < $1.key })
-                where !prepared.headers.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                    prepared.headers.append(HTTPHeader(name: name, value: value))
+                builder.graphQLOperationName = context.graphQLOperations[def.index]
+                let globalHeaders = globals.headers
+                func build(_ builder: RequestBuilder) throws -> PreparedRequest {
+                    var prepared = try builder.build(def)
+                    for (name, value) in globalHeaders.sorted(by: { $0.key < $1.key })
+                    where !prepared.headers.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                        prepared.headers.append(HTTPHeader(name: name, value: value))
+                    }
+                    return prepared
                 }
+                var prepared = try build(builder)
                 item.prepared = prepared
-                let response = try await executor.execute(prepared, settings: context.settings)
+
+                if prepared.graphQL?.isWebSocket == true {
+                    // GraphQL subscription: stream until complete / error / Stop.
+                    let control = context.subscriptionControl ?? GQLSubscriptionControl()
+                    let sink = context.onStreamMessage
+                    let forced = def.tags["ws-protocol"].flatMap { GQLWSProtocol(rawValue: $0.trimmingCharacters(in: .whitespaces)) }
+                    let timeout = prepared.timeout ?? context.settings.timeout
+                    let toSend = prepared
+                    let log = await withTaskCancellationHandler {
+                        await GQLWebSocketClient.run(toSend, control: control, timeout: timeout, forcedProtocol: forced,
+                                                     onEvent: { message in await sink?(message) })
+                    } onCancel: {
+                        control.stop()
+                    }
+                    item.stream = log
+                    if !def.responseHandlers.isEmpty {
+                        item.console.append(ConsoleLine(.warning, "Response handlers are not run for subscriptions (streamed results)."))
+                    }
+                    item.console = item.console.map(redactor.redact)
+                    results.append(item)
+                    await onResult(item)
+                    continue
+                }
+
+                var response = try await executor.execute(prepared, settings: context.settings)
                 if Task.isCancelled { break }
+                if let info = prepared.graphQL {
+                    var parsed = GQLResponse.parse(response.body)
+                    if info.persisted == .hashOnly {
+                        let hash = GQLHTTP.sha256Hex(info.query)
+                        if GQLHTTP.isPersistedQueryNotFound(parsed?.first) {
+                            item.console.append(ConsoleLine(.log, "APQ: the server does not know sha256 \(hash.prefix(12))… — retrying with the full query"))
+                            builder.persistedQuery = .register
+                            prepared = try build(builder)
+                            item.prepared = prepared
+                            response = try await executor.execute(prepared, settings: context.settings)
+                            if Task.isCancelled { break }
+                            parsed = GQLResponse.parse(response.body)
+                        } else {
+                            item.console.append(ConsoleLine(.log, "APQ: persisted query hit (sha256 \(hash.prefix(12))…), the query text was not sent"))
+                        }
+                    }
+                    item.graphQL = parsed
+                }
                 item.response = response
 
                 let reqCtx = ScriptRequestContext(definition: def, sent: prepared, iteration: i, templateValues: plan.templateValues(for: i))
