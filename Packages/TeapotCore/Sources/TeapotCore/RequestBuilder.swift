@@ -166,7 +166,7 @@ public struct RequestBuilder: Sendable {
     }
 
     /// Resolved headers (`Authorization: Basic user pass` expanded).
-    func resolvedHeaders(_ def: HTTPRequestDefinition, unresolved: inout [String]) -> [HTTPHeader] {
+    public func resolvedHeaders(_ def: HTTPRequestDefinition, unresolved: inout [String]) -> [HTTPHeader] {
         def.headers.map { h in
             let name = resolver.resolve(h.name)
             let value = resolver.resolve(h.value)

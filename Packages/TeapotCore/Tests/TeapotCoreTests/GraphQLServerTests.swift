@@ -191,6 +191,42 @@ struct GraphQLServerTests {
         }
     }
 
+    @Test func sampleFileRunsAndHasNoDiagnostics() async throws {
+        let samples = GraphQLSamples.directory.deletingLastPathComponent()
+        let original = try String(contentsOf: samples.appendingPathComponent("graphql.http"), encoding: .utf8)
+        try await withServer { _, host in
+            let text = original.replacingOccurrences(of: "127.0.0.1:4000", with: host)
+            let file = HTTPFileParser().parse(text)
+            #expect(file.diagnostics.isEmpty)
+            let schemas: [String: GQLSchema] = [
+                "/graphql": GraphQLSamples.teaShop,
+                "/subgraphs/reviews": GQLSchemaBuilder.build(sdl: [GraphQLSamples.text("reviews.subgraph.graphqls")], federation: true).schema,
+                "/subgraphs/catalog": GQLSchemaBuilder.build(sdl: [GraphQLSamples.text("catalog.subgraph.graphqls")], federation: true).schema,
+            ]
+            let runner = RequestRunner(globals: GlobalVariableStore())
+            var ran = 0
+            for request in file.requests where !request.url.contains("countries.trevorblades.com") {
+                let path = schemas.keys.first { request.url.hasSuffix($0) }
+                var queryFile: String?
+                if let f = GQLRequestParts.split(request.body).queryFile {
+                    queryFile = try String(contentsOf: samples.appendingPathComponent(f), encoding: .utf8)
+                }
+                let analysis = GQLRequestAnalysis.analyze(request, fileText: text, schema: path.flatMap { schemas[$0] }, queryFileText: queryFile)
+                let messages = analysis?.diagnostics.map(\.message) ?? ["no analysis"]
+                #expect(messages.isEmpty, "\(request.displayName): \(messages)")
+                let context = RunContext(file: file, baseDirectory: samples, settings: ExecutionSettings(timeout: 10))
+                let result = await runner.run(request, context: context).first!
+                let problem = [request.displayName, result.error, result.stream?.error].compactMap { $0 }.joined(separator: ": ")
+                let ok = result.isSuccess || request.displayName.hasPrefix("Partial")
+                #expect(ok, "\(problem)")
+                let testsPassed = result.tests.allSatisfy { $0.passed }
+                #expect(testsPassed)
+                ran += 1
+            }
+            #expect(ran == 11)
+        }
+    }
+
     // MARK: Subscriptions
 
     @Test func subscriptionOverGraphQLTransportWS() async throws {
