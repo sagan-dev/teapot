@@ -1,0 +1,189 @@
+# GraphQL requests (JetBrains HTTP Client format).
+#
+# Start the fictional Tea Shop server first:
+#   cd Packages/TeapotCore && swift run teapot-graphql-demo
+# It serves /graphql (queries, mutations, subscriptions over WebSocket) and two Apollo
+# Federation subgraphs: /subgraphs/catalog and /subgraphs/reviews.
+#
+# Teapot downloads the schema after the first request (or GraphQL ▸ Refresh Schema, ⌥⌘R) and
+# caches it in .teapot/graphql/ — then completion (⌃Space), validation and the Schema Explorer
+# (⌥⌘G) work offline.
+
+@gqlHost = 127.0.0.1:4000
+
+### Teas with variables and a fragment
+GRAPHQL http://{{gqlHost}}/graphql
+
+query Teas($kind: TeaKind, $first: Int = 3) {
+  teas(filter: { kind: $kind, inStock: true }, first: $first) {
+    ...TeaSummary
+    origin {
+      country
+      region
+    }
+  }
+}
+
+fragment TeaSummary on Tea {
+  id
+  name
+  kind
+  priceCents
+}
+
+{
+  "kind": "GREEN",
+  "first": 2
+}
+
+### Two operations — ▶ sends the one under the caret (or pick one in the request bar)
+GRAPHQL http://{{gqlHost}}/graphql
+
+query Search($text: String!) {
+  search(text: $text) {
+    __typename
+    ... on Tea { name kind }
+    ... on Accessory { name priceCents }
+  }
+}
+
+query OneOfLookup {
+  byName: tea(by: { name: "Morning Mist Sencha" }) { id name }
+}
+
+{ "text": "kettle" }
+
+### Query from a file
+GRAPHQL http://{{gqlHost}}/graphql
+
+< ./graphql/queries/tea-card.graphql
+
+{ "id": "t-1" }
+
+### Partial data: Order.note fails with FORBIDDEN, the rest arrives
+GRAPHQL http://{{gqlHost}}/graphql
+
+query Order($id: ID!) {
+  order(id: $id) {
+    id
+    status
+    note
+    totalCents
+    items { grams tea { name } }
+  }
+}
+
+{ "id": "o-1" }
+
+### Mutation with an input object and a response handler
+GRAPHQL http://{{gqlHost}}/graphql
+
+mutation PlaceOrder($input: PlaceOrderInput!) {
+  placeOrder(input: $input) {
+    id
+    status
+    totalCents
+  }
+}
+
+{
+  "input": {
+    "items": [
+      { "teaId": "t-2", "grams": 250 },
+      { "teaId": "t-4" }
+    ]
+  }
+}
+
+> {%
+    client.test("order placed", () => {
+        client.assert(response.status === 200, "HTTP status");
+        client.assert(response.body.data.placeOrder.status === "PLACED", "status");
+    });
+    client.global.set("orderId", response.body.data.placeOrder.id);
+%}
+
+### Subscription over WebSocket (graphql-transport-ws); Stop ends it early
+GRAPHQL ws://{{gqlHost}}/graphql
+Authorization: Bearer demo-token
+
+subscription Watch($id: ID!) {
+  orderStatusChanged(orderId: $id) {
+    id
+    status
+    totalCents
+  }
+}
+
+{ "id": "o-1" }
+
+### Automatic persisted query (Teapot extension: # @apq)
+# @apq
+GRAPHQL http://{{gqlHost}}/graphql
+
+query Kinds {
+  teas { name kind }
+}
+
+### Batch: both operations in one HTTP request (Teapot extension: # @batch)
+# @batch
+GRAPHQL http://{{gqlHost}}/graphql
+
+query First { tea(by: { id: "t-1" }) { name } }
+query Second { order(id: "o-1") { status } }
+
+### Federation: the subgraph SDL with its @key / @external / @requires directives
+GRAPHQL http://{{gqlHost}}/subgraphs/reviews
+
+query SubgraphSDL {
+  _service { sdl }
+}
+
+### Federation: resolve Tea entities in the reviews subgraph (what the router sends)
+GRAPHQL http://{{gqlHost}}/subgraphs/reviews
+
+query TeaEntities($representations: [_Any!]!) {
+  _entities(representations: $representations) {
+    __typename
+    ... on Tea {
+      id
+      rating
+      blurb
+      reviews { stars text }
+    }
+  }
+}
+
+{
+  "representations": [
+    { "__typename": "Tea", "id": "t-1", "name": "Morning Mist Sencha", "priceCents": 1450 },
+    { "__typename": "Tea", "id": "t-3", "name": "Cloud Ridge Oolong", "priceCents": 2600 }
+  ]
+}
+
+### Offline schema from files (Teapot extension: # @schema)
+# @schema ./graphql/catalog.subgraph.graphqls
+GRAPHQL http://{{gqlHost}}/subgraphs/catalog
+
+query CatalogMedia {
+  media {
+    __typename
+    id
+    title
+    ... on Video { durationSeconds }
+  }
+}
+
+### A public demo endpoint
+GRAPHQL https://countries.trevorblades.com/
+
+query Country($code: ID!) {
+  country(code: $code) {
+    name
+    capital
+    currency
+    languages { name }
+  }
+}
+
+{ "code": "PL" }
