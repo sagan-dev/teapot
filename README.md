@@ -4,7 +4,7 @@ A native HTTP client for macOS (iPadOS later) that speaks the JetBrains HTTP Cli
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
-![M1 screenshot](docs/m1.png)
+![M2: a loop run with Iterations and Tests](docs/m2.png)
 
 ## Requirements
 
@@ -39,7 +39,8 @@ On first launch choose **Open Folder…** (any folder with `.http` files) or
 
 Debug launch arguments (used for screenshots):
 `-TeapotOpenSamples YES` opens the samples, `-TeapotAutoRun <name>` runs the
-request with that `###` title or `# @name`.
+request with that `###` title or `# @name`, `-TeapotResponseTab Tests` preselects
+a response tab.
 
 ## Layout
 
@@ -53,6 +54,11 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
     VariableResolver.swift        {{var}} substitution, dynamic $variables
     RequestBuilder.swift          definition + variables → PreparedRequest (+ cURL export)
     HTTPExecutor.swift            URLSession execution, timing, size, redirects, timeout
+    ScriptEngine.swift            JavaScriptCore: client / request / response / crypto / $random
+    RequestRunner.swift           pre-request scripts → loop iterations → send → handlers; Run All
+    LoopPlanner.swift             array variables → iterations (zipped by index)
+    JSONValue.swift               structured script values, {{users[*].id}} paths
+    GlobalVariableStore.swift     client.global (persisted per folder)
     JSONFormatter.swift           order-preserving JSON pretty printer
     SyntaxHighlighter.swift       tokenizer for the editor (UTF-16 ranges)
   Tests/TeapotCoreTests/          Swift Testing suites + local NWListener test server
@@ -64,11 +70,11 @@ App/
     SidebarView.swift             HTTP FILES list (files → requests), filter, history
     EditorPane.swift              request bar, editor, status bar
     CodeEditor.swift              NSTextView editor + gutter (line numbers, ▶ Run markers)
-    ResponseView.swift            status pill, time, size, Body / Headers / Raw
+    ResponseView.swift            Iterations list, status, Body / Headers / Raw / Tests / Console
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
     Theme.swift                   colours from the Figma file, formatting helpers
   Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
-samples/                          demo.http (httpbin.org), local.http (localhost:8080), env files
+samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, env files
 docs/roadmap.md                   M2–M6
 ```
 
@@ -81,8 +87,10 @@ docs/roadmap.md                   M2–M6
   exact range of its request line, which the editor uses for gutter Run markers
   and for "run request under cursor".
 - **Variables** resolve in this order: dynamic (`$uuid`, `$timestamp`,
-  `$isoTimestamp`, `$randomInt`, `$random.*`, `$env.NAME`) → in-place `@var` of the
-  file → selected environment (private file merged over public, over `$shared`).
+  `$isoTimestamp`, `$randomInt`, `$random.*`, `$env.NAME`) → loop value of the
+  current iteration → `request.variables` set by the pre-request script → in-place
+  `@var` of the file → selected environment (private file merged over public, over
+  `$shared`) → `client.global`.
   Values may reference other variables (bounded recursion). Unresolved variables
   in the URL stop the request; elsewhere they are sent as-is and reported.
 - **Execution** uses an ephemeral `URLSession` (cookies kept for the app session,
@@ -101,7 +109,7 @@ docs/roadmap.md                   M2–M6
 - **Files** autosave 0.8 s after the last edit (and on ⌘S / quit); the folder is
   the source of truth.
 
-## `.http` support in M1
+## `.http` support
 
 | Feature | Status |
 |---|---|
@@ -114,10 +122,73 @@ docs/roadmap.md                   M2–M6
 | `@var = value` in-place variables | ✅ |
 | `{{var}}` + dynamic variables | ✅ |
 | `# @no-redirect`, `# @timeout N` | ✅ |
-| `< {% %}` / `> {% %}` / `< file.js` / `> file.js` scripts | parsed & kept, **not executed** (M2) |
+| `< {% %}` / `> {% %}` / `< file.js` / `> file.js` scripts | ✅ executed in JavaScriptCore (M2) |
+| Loops over array variables (`request.variables.set("x", [...])`) | ✅ (M2) |
 | `<> previous-response` refs | ignored |
 | `GRAPHQL` | sent as JSON POST `{ "query": … }` |
 | `WEBSOCKET`, `GRPC` | parsed, not runnable |
+
+## Scripts (M2)
+
+Scripts follow the [JetBrains HTTP Client](https://www.jetbrains.com/help/idea/http-client-reference.html)
+API. Each script runs in a fresh JavaScriptCore context; state that outlives a script
+(per-request variables, globals) lives on the Swift side.
+
+- **Pre-request** scripts (`< {% %}`, `< ./file.js`) run once before the request is
+  built. A script error stops the request.
+- **Response handlers** (`> {% %}`, `> ./file.js`) run after every response — once
+  per loop iteration. A handler error keeps the response and is shown in Console.
+- Scripts are stopped after **10 s** (runaway loops). Errors are reported with the
+  line in the `.http` file (or the `.js` file) and never crash the app.
+- `client.global` values are stored per opened folder in the app's Application
+  Support container, never in your folder or repo. *Request ▸ Clear Global
+  Variables* removes them.
+
+### Loops
+
+When a pre-request script sets an array and the request uses it, the request is sent
+once per element:
+
+```
+### Add a stamp to 3 cards (loop)
+< {%
+  request.variables.set("cardCode", ["K7Q2-9XLP", "B2M8-4QWE", "Z9P1-7RTY"])
+%}
+POST {{baseUrl}}/post
+Content-Type: application/json
+
+{ "cardCode": "{{cardCode}}", "count": 1 }
+```
+
+- Several arrays used in one request are **zipped by index** (parallel arrays); the
+  run stops at the shortest array and Console shows a warning when lengths differ.
+- Paths into arrays of objects loop too: `{{users[*].id}}`, `{{users.id}}`
+  (a JSONPath subset: `.prop`, `[n]`, `[*]`, `['key']`, optional `$.` prefix).
+  Paths into single objects work for request variables and globals (`{{auth.token}}`).
+- `request.iteration()` is the 0-based index; `request.templateValue(n)` returns the
+  current value of the *n*-th loop expression of the request (in order of first
+  appearance), so with one array `request.templateValue(0)` is the current element.
+- Only arrays from `request.variables` loop; arrays in globals or environments are
+  substituted as JSON. There is no `request.run` / `client.exchange`.
+- The response panel lists iterations (`#3 · 409 Conflict`) with a summary
+  (`12 ok · 2 failed`); after the run the first failure is selected.
+
+### Supported JavaScript API
+
+| Object | Members |
+|---|---|
+| `client` | `global.set/get/clear/clearAll/isEmpty`, `global.headers.set/clear`, `variables.global`, `test(name, fn)`, `assert(cond, message)`, `log(...)`, `exit()` |
+| `request` (pre-request) | `variables.set/get`, `environment.get`, `iteration()`, `templateValue(i)`, `method`, `url.getRaw()/tryGetSubstituted()`, `body.getRaw()/tryGetSubstituted()`, `headers.all()/findByName(name)` → `name`, `getRawValue()`, `tryGetSubstitutedValue()` |
+| `request` (handler) | all of the above plus `url()`, `body()`, header `value()` (values as sent) |
+| `response` | `status`, `body` (parsed for `application/json` / `+json`, string otherwise), `headers.valueOf(name)/valuesOf(name)/all()`, `contentType.mimeType/charset` |
+| `crypto` | `md5()`, `sha1()`, `sha256()`, `sha384()`, `sha512()` and `crypto.hmac.<alg>().withTextSecret/withHexSecret/withBase64Secret(...)`, with `updateWithText/updateWithHex/updateWithBase64(...).digest().toHex()/toBase64(urlSafe)` |
+| helpers | `$random.uuid/email/integer(a,b)/float(a,b)/alphabetic(n)/alphanumeric(n)/hexadecimal(n)`, `$uuid`, `$timestamp`, `$isoTimestamp`, `$randomInt`, `console.log/info/warn/error` |
+
+Not supported (yet): `crypto.subtle`, `crypto.hmac.sha3`, `jwt.*`, `jsonPath(...)`,
+`response.cookies()` / `cookiesByName()`, `response.body` as XML DOM or
+`TextStreamResponse` (streaming), `request.environment` writes, `setTimeout` /
+promises that outlive the script, `require` / modules, non-UTF-8 encodings in
+`updateWithText`. Unsupported calls fail with a normal script error.
 
 ## Done in M1
 
@@ -129,9 +200,24 @@ docs/roadmap.md                   M2–M6
   Raw, pretty JSON), environment picker, history, Copy as cURL, settings
   (redirects, timeout)
 
+## Done in M2
+
+- TeapotCore: `ScriptEngine` (JavaScriptCore), `RequestRunner`, loop planning,
+  persistent globals; 103 Swift Testing tests in total
+- macOS app: Tests and Console tabs, Iterations list, Run All (⇧⌘↩), Stop,
+  Clear Global Variables; new samples `scripts.http` and `loops.http`
+
 ## Not done yet / known limitations
 
-- Scripts are not executed (M2). `client.global` values are therefore not available.
+- Pre-request scripts run **once** per request, before loop expansion (not once per
+  iteration); `request.iteration()` is `0` there.
+- Script timeouts use `JSContextGroupSetExecutionTimeLimit`, which JavaScriptCore
+  exports but declares only in a private header (looked up at runtime). If it is
+  missing, scripts run without a time limit.
+- A running script cannot be interrupted by Stop; Stop takes effect between
+  iterations/requests (or after the 10 s script timeout).
+- Duplicate response headers are merged by `HTTPURLResponse`, so `valuesOf` returns
+  one comma-joined value.
 - No request tabs (the Figma design has them); the request under the caret is the
   active one.
 - No OpenAPI collections, quick open (⌘K), Params/Auth/Form views (M3+).

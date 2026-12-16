@@ -6,7 +6,7 @@ Platform baseline: macOS 26 and iPadOS 26 (Liquid Glass, `@Observable`, no `#ava
 
 Parser, environments, variables, URLSession execution, macOS app with editor and response viewer.
 
-## M2 — Scripts (JavaScriptCore)
+## M2 — Scripts (JavaScriptCore) (done)
 
 - Execute `< {% %}` pre-request and `> {% %}` response-handler scripts (inline and `file.js`) in JavaScriptCore.
 - `client.global.set/get/clear/isEmpty`, `client.log`, `client.test`, `client.assert`.
@@ -18,6 +18,10 @@ Parser, environments, variables, URLSession execution, macOS app with editor and
   (parallel arrays); `request.iteration()` gives the current index and
   `request.templateValue(i)` the value for an iteration. There is **no**
   `request.run` / `client.exchange` — loops come only from array variables.
+- Run all requests in a file (⇧⌘↩), Stop, Iterations list in the response panel.
+
+Left for later: `crypto.subtle`, `jwt`, `jsonPath()`, response cookies, XML/streaming
+bodies, pre-request scripts per loop iteration.
 
 ## M3 — OpenAPI collections
 
