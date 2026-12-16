@@ -1,0 +1,20 @@
+### Mock profile (httpbin environment)
+# The JWT is fictional and signed with the demo secret "teapot-demo-secret":
+# right-click it in the response and choose Inspect JWT.
+# @name Bearer
+GET {{baseUrl}}/bearer
+Authorization: Bearer {{$auth.token("demo-mock")}}
+
+### Authorization Code + PKCE (local environment)
+# Signs in through auth.teashop.example (fictional) on first use; the token is cached
+# in the Keychain and refreshed automatically.
+GET {{localUrl}}/orders
+Authorization: Bearer {{$auth.token("tea-shop")}}
+
+### Client Credentials — the secret comes from the Keychain
+GET {{localUrl}}/kettles
+Authorization: Bearer {{$auth.token("kettle-service")}}
+
+### ID token of the same profile
+GET {{localUrl}}/me
+Authorization: Bearer {{$auth.idToken("tea-shop")}}
