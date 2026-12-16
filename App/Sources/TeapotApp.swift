@@ -59,6 +59,21 @@ struct TeapotApp: App {
                 Button("Clear Global Variables") { workspace.clearGlobals() }
                     .help("Removes all client.global values and headers of this folder")
             }
+            CommandMenu("GraphQL") {
+                Button("Schema Explorer") {
+                    workspace.prepareSchemaExplorer()
+                    openWindow(id: "schema")
+                }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+                Button("Refresh Schema") { workspace.refreshSchema() }
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(workspace.currentGraphQLRequest == nil)
+                Divider()
+                Button("Prettify Query and Variables") { workspace.prettifyGraphQL() }
+                    .keyboardShortcut("f", modifiers: [.command, .option, .shift])
+                    .disabled(workspace.currentGraphQLRequest == nil)
+                Text("Complete: ⌃Space or Esc")
+            }
         }
 
         Window("Environments & Variables", id: "variables") {
@@ -70,6 +85,11 @@ struct TeapotApp: App {
             AuthProfilesView().environment(workspace)
         }
         .defaultSize(width: 760, height: 520)
+
+        Window("Schema Explorer", id: "schema") {
+            SchemaExplorerView().environment(workspace)
+        }
+        .defaultSize(width: 1180, height: 760)
 
         Window("JWT Inspector", id: "jwt") {
             JWTToolView().environment(workspace)

@@ -17,6 +17,7 @@ enum Theme {
         case "PUT": dynamic(light: 0x1C7ED6, dark: 0x4DABF7)
         case "PATCH": dynamic(light: 0x9C36B5, dark: 0xDA77F2)
         case "DELETE": dynamic(light: 0xE03131, dark: 0xFF6B6B)
+        case "GRAPHQL": graphQLPink
         default: dynamic(light: 0x868E96, dark: 0xADB5BD)
         }
     }
@@ -36,6 +37,9 @@ enum Theme {
     static let filePath = dynamic(light: 0x1098AD, dark: 0x66D9E8)
     static let separator = dynamic(light: 0x868E96, dark: 0x909296)
     static let gutterRun = dynamic(light: 0x2F9E44, dark: 0x51CF66)
+    static let graphQLPink = dynamic(light: 0xD6336C, dark: 0xF783AC)
+    static let diagnosticError = dynamic(light: 0xE03131, dark: 0xFF6B6B)
+    static let diagnosticWarning = dynamic(light: 0xE8A10C, dark: 0xFFC94D)
 
     nonisolated(unsafe) static let editorFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
     nonisolated(unsafe) static let editorBoldFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
@@ -58,6 +62,17 @@ enum Theme {
         case .scriptDelimiter: scriptDelimiter
         case .script: script
         case .filePath: filePath
+        case .gqlKeyword: dynamic(light: 0xC2255C, dark: 0xF783AC)
+        case .gqlType: dynamic(light: 0x1971C2, dark: 0x74C0FC)
+        case .gqlField: NSColor.labelColor
+        case .gqlArgument: dynamic(light: 0x9C36B5, dark: 0xDA77F2)
+        case .gqlVariable: dynamic(light: 0xE8590C, dark: 0xFFA94D)
+        case .gqlDirective: dynamic(light: 0x0C8599, dark: 0x66D9E8)
+        case .gqlString: jsonString
+        case .gqlNumber: jsonNumber
+        case .gqlLiteral: dynamic(light: 0x5F3DC4, dark: 0xB197FC)
+        case .gqlComment: comment
+        case .gqlPunctuation: dynamic(light: 0x868E96, dark: 0x909296)
         }
     }
 

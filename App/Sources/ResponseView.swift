@@ -6,7 +6,7 @@ struct ResponseView: View {
     @Environment(Workspace.self) private var workspace
 
     enum Tab: String, CaseIterable, Identifiable {
-        case body = "Body", headers = "Headers", raw = "Raw", tests = "Tests", console = "Console", jwt = "JWT"
+        case body = "Body", errors = "Errors", stream = "Stream", headers = "Headers", raw = "Raw", tests = "Tests", console = "Console", jwt = "JWT"
         var id: String { rawValue }
     }
 
@@ -22,7 +22,9 @@ struct ResponseView: View {
                 IterationsList()
                 Divider()
             }
-            if let result = workspace.selectedResult {
+            if workspace.isStreaming {
+                GraphQLStreamView(messages: workspace.liveStream, isLive: true, onStop: { workspace.cancelRun() })
+            } else if let result = workspace.selectedResult {
                 header(result)
                 Divider()
                 content(result)
@@ -55,7 +57,9 @@ struct ResponseView: View {
     private func header(_ result: ExchangeResult) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let r = result.response {
-                summary(r)
+                summary(r, graphQL: result.graphQL)
+            } else if result.stream != nil {
+                EmptyView()
             } else if let error = result.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
@@ -71,8 +75,8 @@ struct ResponseView: View {
                     .help(scriptError.description)
             }
             HStack {
-                Picker("Response view", selection: $tab) {
-                    ForEach(Tab.allCases.filter { $0 != .jwt || !(result.response?.jwtCandidates.isEmpty ?? true) }) { t in
+                Picker("Response view", selection: Binding(get: { effectiveTab(result) }, set: { tab = $0 })) {
+                    ForEach(availableTabs(result)) { t in
                         Text(title(for: t, result: result)).tag(t)
                     }
                 }
@@ -80,7 +84,7 @@ struct ResponseView: View {
                 .labelsHidden()
                 .fixedSize()
                 Spacer()
-                if tab == .body, result.response?.isJSON == true {
+                if effectiveTab(result) == .body, result.response?.isJSON == true {
                     Toggle("Pretty", isOn: $pretty)
                         .toggleStyle(.switch)
                         .controlSize(.mini)
@@ -96,13 +100,33 @@ struct ResponseView: View {
         .padding(.vertical, 10)
     }
 
-    private func summary(_ r: HTTPResponseRecord) -> some View {
+    private func availableTabs(_ result: ExchangeResult) -> [Tab] {
+        if result.stream != nil { return [.stream, .console] }
+        return Tab.allCases.filter { t in
+            switch t {
+            case .jwt: !(result.response?.jwtCandidates.isEmpty ?? true)
+            case .errors: result.graphQL != nil
+            case .stream: false
+            default: true
+            }
+        }
+    }
+
+    private func effectiveTab(_ result: ExchangeResult) -> Tab {
+        let tabs = availableTabs(result)
+        return tabs.contains(tab) ? tab : tabs[0]
+    }
+
+    private func summary(_ r: HTTPResponseRecord, graphQL: [GQLResponse]?) -> some View {
         HStack(spacing: 12) {
             StatusPill(code: r.statusCode, text: "\(r.statusCode) \(r.reasonPhrase)")
             Label(Format.duration(r.duration), systemImage: "clock")
                 .help("Total time")
             Label(Format.size(r.totalSize), systemImage: "arrow.down.circle")
                 .help("Body \(Format.size(r.bodySize)) + headers \(Format.size(r.headersSize))")
+            if let graphQL {
+                GraphQLResponseBadges(responses: graphQL)
+            }
             ContractBadge(response: r)
             if !r.jwtCandidates.isEmpty {
                 Button {
@@ -158,6 +182,11 @@ struct ResponseView: View {
             return n == 0 ? "Console" : "Console \(n)"
         case .jwt:
             return "JWT \(result.response?.jwtCandidates.count ?? 0)"
+        case .errors:
+            let n = result.graphQL?.reduce(0) { $0 + $1.errors.count } ?? 0
+            return n == 0 ? "Errors" : "Errors \(n)"
+        case .stream:
+            return "Stream \(result.stream?.results.count ?? 0)"
         default:
             return tab.rawValue
         }
@@ -172,7 +201,13 @@ struct ResponseView: View {
 
     @ViewBuilder
     private func content(_ result: ExchangeResult) -> some View {
-        switch tab {
+        switch effectiveTab(result) {
+        case .stream:
+            if let log = result.stream {
+                GraphQLStreamView(messages: log.messages, log: log)
+            }
+        case .errors:
+            GraphQLErrorsView(result: result, responses: result.graphQL ?? [])
         case .body, .headers, .raw:
             if let r = result.response {
                 responseContent(r)
@@ -195,7 +230,7 @@ struct ResponseView: View {
 
     @ViewBuilder
     private func responseContent(_ r: HTTPResponseRecord) -> some View {
-        switch tab {
+        switch tab == .errors || tab == .stream ? .body : tab {
         case .headers:
             ScrollView {
                 let columns = [ZebraColumn(title: "Name", width: 190), ZebraColumn(title: "Value")]

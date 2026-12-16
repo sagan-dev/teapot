@@ -122,10 +122,20 @@ final class Workspace {
     // JWT inspector (M4)
     var jwtInput = ""
 
+    // GraphQL (M5)
+    let graphQL = GraphQLModel()
+    /// Messages of the running subscription (the result arrives when it ends).
+    private(set) var liveStream: [GQLStreamMessage] = []
+    @ObservationIgnored private var subscriptionControl: GQLSubscriptionControl?
+    /// Edits for the editor (undoable): insert at caret, replace ranges, select.
+    private(set) var editorCommand: (command: EditorCommand, token: Int)?
+
     // Editor state
     var cursorLine = 1
     /// Bumped to ask the editor to move the caret to a line (e.g. sidebar click).
     private(set) var revealRequest: (line: Int, token: Int)?
+    /// Column for the next reveal (GraphQL error locations); nil = start of the line.
+    @ObservationIgnored private(set) var revealColumn: Int?
 
     // Run state: one entry per HTTP exchange (a request, a loop iteration, or each
     // request of "Run All").
@@ -273,6 +283,7 @@ final class Workspace {
         sessions = [:]
         lastOperationKey = nil
         runner = RequestRunner(globals: GlobalVariableStore(fileURL: Self.globalsURL(for: url)), executor: executor)
+        graphQL.reset(folder: url)
         if saveBookmark {
             let data = (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
                 ?? (try? url.bookmarkData())
@@ -356,9 +367,14 @@ final class Workspace {
         }
     }
 
-    func reveal(line: Int) {
+    func reveal(line: Int, column: Int? = nil) {
         cursorLine = line
+        revealColumn = column
         revealRequest = (line, (revealRequest?.token ?? 0) + 1)
+    }
+
+    func send(_ command: EditorCommand) {
+        editorCommand = (command, (editorCommand?.token ?? 0) + 1)
     }
 
     // MARK: - Running
@@ -376,7 +392,13 @@ final class Workspace {
     }
 
     func run(_ request: HTTPRequestDefinition, in file: HTTPFileDocument) {
-        start(title: "\(request.method) \(request.displayName)", runAll: false, file: file) { runner, context, onResult in
+        var operations: [Int: String] = [:]
+        if request.method == "GRAPHQL",
+           let op = graphQL.operationToRun(file: file, request: request, cursorLine: cursorLine, resolver: resolver) {
+            operations[request.index] = op
+        }
+        let title = "\(request.method) \(request.displayName)" + (operations[request.index].map { " · \($0)" } ?? "")
+        start(title: title, runAll: false, file: file, graphQLOperations: operations) { runner, context, onResult in
             await runner.run(request, context: context, onResult: onResult)
         }
     }
@@ -387,13 +409,17 @@ final class Workspace {
             runError = "The file has no requests."
             return
         }
-        start(title: "Run all · \(file.name)", runAll: true, file: file) { runner, context, onResult in
+        var operations: [Int: String] = [:]
+        for r in file.parsed.requests where r.method == "GRAPHQL" {
+            if let picked = graphQL.pickedOperations[GraphQLModel.pickKey(file, r)] { operations[r.index] = picked }
+        }
+        start(title: "Run all · \(file.name)", runAll: true, file: file, graphQLOperations: operations) { runner, context, onResult in
             await runner.runAll(context: context, onResult: onResult)
         }
     }
 
     private func start(
-        title: String, runAll: Bool, file: HTTPFileDocument,
+        title: String, runAll: Bool, file: HTTPFileDocument, graphQLOperations: [Int: String] = [:],
         body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
     ) {
         file.saveNow()
@@ -401,12 +427,14 @@ final class Workspace {
         let fileURL = file.url
         startDetached(title: title, runAll: runAll, file: file.parsed, fileName: file.name,
                       baseDirectory: file.url.deletingLastPathComponent(),
+                      graphQLOperations: graphQLOperations,
                       item: { .request(fileURL, $0.requestIndex) }, body: body)
     }
 
     /// Runs requests of a parsed file (an `.http` document or a request generated from an operation).
     func startDetached(
         title: String, runAll: Bool = false, file: HTTPFile, fileName: String, baseDirectory: URL?,
+        graphQLOperations: [Int: String] = [:],
         item: ((ExchangeResult) -> SidebarItem)? = nil,
         body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
     ) {
@@ -417,7 +445,7 @@ final class Workspace {
         isRunAll = runAll
         isRunning = true
         runTitle = title
-        let context = RunContext(
+        var context = RunContext(
             file: file, fileName: fileName, baseDirectory: baseDirectory,
             environment: environments.variables(for: selectedEnvironment), settings: settings,
             auth: authManager, redactor: redactor
@@ -425,6 +453,18 @@ final class Workspace {
         let runner = runner
         let id = UUID()
         runID = id
+        // GraphQL: operation picks, Stop for subscriptions, live stream messages.
+        context.graphQLOperations = graphQLOperations
+        let control = GQLSubscriptionControl()
+        subscriptionControl = control
+        context.subscriptionControl = control
+        liveStream = []
+        context.onStreamMessage = { [weak self] message in
+            await MainActor.run {
+                guard let self, self.runID == id else { return }
+                self.liveStream.append(message)
+            }
+        }
         let selection = sidebarSelection
         runItem = item ?? { _ in selection ?? .collection("") }
         let sink: RequestRunner.ResultHandler = { [weak self] result in
@@ -444,6 +484,10 @@ final class Workspace {
         guard isRunning, runID == id else { return }
         let item = runItem?(result) ?? .collection("")
         results.append(result)
+        if result.graphQL != nil || result.stream != nil, result.isSuccess, case .request(let url, let index) = item,
+           let file = files.first(where: { $0.url == url }), let request = file.parsed.requests[safeIndex: index] {
+            graphQL.fetchIfMissing(request: request, baseDirectory: url.deletingLastPathComponent(), resolver: resolver, executor: executor)
+        }
         if selectedResultID == nil { selectedResultID = result.id }
         // One history entry per request; a loop shows its worst status so far.
         let status = result.response?.statusCode
@@ -457,9 +501,16 @@ final class Workspace {
     }
 
     func cancelRun() {
+        // A running subscription is stopped gracefully (`complete` is sent) and keeps its log.
+        if !liveStream.isEmpty, let control = subscriptionControl, !control.isStopped {
+            control.stop()
+            return
+        }
         runTask?.cancel()
         isRunning = false
     }
+
+    var isStreaming: Bool { isRunning && !liveStream.isEmpty }
 
     /// Runs a request by name once the folder is loaded (used for demo screenshots).
     func autoRunIfRequested() {

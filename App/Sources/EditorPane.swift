@@ -7,6 +7,9 @@ struct EditorPane: View {
 
     var body: some View {
         @Bindable var file = file
+        let resolver = workspace.resolver
+        let graphQL = workspace.graphQL
+        let diagnostics = graphQL.diagnostics(for: file, resolver: resolver)
         VStack(spacing: 0) {
             RequestBar(file: file)
             Divider()
@@ -23,11 +26,17 @@ struct EditorPane: View {
                         workspace.cursorLine = line
                         workspace.run(req, in: file)
                     }
+                },
+                revealColumn: workspace.revealColumn,
+                diagnostics: diagnostics,
+                command: workspace.editorCommand,
+                completion: { text, offset, manual in
+                    graphQL.completion(fileText: text, offset: offset, file: file, resolver: resolver, manual: manual)
                 }
             )
             .id(file.url)
             Divider()
-            StatusBar(file: file)
+            StatusBar(file: file, diagnostics: diagnostics)
         }
     }
 }
@@ -54,6 +63,9 @@ private struct RequestBar: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                if let request, request.method == "GRAPHQL" {
+                    GraphQLRequestControls(file: file, request: request)
+                }
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
@@ -61,7 +73,7 @@ private struct RequestBar: View {
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 0.5))
 
             if workspace.isRunning {
-                Button("Stop", systemImage: "stop.fill") { workspace.cancelRun() }
+                Button(workspace.isStreaming ? "Stop Subscription" : "Stop", systemImage: "stop.fill") { workspace.cancelRun() }
                     .buttonStyle(.glass)
                     .controlSize(.large)
             } else {
@@ -104,6 +116,7 @@ private struct RequestBar: View {
 private struct StatusBar: View {
     @Environment(Workspace.self) private var workspace
     let file: HTTPFileDocument
+    var diagnostics: [EditorDiagnostic] = []
 
     var body: some View {
         HStack(spacing: 10) {
@@ -116,13 +129,20 @@ private struct StatusBar: View {
                         .help("Scripts run in JavaScriptCore: pre-request before sending, response handlers after every response.")
                 }
             }
+            if !diagnostics.isEmpty {
+                GraphQLDiagnosticsSummary(diagnostics: diagnostics)
+            }
             if let d = file.parsed.diagnostics.first {
                 Label("Line \(d.line): \(d.message)", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .lineLimit(1)
             }
             Spacer()
-            Text("JetBrains .http compatible").foregroundStyle(.tertiary)
+            if let r = workspace.currentRequest, r.method == "GRAPHQL" {
+                GraphQLSchemaStatus(file: file, request: r)
+            } else {
+                Text("JetBrains .http compatible").foregroundStyle(.tertiary)
+            }
         }
         .font(.caption)
         .foregroundStyle(.secondary)

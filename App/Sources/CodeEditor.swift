@@ -10,6 +10,14 @@ import TeapotCore
 /// we need cheap incremental re-colouring on every keystroke, a ruler/gutter with
 /// clickable markers, caret-line tracking and programmatic caret moves — all
 /// first-class in AppKit and still awkward/expensive through TextEditor.
+/// Programmatic, undoable edits (Prettify, Insert field path, `_entities` query…).
+enum EditorCommand {
+    case insertAtCaret(String)
+    /// Replacements in file offsets, applied back to front.
+    case replace([(range: NSRange, text: String)])
+    case select(NSRange)
+}
+
 struct CodeEditor: NSViewRepresentable {
     enum Mode { case http, json, plain }
 
@@ -22,6 +30,12 @@ struct CodeEditor: NSViewRepresentable {
     var onRunLine: ((Int) -> Void)?
     /// Adds "Inspect JWT" to the context menu when the click / selection is on a JWT.
     var onInspectJWT: ((String) -> Void)?
+    /// Column of `revealLine` (1-based), when known.
+    var revealColumn: Int?
+    var diagnostics: [EditorDiagnostic] = []
+    var command: (command: EditorCommand, token: Int)?
+    /// Completion at a caret offset (`manual`: ⌃Space / Esc).
+    var completion: ((_ text: String, _ offset: Int, _ manual: Bool) -> EditorCompletion?)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -33,7 +47,7 @@ struct CodeEditor: NSViewRepresentable {
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
 
-        let textView = NSTextView(usingTextLayoutManager: false)
+        let textView = EditorTextView(usingTextLayoutManager: false)
         textView.isEditable = isEditable
         textView.isSelectable = true
         textView.isRichText = false
@@ -73,7 +87,10 @@ struct CodeEditor: NSViewRepresentable {
             context.coordinator.ruler = ruler
         }
         context.coordinator.textView = textView
+        textView.coordinator = context.coordinator
+        context.coordinator.diagnostics = diagnostics
         context.coordinator.highlight()
+        context.coordinator.lastCommandToken = command?.token ?? 0
         return scroll
     }
 
@@ -96,9 +113,17 @@ struct CodeEditor: NSViewRepresentable {
             ruler.requestLines = Set(requestLines)
             ruler.needsDisplay = true
         }
+        if c.diagnostics != diagnostics {
+            c.diagnostics = diagnostics
+            c.highlight()
+        }
         if let reveal = revealLine, reveal.token != c.lastRevealToken {
             c.lastRevealToken = reveal.token
-            c.moveCaret(toLine: reveal.line)
+            c.moveCaret(toLine: reveal.line, column: revealColumn)
+        }
+        if let command, command.token != c.lastCommandToken {
+            c.lastCommandToken = command.token
+            c.apply(command.command)
         }
     }
 
@@ -108,14 +133,21 @@ struct CodeEditor: NSViewRepresentable {
         weak var textView: NSTextView?
         weak var ruler: GutterRulerView?
         var lastRevealToken = 0
+        var lastCommandToken = 0
+        var diagnostics: [EditorDiagnostic] = []
+        lazy var popup = CompletionPopup()
+        /// Range the visible popup replaces.
+        var completionRange: NSRange?
 
         init(_ parent: CodeEditor) { self.parent = parent }
 
         func textDidChange(_ notification: Notification) {
             guard let textView else { return }
             parent.text = textView.string
+            // Squiggles of edited text are stale until the next analysis: drop them past the edit.
             highlight()
             ruler?.needsDisplay = true
+            updateCompletion(afterTyping: true)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
@@ -123,6 +155,88 @@ struct CodeEditor: NSViewRepresentable {
             let loc = textView.selectedRange().location
             parent.onCursorLine?(Self.line(at: loc, in: textView.string as NSString))
             ruler?.needsDisplay = true
+            if let r = completionRange, popup.isVisible, loc < r.location || loc > NSMaxRange(r) + 1 { hideCompletion() }
+        }
+
+        // MARK: Completion
+
+        /// Shows / refreshes the popup. After typing it opens only on identifier characters, `$` and `@`.
+        func updateCompletion(afterTyping: Bool, manual: Bool = false) {
+            guard let textView, let provider = parent.completion else { return }
+            let caret = textView.selectedRange()
+            guard caret.length == 0 else { hideCompletion(); return }
+            let ns = textView.string as NSString
+            if afterTyping, !popup.isVisible {
+                guard caret.location > 0, let c = Unicode.Scalar(ns.character(at: caret.location - 1)),
+                      CharacterSet.letters.contains(c) || c == "_" || c == "$" || c == "@" else { return }
+            }
+            guard let result = provider(textView.string, caret.location, manual), !result.items.isEmpty else {
+                hideCompletion()
+                if manual { NSSound.beep() }
+                return
+            }
+            // Nothing to add: the only suggestion is exactly what is typed.
+            if !manual, result.items.count == 1, NSMaxRange(result.replaceRange) <= ns.length,
+               ns.substring(with: result.replaceRange) == result.items[0].insertText {
+                hideCompletion()
+                return
+            }
+            completionRange = result.replaceRange
+            let anchor = textView.firstRect(forCharacterRange: NSRange(location: result.replaceRange.location, length: 0), actualRange: nil)
+            popup.show(items: result.items, at: anchor, parent: textView.window) { [weak self] item in self?.accept(item) }
+        }
+
+        func hideCompletion() {
+            completionRange = nil
+            popup.hide()
+        }
+
+        func accept(_ item: GQLCompletionItem) {
+            guard let textView, let range = completionRange, NSMaxRange(range) <= (textView.string as NSString).length else { return hideCompletion() }
+            hideCompletion()
+            textView.insertText(item.insertText, replacementRange: range)
+            // Arguments / input fields end with ": " and selection sets with "{ }" — keep typing inside.
+            if item.insertText.hasSuffix(" {  }") {
+                let caret = textView.selectedRange().location - 2
+                textView.setSelectedRange(NSRange(location: caret, length: 0))
+            }
+        }
+
+        /// Keys while the popup is visible; returns true when handled.
+        func handleCompletionKey(_ event: NSEvent) -> Bool {
+            guard popup.isVisible else { return false }
+            switch event.keyCode {
+            case 125: popup.move(1); return true
+            case 126: popup.move(-1); return true
+            case 121: popup.move(8); return true
+            case 116: popup.move(-8); return true
+            case 36, 76, 48:
+                if let item = popup.selectedItem { accept(item) } else { hideCompletion() }
+                return true
+            case 53: hideCompletion(); return true
+            default: return false
+            }
+        }
+
+        // MARK: Commands
+
+        func apply(_ command: EditorCommand) {
+            guard let textView else { return }
+            textView.window?.makeFirstResponder(textView)
+            switch command {
+            case .insertAtCaret(let text):
+                textView.insertText(text, replacementRange: textView.selectedRange())
+            case .replace(let edits):
+                let length = (textView.string as NSString).length
+                for edit in edits.sorted(by: { $0.range.location > $1.range.location }) where NSMaxRange(edit.range) <= length {
+                    textView.insertText(edit.text, replacementRange: edit.range)
+                }
+            case .select(let range):
+                guard NSMaxRange(range) <= (textView.string as NSString).length else { return }
+                textView.setSelectedRange(range)
+                textView.scrollRangeToVisible(range)
+                textView.showFindIndicator(for: range)
+            }
         }
 
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
@@ -166,7 +280,7 @@ struct CodeEditor: NSViewRepresentable {
             return line
         }
 
-        func moveCaret(toLine line: Int) {
+        func moveCaret(toLine line: Int, column: Int? = nil) {
             guard let textView else { return }
             let ns = textView.string as NSString
             var current = 1
@@ -178,6 +292,19 @@ struct CodeEditor: NSViewRepresentable {
                 current += 1
             }
             let lineRange = ns.lineRange(for: NSRange(location: min(loc, ns.length), length: 0))
+            if let column, column > 1 {
+                // An error location: select the word at line:column.
+                let start = min(lineRange.location + column - 1, NSMaxRange(lineRange))
+                var end = start
+                while end < NSMaxRange(lineRange), let c = Unicode.Scalar(ns.character(at: end)),
+                      CharacterSet.alphanumerics.contains(c) || c == "_" || c == "$" || c == "@" { end += 1 }
+                let range = NSRange(location: start, length: max(0, end - start))
+                textView.setSelectedRange(range)
+                textView.scrollRangeToVisible(range)
+                textView.showFindIndicator(for: range.length > 0 ? range : NSRange(location: start, length: min(1, ns.length - start)))
+                textView.window?.makeFirstResponder(textView)
+                return
+            }
             textView.setSelectedRange(NSRange(location: lineRange.location, length: 0))
             // Scroll to the start of the line only: the full line range (with its newline) spans the
             // unbounded container width and would scroll the editor horizontally.
@@ -213,19 +340,43 @@ struct CodeEditor: NSViewRepresentable {
             case .plain: []
             }
             for t in tokens where NSMaxRange(t.range) <= storage.length {
-                storage.addAttribute(.foregroundColor, value: Theme.color(for: t.kind), range: t.range)
-                if t.kind == .method || t.kind == .separator {
+                let color = t.kind == .method ? Theme.methodColor((text as NSString).substring(with: t.range)) : Theme.color(for: t.kind)
+                storage.addAttribute(.foregroundColor, value: color, range: t.range)
+                if t.kind == .method || t.kind == .separator || t.kind == .gqlKeyword {
                     storage.addAttribute(.font, value: Theme.editorBoldFont, range: t.range)
                 }
             }
+            // Diagnostics: dotted underline + tooltip (errors drawn last so they win).
+            for d in diagnostics.sorted(by: { !$0.isError && $1.isError }) where NSMaxRange(d.range) <= storage.length {
+                let color = d.isError ? Theme.diagnosticError : Theme.diagnosticWarning
+                storage.addAttributes([
+                    .underlineStyle: NSUnderlineStyle.thick.rawValue | NSUnderlineStyle.patternDot.rawValue,
+                    .underlineColor: color,
+                    .toolTip: d.message,
+                ], range: d.range)
+            }
             storage.endEditing()
+            if let ruler {
+                var lines: [Int: Bool] = [:]
+                var messages: [Int: String] = [:]
+                for d in diagnostics {
+                    lines[d.line] = (lines[d.line] ?? false) || d.isError
+                    messages[d.line] = messages[d.line].map { $0 + "\n" + d.message } ?? d.message
+                }
+                ruler.diagnosticLines = lines
+                ruler.diagnosticMessages = messages
+                ruler.needsDisplay = true
+            }
         }
     }
 }
 
 /// Line numbers + clickable ▶ markers next to request lines.
-final class GutterRulerView: NSRulerView {
+final class GutterRulerView: NSRulerView, NSViewToolTipOwner {
     var requestLines: Set<Int> = []
+    /// Line → has an error (else only warnings).
+    var diagnosticLines: [Int: Bool] = [:]
+    var diagnosticMessages: [Int: String] = [:]
     var onRunLine: ((Int) -> Void)?
     private weak var textView: NSTextView?
 
@@ -285,6 +436,11 @@ final class GutterRulerView: NSRulerView {
                 }
                 tinted?.draw(in: NSRect(x: 5, y: y + (lineRect.height - 10) / 2, width: 9, height: 10))
             }
+            if let isError = diagnosticLines[line] {
+                (isError ? Theme.diagnosticError : Theme.diagnosticWarning).setFill()
+                let size: CGFloat = 6
+                NSBezierPath(ovalIn: NSRect(x: 16, y: y + (lineRect.height - size) / 2, width: size, height: size)).fill()
+            }
         }
 
         while index < ns.length {
@@ -318,5 +474,46 @@ final class GutterRulerView: NSRulerView {
 
     override func resetCursorRects() {
         addCursorRect(NSRect(x: 0, y: 0, width: 20, height: bounds.height), cursor: .pointingHand)
+    }
+
+    /// Diagnostic messages as the gutter tooltip of their line.
+    func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        guard let textView, let layout = textView.layoutManager, let container = textView.textContainer else { return "" }
+        let inText = textView.convert(point, from: self)
+        let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: inText.y - textView.textContainerInset.height), in: container)
+        let line = CodeEditor.Coordinator.line(at: layout.characterIndexForGlyph(at: glyph), in: textView.string as NSString)
+        return diagnosticMessages[line] ?? ""
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        removeAllToolTips()
+        addToolTip(NSRect(x: 0, y: 0, width: ruleThickness, height: 100_000), owner: self, userData: nil)
+    }
+}
+
+/// Text view that routes keys to the completion popup and opens it on ⌃Space / Esc.
+final class EditorTextView: NSTextView {
+    weak var coordinator: CodeEditor.Coordinator?
+
+    override func keyDown(with event: NSEvent) {
+        if let coordinator {
+            if coordinator.handleCompletionKey(event) { return }
+            if event.keyCode == 49, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .control {
+                coordinator.updateCompletion(afterTyping: false, manual: true)
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func complete(_ sender: Any?) {
+        guard let coordinator, coordinator.parent.completion != nil else { return super.complete(sender) }
+        coordinator.updateCompletion(afterTyping: false, manual: true)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        coordinator?.hideCompletion()
+        return super.resignFirstResponder()
     }
 }

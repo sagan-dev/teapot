@@ -20,8 +20,12 @@ struct ContentView: View {
             // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.
             let d = UserDefaults.standard
             if let token = d.string(forKey: "TeapotInspectJWT") { workspace.jwtInput = token }
+            #if DEBUG
+            DebugSnapshot.scheduleIfRequested()
+            #endif
             if let id = d.string(forKey: "TeapotOpenWindow") {
                 try? await Task.sleep(for: .milliseconds(600))
+                if id == "schema" { workspace.prepareSchemaExplorer() }
                 openWindow(id: id)
             }
         }
