@@ -23,13 +23,19 @@ Parser, environments, variables, URLSession execution, macOS app with editor and
 Left for later: `crypto.subtle`, `jwt`, `jsonPath()`, response cookies, XML/streaming
 bodies, pre-request scripts per loop iteration.
 
-## M3 — OpenAPI collections
+## M3 — OpenAPI collections (done)
 
-- Several OpenAPI specs (JSON/YAML) in the sidebar next to `.http` files.
-- Operation search by summary/description, path and method.
-- Form view generated from the spec: path/query/header params, enums as pickers,
-  request body schema, examples, auth schemes (bearer, basic, API key, OAuth2).
-- "Open as .http" to turn an operation into an editable request.
+- OpenAPI 3.0 / 3.1 specs (JSON / YAML) as collections in the sidebar above `.http` files:
+  discovered by file name or added (file / URL) in `.teapot/collections.json`; grouped by tag.
+- Operation search across collections (summary, description, operationId, path, method, tag).
+- Operation view: Form generated from the schema (enums, toggles, numbers, dates, UUIDs,
+  arrays, nested objects, oneOf), live `.http` with "Save to .http", Params / Headers tables,
+  Auth per collection and operation (bearer, basic, API key; OAuth 2 / OIDC parsed), Body,
+  Examples with "Compare with actual" and a contract check badge on responses.
+- Release builds keep script timeouts without private API (watchdog only in Debug).
+
+Left for later: Swagger 2.0, remote `$ref`s, `.http` → form parsing, callbacks/links/webhooks,
+spec file watching, persisting form state.
 
 ## M4 — Variables, secrets, auth
 

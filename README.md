@@ -4,13 +4,22 @@ A native HTTP client for macOS (iPadOS later) that speaks the JetBrains HTTP Cli
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
-![M2: a loop run with Iterations and Tests](docs/m2.png)
+![M3: an OpenAPI operation as a generated form](docs/m3-form.png)
 
 ## Requirements
 
 - macOS 26 or later (Liquid Glass UI, no back-deployment), iPadOS 26 later
 - Xcode 26+ (built with Xcode 27.2 / Swift 6.4), Swift 6 language mode, strict concurrency
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) — the `.xcodeproj` is generated, not committed
+
+## Dependencies
+
+| Package | Version | License | Used for |
+|---|---|---|---|
+| [Yams](https://github.com/jpsim/Yams) | 6.x (resolved 6.4.1) | MIT (bundles libyaml, MIT) | Reading YAML OpenAPI specs |
+
+Everything else uses Apple frameworks (Foundation, SwiftUI, JavaScriptCore, CryptoKit).
+JSON specs are read by TeapotCore's own order-preserving parser.
 
 ## Build & run
 
@@ -40,7 +49,9 @@ On first launch choose **Open Folder…** (any folder with `.http` files) or
 Debug launch arguments (used for screenshots):
 `-TeapotOpenSamples YES` opens the samples, `-TeapotAutoRun <name>` runs the
 request with that `###` title or `# @name`, `-TeapotResponseTab Tests` preselects
-a response tab.
+a response tab, `-TeapotOpenOperation placeOrder` opens an OpenAPI operation by
+operationId (with `-TeapotOperationTab Form|.http|…`, `-TeapotFillExample YES`,
+`-TeapotSendOperation YES`), `-TeapotSearch "post"` prefills the sidebar search.
 
 ## Layout
 
@@ -61,6 +72,18 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
     GlobalVariableStore.swift     client.global (persisted per folder)
     JSONFormatter.swift           order-preserving JSON pretty printer
     SyntaxHighlighter.swift       tokenizer for the editor (UTF-16 ranges)
+    OpenAPI/
+      SpecValue.swift             ordered JSON/YAML values, JSON parser, YAML via Yams, JSON pointers
+      OpenAPIModel.swift          document, servers, operations, parameters, bodies, responses, security
+      Schema.swift                resolved JSON Schema (allOf merged, oneOf/anyOf kept), allOf merge
+      OpenAPIParser.swift         3.0/3.1 parser, $ref resolution (local + relative files)
+      ParameterSerializer.swift   style/explode serialisation (matrix, label, form, simple, …)
+      OperationRequest.swift      form state → .http request, prefill, examples, validation, auth
+      SchemaValidator.swift       JSON Schema subset validator (contract check)
+      SchemaSampler.swift         example values generated from schemas
+      OperationSearch.swift       token search across collections
+      StructuralDiff.swift        example vs actual: missing / extra / type mismatch
+      Collections.swift           .teapot/collections.json, spec file discovery
   Tests/TeapotCoreTests/          Swift Testing suites + local NWListener test server
 App/
   Sources/                        SwiftUI macOS app
@@ -70,11 +93,17 @@ App/
     SidebarView.swift             HTTP FILES list (files → requests), filter, history
     EditorPane.swift              request bar, editor, status bar
     CodeEditor.swift              NSTextView editor + gutter (line numbers, ▶ Run markers)
-    ResponseView.swift            Iterations list, status, Body / Headers / Raw / Tests / Console
+    ResponseView.swift            Iterations list, status, Body / Headers / Raw / Tests / Console, contract badge
+    CollectionsModel.swift        collections (load, add file/URL, settings), operation sessions, runs
+    OperationView.swift           operation request bar, tabs, server picker, .http preview
+    SchemaForm.swift              Form tab generated from parameters and the body schema
+    OperationTabs.swift           Params / Headers tables, Auth, Body, Examples (+ compare with actual)
+    ZebraTable.swift              the shared table style (zebra rows, vertical separators)
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
     Theme.swift                   colours from the Figma file, formatting helpers
   Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
-samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, env files
+samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, env files,
+                                  teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml
 docs/roadmap.md                   M2–M6
 ```
 
@@ -190,6 +219,80 @@ Not supported (yet): `crypto.subtle`, `crypto.hmac.sha3`, `jwt.*`, `jsonPath(...
 promises that outlive the script, `require` / modules, non-UTF-8 encodings in
 `updateWithText`. Unsupported calls fail with a normal script error.
 
+## OpenAPI collections (M3)
+
+![M3: operation search across collections](docs/m3-search.png)
+
+**Collections** appear in the sidebar above *HTTP Files*:
+
+- Specs are **discovered** in the opened folder by name: `*.openapi.json|yaml|yml` and
+  `openapi.json|yaml|yml`. `swagger.json|yaml` is listed with "Swagger 2.0 not supported yet".
+- Specs can be **added** with **+** (a file, or a URL that is downloaded when the folder opens;
+  the last good download is cached for offline use). Added specs and per-collection settings
+  live in `.teapot/collections.json` in the opened folder — plain, sorted JSON you can commit:
+
+  ```json
+  {
+    "collections" : [
+      { "path" : "specs/billing.openapi.yaml" },
+      { "url" : "https://api.example.com/openapi.json" }
+    ],
+    "settings" : {
+      "specs/billing.openapi.yaml" : { "authScheme" : "bearerAuth", "server" : 0, "serverVariables" : { "region" : "eu" } }
+    }
+  }
+  ```
+
+  Files picked outside the folder are copied to `.teapot/specs/` (the app is sandboxed and the
+  config stays relative). Removing a discovered spec stores it as `"hidden": true`.
+- Each collection shows its operation count, operations are **grouped by tag** (both levels
+  collapse), each row has the method badge and the path; deprecated operations are struck through.
+
+**Search** (the sidebar search field) looks through all collections: summary, description,
+operationId, path, method, tags and parameter names. Every word must match; a method word
+filters (`post orders`), paths match by segment with `{param}` wildcards (`GET /teas/42`
+finds `/teas/{teaId}`), exact/prefix matches rank above substrings, then plural-insensitive and
+subsequence (`plcord` → `placeOrder`) matches. Qualifiers: `method:put`, `tag:brewing`,
+`collection:fleet`, `deprecated:yes`. Results show the collection and the matched fields.
+
+**Opening an operation** creates an editable request (kept for the app session):
+
+| Tab | |
+|---|---|
+| **Form** | Generated from path / query / header / cookie parameters and the body schema: enums → picker with `x-enum-descriptions` / `x-enumNames`, booleans → toggle, integers with a stepper and min/max checks, `date-time`/`date` picker, `uuid` generator, `email`, arrays with add/remove rows, nested objects as indented groups, `oneOf`/`anyOf` → segmented choice (discriminator values as labels), free-form objects → key/value rows, `*` for required, `default`/`const` prefilled, examples as placeholders, *Fill from example*. Validation errors show inline (missing required fields after the first Send); invalid requests are still sent. |
+| **.http** | The generated JetBrains request, live. Editing it makes the text the source (banner + *Regenerate from Form*). *Save to .http* appends it to a chosen file (or a new one) with `### summary` and `# @name operationId`. |
+| **Params / Headers** | Tables (Enabled ✓ · Name · Value · Description) with the spec's parameters, the headers added by auth/body (read-only), and your own rows. |
+| **Auth** | Per collection: default scheme (from the spec's `security` or chosen) and the environment variable names; per operation: inherit / no auth / a scheme. Bearer → `Authorization: Bearer {{token}}`, Basic → `Authorization: Basic {{username}} {{password}}` (encoded when sent, like JetBrains), API key in header/query/cookie → `{{apiKey}}`, OAuth 2 / OpenID Connect → bearer `{{token}}` (sign-in flows are M4). Shows whether the variables exist in the selected environment. |
+| **Body** | Content type (JSON, form-urlencoded, multipart fields — `format: binary` parts become `< ./file` — or raw text for other types) and the generated body. |
+| **Examples** | Response examples per status and content type (named examples, `application/problem+json` too; generated from the schema when the spec has none) and **Compare with actual**: contract check + structural diff (missing / extra fields, type mismatches) against the last response. |
+
+The base URL comes from the spec's `servers` (picker with server variables) or `{{baseUrl}}`
+of the selected environment (default when defined; relative servers are appended to it).
+After sending, the response panel shows a **contract badge** — *Matches schema* or *3 issues* —
+from validating the JSON body against the documented response schema of that status.
+
+### Supported OpenAPI subset
+
+| Feature | Status |
+|---|---|
+| OpenAPI 3.0.x and 3.1.x, JSON and YAML (YAML 1.2 core schema for scalars) | ✅ (3.2 read as 3.1) |
+| Swagger 2.0 | ❌ shown as "not supported yet" |
+| `$ref` to `#/components/...`, relative files (`./shared/problem.yaml#/Problem`), chained refs, recursive schemas | ✅ |
+| `$ref` to `http(s)` URLs | ❌ (warning) |
+| `$ref` siblings (3.1, e.g. description override) | ✅ |
+| `allOf` (merged), `oneOf` / `anyOf` (alternatives), `discriminator` (+ `mapping`) | ✅ |
+| `not`, `if`/`then`/`else`, `dependentSchemas`, `patternProperties`, `prefixItems` (first item only), `$dynamicRef` | ❌ ignored |
+| `enum`, `const`, `x-enum-descriptions` / `x-enumDescriptions` / `x-enumNames` / `x-enum-varnames` | ✅ |
+| `nullable` (3.0), `type: [x, "null"]` (3.1), `exclusiveMinimum` as bool (3.0) or number (3.1) | ✅ |
+| `default`, `example`, `examples` (schema arrays, named media-type/parameter examples) | ✅ (`externalValue` not loaded) |
+| `format`, `pattern`, length / number / item limits, `readOnly` / `writeOnly`, `deprecated` | ✅ |
+| Servers with variables (document, path and operation level) | ✅ |
+| Parameters in path / query / header / cookie, `style` + `explode` (matrix, label, form, simple, spaceDelimited, pipeDelimited, deepObject), `allowReserved`, `content` (sent as JSON) | ✅ |
+| Request bodies: JSON (`+json`), `application/x-www-form-urlencoded`, `multipart/form-data` (fields; binary parts as file references), others as raw text | ✅ (`encoding` objects ignored) |
+| Responses per status (`200`, `4XX`, `default`) and content type, incl. `application/problem+json` | ✅ |
+| Security schemes: http basic / bearer, apiKey (header / query / cookie), oauth2 (flows parsed), openIdConnect (parsed) | ✅ (OAuth / OIDC sign-in in M4) |
+| `callbacks`, `links`, `webhooks`, response headers' schemas, XML | ❌ ignored |
+
 ## Done in M1
 
 - TeapotCore: parser, environments, variables, execution, JSON formatter, tokenizer
@@ -206,6 +309,17 @@ promises that outlive the script, `require` / modules, non-UTF-8 encodings in
   persistent globals; 103 Swift Testing tests in total
 - macOS app: Tests and Console tabs, Iterations list, Run All (⇧⌘↩), Stop,
   Clear Global Variables; new samples `scripts.http` and `loops.http`
+
+## Done in M3
+
+- TeapotCore: OpenAPI model and parser (3.0/3.1, JSON/YAML), parameter serialisation,
+  form → `.http` generation, JSON Schema validator subset, schema sampler, operation search,
+  structural diff, collections config; script timeouts without private API in Release;
+  157 Swift Testing tests in total
+- macOS app: Collections in the sidebar, operation search, operation view with Form / .http /
+  Params / Headers / Auth / Body / Examples, server and auth settings per collection, contract
+  badge, compare with actual, save to `.http`; zebra tables everywhere
+- Samples: `teashop.openapi.yaml` (3.1), `kettle.openapi.json` (3.0), `shared/problem.yaml`
 
 ## Not done yet / known limitations
 
@@ -227,7 +341,13 @@ promises that outlive the script, `require` / modules, non-UTF-8 encodings in
   one comma-joined value.
 - No request tabs (the Figma design has them); the request under the caret is the
   active one.
-- No OpenAPI collections, quick open (⌘K), Params/Auth/Form views (M3+).
+- No quick open (⌘K) yet.
+- OpenAPI: the `.http` tab is two-way only in the sense that hand edits replace the form
+  (text → form is not parsed back). Form state lives for the app session only (not saved).
+  Specs are not watched for changes (*Reload Collections*). Remote specs cannot use relative
+  file `$ref`s. Large specs (thousands of operations) are parsed off the main thread but the
+  sidebar lists every operation without virtualisation beyond `List`.
+- The contract check validates JSON bodies only and uses the subset above (unknown `format`s pass).
 - The editor recolours the whole file on each keystroke — fine for typical
   `.http` files, may need incremental highlighting for very large files.
 - Environment files are read from the opened folder root only (JetBrains also
