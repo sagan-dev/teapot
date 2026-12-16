@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+.build-dd/
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+# JetBrains private environments hold secrets — never commit them...
+http-client.private.env.json
+# ...except the sample, which only contains placeholders.
+!samples/http-client.private.env.json

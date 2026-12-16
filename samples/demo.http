@@ -1,0 +1,54 @@
+# Public echo service (httpbin.org) — needs network access.
+# Select the "httpbin" environment in the toolbar.
+
+### Get JSON
+# @name getJson
+GET {{baseUrl}}/json
+Accept: application/json
+
+### Echo headers and query
+GET {{baseUrl}}/get
+    ?client=teapot
+    &trace={{$uuid}}
+User-Agent: 418-teapot/0.1
+X-Api-Key: {{apiKey}}
+
+### Create item
+# @name createItem
+POST {{baseUrl}}/post
+Content-Type: application/json
+
+{
+  "name": "Earl Grey",
+  "temperature": 95,
+  "milk": false,
+  "tags": ["black", "bergamot"],
+  "requestedAt": "{{$isoTimestamp}}"
+}
+
+> {%
+  client.test("created", () => {
+    client.assert(response.status === 200, "expected 200");
+  });
+  client.global.set("lastItem", response.body.json.name);
+%}
+
+### Upload body from a file
+PUT {{baseUrl}}/put
+Content-Type: application/json
+
+< ./payload.json
+
+### Delete
+DELETE {{baseUrl}}/delete?id=42
+
+### Redirect (not followed)
+# @no-redirect
+GET {{baseUrl}}/redirect-to?url=/get&status_code=302
+
+### Slow endpoint with a short timeout
+# @timeout 2
+GET {{baseUrl}}/delay/5
+
+### I'm a teapot
+GET {{baseUrl}}/status/418

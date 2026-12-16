@@ -1,0 +1,28 @@
+# Local-only examples: start any server on port 8080 first, e.g.
+#   python3 -m http.server 8080
+# then select the "local" environment.
+
+@apiVersion = v1
+
+### Health check
+GET {{localUrl}}/
+
+### List items
+# The pre-request script below is parsed now and executed in M2.
+< {%
+  request.variables.set("limit", "10");
+%}
+GET {{localUrl}}/api/{{apiVersion}}/items?limit=10
+Accept: application/json
+Authorization: Bearer {{token}}
+
+### Create item
+POST {{localUrl}}/api/{{apiVersion}}/items
+Content-Type: application/json
+Authorization: Bearer {{token}}
+Idempotency-Key: {{$uuid}}
+
+{
+  "name": "Sencha",
+  "count": {{$random.integer(1, 10)}}
+}

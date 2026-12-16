@@ -1,0 +1,115 @@
+import SwiftUI
+import TeapotCore
+
+struct ContentView: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView()
+                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
+        } detail: {
+            detail
+        }
+        .navigationTitle(workspace.folderURL?.lastPathComponent ?? "418 Teapot")
+        .navigationSubtitle(workspace.selectedFile?.relativePath ?? "")
+        .toolbar { toolbar }
+        .frame(minWidth: 900, minHeight: 560)
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if workspace.folderURL == nil {
+            WelcomeView()
+        } else if let file = workspace.selectedFile {
+            HSplitView {
+                EditorPane(file: file)
+                    .frame(minWidth: 380, idealWidth: 620)
+                ResponseView()
+                    .frame(idealWidth: 480)
+            }
+        } else {
+            ContentUnavailableView(
+                "No .http file selected",
+                systemImage: "doc.text",
+                description: Text(workspace.folderError ?? "Add a .http file to the folder and press Reload.")
+            )
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            Button("Open Folder…", systemImage: "folder") { workspace.chooseFolder() }
+                .help("Open a folder with .http files (⇧⌘O)")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            EnvironmentPicker()
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItem(placement: .primaryAction) {
+            Button("Run", systemImage: "play.fill") { workspace.runAtCursor() }
+                .disabled(workspace.currentRequest == nil || workspace.isRunning)
+                .help("Run request under cursor (⌘↩)")
+        }
+    }
+}
+
+struct EnvironmentPicker: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        Menu {
+            Picker("Environment", selection: Binding(
+                get: { workspace.selectedEnvironment },
+                set: { workspace.selectedEnvironment = $0 }
+            )) {
+                Text("No Environment").tag(String?.none)
+                ForEach(workspace.environments.names, id: \.self) { name in
+                    Text(name).tag(String?.some(name))
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button("Reload Environments") { workspace.loadEnvironments() }
+            if let err = workspace.environmentError {
+                Text(err)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(workspace.environmentError != nil ? .orange : workspace.selectedEnvironment == nil ? .secondary : .green)
+                    .frame(width: 7, height: 7)
+                Text(workspace.selectedEnvironment ?? "No env")
+            }
+        }
+        .help(workspace.environmentError ?? "Environment from http-client.env.json (+ private overrides)")
+    }
+}
+
+struct WelcomeView: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
+            Text("418 Teapot").font(.largeTitle.weight(.semibold))
+            Text("Open a folder with JetBrains-style .http files.\nEnvironments are read from http-client.env.json and http-client.private.env.json.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button("Open Folder…", systemImage: "folder") { workspace.chooseFolder() }
+                        .buttonStyle(.glassProminent)
+                    Button("Open Samples", systemImage: "cup.and.saucer") { workspace.openSamples() }
+                        .buttonStyle(.glass)
+                }
+                .controlSize(.large)
+            }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

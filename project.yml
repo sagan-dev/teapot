@@ -1,0 +1,61 @@
+name: Teapot
+options:
+  bundleIdPrefix: dev.sagan
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: false
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: 7B8BP7RMGN
+    CODE_SIGN_STYLE: Automatic
+    # "Sign to Run Locally" — no provisioning profile needed for local runs.
+    CODE_SIGN_IDENTITY: "-"
+    ENABLE_HARDENED_RUNTIME: YES
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEAD_CODE_STRIPPING: YES
+packages:
+  TeapotCore:
+    path: Packages/TeapotCore
+targets:
+  Teapot:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Sources
+      - path: App/Resources
+      - path: samples
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: TeapotCore
+    entitlements:
+      path: App/Teapot.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: "418 Teapot"
+        CFBundleName: "418 Teapot"
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSHumanReadableCopyright: "© 2026 sagan.dev"
+        # An HTTP client must be able to reach plain-http and local servers.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_NAME: "418 Teapot"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.sagan.teapot
+        PRODUCT_MODULE_NAME: Teapot
+        INFOPLIST_KEY_CFBundleDisplayName: "418 Teapot"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: YES
+        COMBINE_HIDPI_IMAGES: YES

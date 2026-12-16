@@ -1,0 +1,155 @@
+import Foundation
+
+/// A request with all variables substituted and the body materialised — ready to send.
+public struct PreparedRequest: Hashable, Sendable {
+    public var method: String
+    public var url: URL
+    public var headers: [HTTPHeader]
+    public var body: Data?
+    public var followRedirects: Bool
+    public var timeout: TimeInterval?
+    /// Variables that could not be resolved (left as `{{name}}` in the output).
+    public var unresolvedVariables: [String]
+
+    public init(method: String, url: URL, headers: [HTTPHeader] = [], body: Data? = nil,
+                followRedirects: Bool = true, timeout: TimeInterval? = nil, unresolvedVariables: [String] = []) {
+        self.method = method
+        self.url = url
+        self.headers = headers
+        self.body = body
+        self.followRedirects = followRedirects
+        self.timeout = timeout
+        self.unresolvedVariables = unresolvedVariables
+    }
+
+    public var urlRequest: URLRequest {
+        var r = URLRequest(url: url)
+        r.httpMethod = method
+        for h in headers { r.addValue(h.value, forHTTPHeaderField: h.name) }
+        r.httpBody = body
+        if let timeout { r.timeoutInterval = timeout }
+        return r
+    }
+
+    /// `curl` command line equivalent (single-quoted for POSIX shells).
+    public var curlCommand: String {
+        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        var parts = ["curl"]
+        if method != "GET" || body != nil { parts += ["-X", method] }
+        parts.append(q(url.absoluteString))
+        for h in headers { parts += ["-H", q("\(h.name): \(h.value)")] }
+        if let body {
+            if let s = String(data: body, encoding: .utf8) { parts += ["--data-raw", q(s)] } else { parts += ["--data-binary", "@-"] }
+        }
+        if followRedirects { parts.append("-L") }
+        return parts.joined(separator: " ")
+    }
+}
+
+public enum RequestBuildError: Error, Equatable, CustomStringConvertible {
+    case invalidURL(String)
+    case unresolvedVariables([String])
+    case bodyFileNotFound(String)
+    case unsupportedMethod(String)
+
+    public var description: String {
+        switch self {
+        case .invalidURL(let s): "Invalid URL: \(s)"
+        case .unresolvedVariables(let names): "Unresolved variables: " + names.joined(separator: ", ")
+        case .bodyFileNotFound(let p): "Body file not found: \(p)"
+        case .unsupportedMethod(let m): "\(m) requests are not supported yet"
+        }
+    }
+}
+
+public struct RequestBuilder: Sendable {
+    public var resolver: VariableResolver
+    /// Directory of the `.http` file; relative `< ./file` paths are resolved against it.
+    public var baseDirectory: URL?
+    /// When true (default), unresolved variables in the URL are an error.
+    public var failOnUnresolvedURLVariables = true
+
+    public init(resolver: VariableResolver, baseDirectory: URL?) {
+        self.resolver = resolver
+        self.baseDirectory = baseDirectory
+    }
+
+    public func build(_ def: HTTPRequestDefinition) throws -> PreparedRequest {
+        guard !["WEBSOCKET", "GRPC"].contains(def.method) else { throw RequestBuildError.unsupportedMethod(def.method) }
+        var unresolved: [String] = []
+
+        let urlResult = resolver.resolve(def.url)
+        unresolved += urlResult.unresolved
+        if failOnUnresolvedURLVariables, !urlResult.unresolved.isEmpty {
+            throw RequestBuildError.unresolvedVariables(urlResult.unresolved)
+        }
+        let url = try Self.makeURL(urlResult.text)
+
+        var headers: [HTTPHeader] = []
+        for h in def.headers {
+            let name = resolver.resolve(h.name)
+            let value = resolver.resolve(h.value)
+            unresolved += name.unresolved + value.unresolved
+            headers.append(HTTPHeader(name: name.text, value: value.text, line: h.line))
+        }
+
+        var body: Data?
+        if let b = def.body {
+            var data = Data()
+            for (i, part) in b.parts.enumerated() {
+                if i > 0 { data.append(0x0A) }
+                switch part {
+                case .text(let s):
+                    let r = resolver.resolve(s)
+                    unresolved += r.unresolved
+                    data.append(Data(r.text.utf8))
+                case .file(let path):
+                    let resolvedPath = resolver.resolve(path).text
+                    let fileURL = resolveFile(resolvedPath)
+                    guard let contents = try? Data(contentsOf: fileURL) else {
+                        throw RequestBuildError.bodyFileNotFound(resolvedPath)
+                    }
+                    data.append(contents)
+                }
+            }
+            body = data
+        }
+        // GraphQL requests are POSTed as JSON `{ "query": ... }` per the JetBrains client.
+        var method = def.method
+        if method == "GRAPHQL" {
+            method = "POST"
+            let query = body.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            body = try JSONSerialization.data(withJSONObject: ["query": query])
+            if !headers.contains(where: { $0.name.lowercased() == "content-type" }) {
+                headers.append(HTTPHeader(name: "Content-Type", value: "application/json"))
+            }
+        }
+
+        var seen = Set<String>()
+        return PreparedRequest(
+            method: method, url: url, headers: headers, body: body,
+            followRedirects: def.followRedirects, timeout: def.timeout,
+            unresolvedVariables: unresolved.filter { seen.insert($0).inserted }
+        )
+    }
+
+    func resolveFile(_ path: String) -> URL {
+        let expanded = (path as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") { return URL(fileURLWithPath: expanded) }
+        let base = baseDirectory ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        return base.appendingPathComponent(expanded).standardizedFileURL
+    }
+
+    static func makeURL(_ string: String) throws -> URL {
+        var s = string.trimmingCharacters(in: .whitespaces)
+        if !s.contains("://") { s = "http://" + s }
+        if let url = URL(string: s), url.host != nil { return url }
+        // Percent-encode characters such as spaces or `{` that the user typed literally.
+        let allowed = CharacterSet.urlQueryAllowed.union(.urlPathAllowed).union(CharacterSet(charactersIn: "#%"))
+        if let encoded = s.addingPercentEncoding(withAllowedCharacters: allowed),
+           let url = URL(string: encoded), url.host != nil {
+            return url
+        }
+        throw RequestBuildError.invalidURL(string)
+    }
+}
