@@ -61,6 +61,38 @@ public struct OperationFormState: Hashable, Sendable {
     public init() {}
 
     public func text(_ path: String) -> String { values[path] ?? "" }
+
+    /// Adds a row to the array (or map, with `map: true`) at `path`.
+    public mutating func appendItem(to path: String, map: Bool = false) {
+        arrayCounts[map ? path + "{}" : path, default: 0] += 1
+    }
+
+    /// Removes row `index` of the array (or map) at `path`, shifting later rows up.
+    public mutating func removeItem(at index: Int, of path: String, map: Bool = false) {
+        let countKey = map ? path + "{}" : path
+        let count = arrayCounts[countKey] ?? 0
+        guard index >= 0, index < count else { return }
+        func token(_ i: Int) -> String { map ? "\(path){\(i)}" : "\(path)[\(i)]" }
+        func remap<V>(_ dict: [String: V]) -> [String: V] {
+            var out: [String: V] = [:]
+            for (key, value) in dict {
+                var newKey: String? = key
+                for i in index..<count {
+                    let t = token(i)
+                    guard key == t || key.hasPrefix(t + ".") || key.hasPrefix(t + "[") || key.hasPrefix(t + "{") else { continue }
+                    newKey = i == index ? nil : token(i - 1) + key.dropFirst(t.count)
+                    break
+                }
+                if let newKey { out[newKey] = value }
+            }
+            return out
+        }
+        values = remap(values)
+        choices = remap(choices)
+        var counts = remap(arrayCounts)
+        counts[countKey] = count - 1
+        arrayCounts = counts
+    }
 }
 
 /// A request generated from an operation and its form — rendered as JetBrains `.http`.

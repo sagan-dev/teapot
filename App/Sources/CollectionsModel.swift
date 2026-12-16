@@ -1,0 +1,397 @@
+import AppKit
+import CryptoKit
+import Foundation
+import Observation
+import TeapotCore
+
+/// One OpenAPI spec shown in the sidebar.
+@Observable
+@MainActor
+final class APICollection: Identifiable {
+    enum Source: Hashable {
+        case file(URL)
+        case remote(URL)
+    }
+
+    /// Config key: path relative to the workspace folder, or the URL string.
+    let id: String
+    let source: Source
+    /// Listed in `.teapot/collections.json` (otherwise discovered by file name).
+    let isExplicit: Bool
+    var nameOverride: String?
+    private(set) var document: OpenAPIDocument?
+    private(set) var error: String?
+    private(set) var isLoading = false
+
+    init(id: String, source: Source, isExplicit: Bool, nameOverride: String? = nil) {
+        self.id = id
+        self.source = source
+        self.isExplicit = isExplicit
+        self.nameOverride = nameOverride
+    }
+
+    var name: String {
+        nameOverride ?? document?.title ?? fileName
+    }
+
+    var fileName: String {
+        switch source {
+        case .file(let url): url.lastPathComponent
+        case .remote(let url): url.lastPathComponent.isEmpty ? (url.host() ?? url.absoluteString) : url.lastPathComponent
+        }
+    }
+
+    var operationCount: Int { document?.operations.count ?? 0 }
+
+    /// Short badge text for the sidebar (`TS` for "Tea Shop API").
+    var initials: String {
+        let words = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.lowercased() != "api" }
+        let letters = words.prefix(2).compactMap(\.first).map { String($0).uppercased() }
+        return letters.isEmpty ? "API" : letters.joined()
+    }
+
+    func load() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let doc: OpenAPIDocument
+            switch source {
+            case .file(let url):
+                doc = try await Task.detached { try OpenAPIParser().parse(fileAt: url) }.value
+            case .remote(let url):
+                let text = try await Self.download(url)
+                doc = try await Task.detached { try OpenAPIParser().parse(text: text, url: url) }.value
+            }
+            document = doc
+            error = nil
+        } catch let e as OpenAPIError {
+            document = nil
+            error = e.description
+        } catch {
+            document = nil
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// Downloads a spec; the last good copy is cached in Application Support for offline use.
+    static func download(_ url: URL) async throws -> String {
+        let key = SHA256.hash(data: Data(url.absoluteString.utf8)).prefix(10).map { String(format: "%02x", $0) }.joined()
+        let cache = URL.applicationSupportDirectory.appendingPathComponent("SpecCache", isDirectory: true)
+            .appendingPathComponent(key + ".txt")
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 20
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw OpenAPIError.io("Download failed: HTTP \(http.statusCode)")
+            }
+            let text = String(decoding: data, as: UTF8.self)
+            try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: cache, options: .atomic)
+            return text
+        } catch {
+            if let cached = try? String(contentsOf: cache, encoding: .utf8) { return cached }
+            throw error
+        }
+    }
+}
+
+extension Workspace {
+    // MARK: - Discovery & config
+
+    /// Discovered spec files (by name) + specs listed in `.teapot/collections.json`.
+    func reloadCollections() {
+        guard let folderURL else { collections = []; return }
+        do {
+            collectionsConfig = try CollectionsConfig.load(from: folderURL)
+            collectionsError = nil
+        } catch {
+            collectionsConfig = CollectionsConfig()
+            collectionsError = "\(CollectionsConfig.directoryName)/\(CollectionsConfig.fileName): \(error.localizedDescription)"
+        }
+        let hidden = Set(collectionsConfig.collections.filter { $0.hidden == true }.map(\.key))
+        var list: [APICollection] = []
+        var seen = Set<String>()
+        for entry in collectionsConfig.collections where entry.hidden != true {
+            if let path = entry.path {
+                let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : folderURL.appendingPathComponent(path)
+                list.append(APICollection(id: path, source: .file(url), isExplicit: true, nameOverride: entry.name))
+                seen.insert(path)
+            } else if let s = entry.url, let url = URL(string: s) {
+                list.append(APICollection(id: s, source: .remote(url), isExplicit: true, nameOverride: entry.name))
+                seen.insert(s)
+            }
+        }
+        for url in Self.scanSpecs(folderURL) {
+            let rel = url.path.replacingOccurrences(of: folderURL.path + "/", with: "")
+            guard !seen.contains(rel), !hidden.contains(rel) else { continue }
+            list.append(APICollection(id: rel, source: .file(url), isExplicit: false))
+        }
+        // Keep loaded documents of unchanged collections while reloading.
+        collections = list
+        expandedCollections.formUnion(list.prefix(2).map(\.id))
+        for c in list {
+            Task { await c.load() }
+        }
+    }
+
+    static func scanSpecs(_ root: URL) -> [URL] {
+        let skip: Set<String> = ["node_modules", ".git", ".build", "build", "DerivedData", "Pods", CollectionsConfig.directoryName]
+        guard let e = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+        var out: [URL] = []
+        for case let url as URL in e {
+            if skip.contains(url.lastPathComponent) { e.skipDescendants(); continue }
+            if e.level > 6 { e.skipDescendants(); continue }
+            if SpecDiscovery.kind(ofFileNamed: url.lastPathComponent) != nil { out.append(url) }
+        }
+        return out.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    func saveCollectionsConfig() {
+        guard let folderURL else { return }
+        do {
+            try collectionsConfig.save(to: folderURL)
+        } catch {
+            collectionsError = "Could not save \(CollectionsConfig.fileName): \(error.localizedDescription)"
+        }
+    }
+
+    func settings(for collection: APICollection) -> CollectionsConfig.Settings {
+        collectionsConfig.settings[collection.id] ?? CollectionsConfig.Settings()
+    }
+
+    func updateSettings(for collection: APICollection, _ change: (inout CollectionsConfig.Settings) -> Void) {
+        var s = settings(for: collection)
+        change(&s)
+        collectionsConfig.settings[collection.id] = s
+        saveCollectionsConfig()
+    }
+
+    // MARK: - Adding & removing
+
+    /// Adds a spec file. Files outside the workspace are copied into `.teapot/specs/` so the
+    /// collection stays reachable (sandbox) and the config stays relative and git-friendly.
+    func addSpecFile() {
+        guard let folderURL else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.json, .yaml]
+        panel.message = "Choose an OpenAPI 3.0 / 3.1 file (JSON or YAML)"
+        panel.directoryURL = folderURL
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        var relative: String
+        let folderPath = folderURL.standardizedFileURL.path + "/"
+        if url.standardizedFileURL.path.hasPrefix(folderPath) {
+            relative = String(url.standardizedFileURL.path.dropFirst(folderPath.count))
+        } else {
+            let dir = folderURL.appendingPathComponent(CollectionsConfig.directoryName).appendingPathComponent("specs", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dest = dir.appendingPathComponent(url.lastPathComponent)
+            try? FileManager.default.removeItem(at: dest)
+            do { try FileManager.default.copyItem(at: url, to: dest) } catch {
+                collectionsError = "Could not copy \(url.lastPathComponent): \(error.localizedDescription)"
+                return
+            }
+            relative = "\(CollectionsConfig.directoryName)/specs/\(url.lastPathComponent)"
+        }
+        collectionsConfig.collections.removeAll { $0.path == relative }
+        collectionsConfig.collections.append(.init(path: relative))
+        saveCollectionsConfig()
+        reloadCollections()
+        expandedCollections.insert(relative)
+    }
+
+    func addSpecURL(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), url.scheme == "http" || url.scheme == "https" else {
+            collectionsError = "Enter an http(s) URL of an OpenAPI document."
+            return
+        }
+        collectionsConfig.collections.removeAll { $0.url == trimmed }
+        collectionsConfig.collections.append(.init(url: trimmed))
+        saveCollectionsConfig()
+        reloadCollections()
+        expandedCollections.insert(trimmed)
+    }
+
+    func removeCollection(_ collection: APICollection) {
+        collectionsConfig.collections.removeAll { $0.key == collection.id }
+        if !collection.isExplicit {
+            collectionsConfig.collections.append(.init(path: collection.id, hidden: true))
+        }
+        collectionsConfig.settings[collection.id] = nil
+        saveCollectionsConfig()
+        reloadCollections()
+    }
+
+    func collection(id: String) -> APICollection? { collections.first { $0.id == id } }
+
+    // MARK: - Search
+
+    var searchItems: [OperationSearchItem] {
+        collections.flatMap { c in
+            (c.document?.operations ?? []).map { OperationSearchItem(collectionID: c.id, collectionName: c.name, operation: $0) }
+        }
+    }
+
+    // MARK: - Operations
+
+    /// The editable request of an operation (created on first open, kept for the app session).
+    func session(collectionID: String, operationID: String) -> OperationSession? {
+        let key = collectionID + " " + operationID
+        if let s = sessions[key] { return s }
+        guard let c = collection(id: collectionID), let doc = c.document, let op = doc.operation(id: operationID) else { return nil }
+        let s = OperationSession(collection: c, document: doc, operation: op)
+        sessions[key] = s
+        return s
+    }
+
+    var activeSession: OperationSession? {
+        guard case .operation(let cid, let oid) = sidebarSelection else { return nil }
+        return session(collectionID: cid, operationID: oid)
+    }
+
+    /// Base URL for a collection: chosen server, else `{{baseUrl}}` when the environment
+    /// defines it, else the first server (relative servers are appended to `{{baseUrl}}`).
+    func baseURL(for collection: APICollection, document: OpenAPIDocument, operation: OpenAPIOperation? = nil) -> String {
+        let s = settings(for: collection)
+        let servers = (operation?.servers.isEmpty == false ? operation!.servers : document.servers)
+        let envHasBase = environments.variables(for: selectedEnvironment)["baseUrl"] != nil
+        if let index = s.server, servers.indices.contains(index) {
+            return Self.absolute(servers[index].resolvedURL(s.serverVariables ?? [:]))
+        }
+        if envHasBase || servers.isEmpty { return "{{baseUrl}}" }
+        return Self.absolute(servers[0].resolvedURL(s.serverVariables ?? [:]))
+    }
+
+    static func absolute(_ server: String) -> String {
+        if server.contains("://") || server.hasPrefix("{{") { return server }
+        return "{{baseUrl}}" + (server == "/" ? "" : server)
+    }
+
+    func runOperation(_ session: OperationSession) {
+        let text = session.httpText(in: self)
+        let parsed = HTTPFileParser().parse(text)
+        guard let request = parsed.requests.first else {
+            runError = "The generated request could not be parsed."
+            return
+        }
+        lastOperationKey = session.key
+        session.attemptedSend = true
+        let base = folderURL
+        let name = (session.operation.operationId ?? "operation") + ".http"
+        startDetached(title: "\(request.method) \(session.operation.path)", file: parsed, fileName: name, baseDirectory: base) { runner, context, onResult in
+            await runner.run(request, context: context, onResult: onResult)
+        }
+    }
+
+    /// Appends the operation's request to an `.http` file (with `# @name operationId`).
+    func saveOperation(_ session: OperationSession, to file: HTTPFileDocument) {
+        var text = file.text
+        if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+        if !text.isEmpty { text += "\n" }
+        text += session.httpText(in: self, includeHeader: true)
+        file.text = text
+        file.saveNow()
+        session.savedNote = "Saved to \(file.relativePath)"
+    }
+
+    func saveOperationToNewFile(_ session: OperationSession) {
+        guard let folderURL else { return }
+        let panel = NSSavePanel()
+        panel.directoryURL = folderURL
+        panel.nameFieldStringValue = (session.operation.operationId ?? "requests") + ".http"
+        panel.allowedContentTypes = [.init(filenameExtension: "http") ?? .plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let text = session.httpText(in: self, includeHeader: true)
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            reload()
+            session.savedNote = "Saved to \(url.lastPathComponent)"
+        } catch {
+            runError = "Could not save: \(error.localizedDescription)"
+        }
+    }
+}
+
+/// The editable request created by opening an operation.
+@Observable
+@MainActor
+final class OperationSession: Identifiable {
+    let collection: APICollection
+    let document: OpenAPIDocument
+    let operation: OpenAPIOperation
+    var state: OperationFormState
+    /// Text typed into the `.http` tab; when set it is sent instead of the form.
+    var httpOverride: String?
+    var savedNote: String?
+    /// Missing required fields are flagged only after the first Send.
+    var attemptedSend = false
+
+    var key: String { collection.id + " " + operation.id }
+    nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
+
+    init(collection: APICollection, document: OpenAPIDocument, operation: OpenAPIOperation) {
+        self.collection = collection
+        self.document = document
+        self.operation = operation
+        let gen = OperationRequestGenerator(document: document, operation: operation)
+        state = gen.initialState()
+    }
+
+    var generator: OperationRequestGenerator { OperationRequestGenerator(document: document, operation: operation) }
+
+    var validation: [String: [String]] { generator.validate(state) }
+
+    func auth(in workspace: Workspace) -> OpenAPISecurityScheme? {
+        generator.effectiveAuth(operationChoice: state.auth, collectionChoice: workspace.settings(for: collection).authSelection)
+    }
+
+    func generated(in workspace: Workspace) -> GeneratedRequest {
+        let settings = workspace.settings(for: collection)
+        return generator.generate(state, baseURL: workspace.baseURL(for: collection, document: document, operation: operation),
+                                  auth: auth(in: workspace), authVariables: settings.authVariables ?? AuthVariables())
+    }
+
+    /// The `.http` text that is sent (the edited text when the user changed it).
+    func httpText(in workspace: Workspace, includeHeader: Bool = true) -> String {
+        if let httpOverride { return httpOverride }
+        return generated(in: workspace).httpText(title: includeHeader ? operation.displayName : nil,
+                                                 name: includeHeader ? operation.operationId : nil)
+    }
+
+    /// Validates an actual response against the response schema of the operation.
+    func contractCheck(for response: HTTPResponseRecord) -> ContractCheck? {
+        guard let spec = operation.response(for: response.statusCode) else {
+            return ContractCheck(status: response.statusCode, issues: [], note: "Status \(response.statusCode) is not documented")
+        }
+        guard let media = MediaTypes.bestMatch(response.contentType, in: spec.content), let schema = media.schema else {
+            return nil
+        }
+        guard media.isJSON else { return nil }
+        guard let value = try? SpecValue.parseJSON(response.bodyText) else {
+            return ContractCheck(status: response.statusCode, issues: [], note: "Body is not valid JSON")
+        }
+        let issues = SchemaValidator(direction: .response).validate(value, against: schema)
+        return ContractCheck(status: response.statusCode, issues: issues, note: nil, responseKey: spec.status, contentType: media.contentType)
+    }
+}
+
+struct ContractCheck {
+    var status: Int
+    var issues: [SchemaIssue]
+    /// Undocumented status, invalid JSON.
+    var note: String?
+    var responseKey: String?
+    var contentType: String?
+
+    var passed: Bool { issues.isEmpty && note == nil }
+    var title: String {
+        if let note { return note }
+        return issues.isEmpty ? "Matches schema" : issues.count == 1 ? "1 issue" : "\(issues.count) issues"
+    }
+}

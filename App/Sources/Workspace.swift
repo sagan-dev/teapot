@@ -59,13 +59,16 @@ struct HistoryEntry: Identifiable {
     let method: String
     let title: String
     let status: Int?
-    let fileURL: URL
-    let requestIndex: Int
+    /// What selecting the entry opens (an `.http` request or an OpenAPI operation).
+    let item: SidebarItem
 }
 
 enum SidebarItem: Hashable {
     case file(URL)
     case request(URL, Int)
+    case collection(String)
+    /// Collection id + operation id (`POST /orders`).
+    case operation(String, String)
 }
 
 @Observable
@@ -78,6 +81,17 @@ final class Workspace {
     var sidebarSelection: SidebarItem?
     var expandedFiles: Set<URL> = []
     private(set) var folderError: String?
+
+    // OpenAPI collections
+    var collections: [APICollection] = []
+    var collectionsConfig = CollectionsConfig()
+    var collectionsError: String?
+    var expandedCollections: Set<String> = []
+    /// `collectionID + " " + tag`.
+    var expandedTags: Set<String> = []
+    @ObservationIgnored var sessions: [String: OperationSession] = [:]
+    /// The operation whose request ran last (for the contract check in the response panel).
+    var lastOperationKey: String?
 
     // Environments
     private(set) var environments = EnvironmentSet()
@@ -97,11 +111,12 @@ final class Workspace {
     var selectedResultID: ExchangeResult.ID?
     private(set) var runTitle: String?
     private(set) var isRunAll = false
-    private(set) var runError: String?
+    var runError: String?
     private(set) var isRunning = false
     private(set) var history: [HistoryEntry] = []
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var runID = UUID()
+    @ObservationIgnored private var runItem: ((ExchangeResult) -> SidebarItem)?
     @ObservationIgnored private let executor = HTTPExecutor()
     @ObservationIgnored private var runner: RequestRunner
     @ObservationIgnored private var accessedURL: URL?
@@ -214,6 +229,8 @@ final class Workspace {
         folderURL = url
         runTask?.cancel()
         results = []
+        sessions = [:]
+        lastOperationKey = nil
         runner = RequestRunner(globals: GlobalVariableStore(fileURL: Self.globalsURL(for: url)), executor: executor)
         if saveBookmark {
             let data = (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
@@ -238,6 +255,7 @@ final class Workspace {
             }
         }
         loadEnvironments()
+        reloadCollections()
         if selectedFile == nil { selectedFileURL = files.first?.url }
         expandedFiles.formUnion(files.prefix(3).map(\.url))
     }
@@ -281,6 +299,10 @@ final class Workspace {
             if let req = selectedFile?.parsed.requests[safeIndex: index] {
                 reveal(line: req.requestLineRange.startLine)
             }
+        case .collection(let id):
+            if expandedCollections.contains(id) { expandedCollections.remove(id) } else { expandedCollections.insert(id) }
+        case .operation(let cid, _):
+            expandedCollections.insert(cid)
         case nil: break
         }
     }
@@ -293,6 +315,10 @@ final class Workspace {
     // MARK: - Running
 
     func runAtCursor() {
+        if let session = activeSession {
+            runOperation(session)
+            return
+        }
         guard let file = selectedFile, let req = file.parsed.request(atLine: cursorLine) ?? file.parsed.requests.first else {
             runError = "Place the cursor inside a request to run it."
             return
@@ -321,8 +347,21 @@ final class Workspace {
         title: String, runAll: Bool, file: HTTPFileDocument,
         body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
     ) {
-        runTask?.cancel()
         file.saveNow()
+        lastOperationKey = nil
+        let fileURL = file.url
+        startDetached(title: title, runAll: runAll, file: file.parsed, fileName: file.name,
+                      baseDirectory: file.url.deletingLastPathComponent(),
+                      item: { .request(fileURL, $0.requestIndex) }, body: body)
+    }
+
+    /// Runs requests of a parsed file (an `.http` document or a request generated from an operation).
+    func startDetached(
+        title: String, runAll: Bool = false, file: HTTPFile, fileName: String, baseDirectory: URL?,
+        item: ((ExchangeResult) -> SidebarItem)? = nil,
+        body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
+    ) {
+        runTask?.cancel()
         runError = nil
         results = []
         selectedResultID = nil
@@ -330,15 +369,16 @@ final class Workspace {
         isRunning = true
         runTitle = title
         let context = RunContext(
-            file: file.parsed, fileName: file.name, baseDirectory: file.url.deletingLastPathComponent(),
+            file: file, fileName: fileName, baseDirectory: baseDirectory,
             environment: environments.variables(for: selectedEnvironment), settings: settings
         )
         let runner = runner
-        let fileURL = file.url
         let id = UUID()
         runID = id
+        let selection = sidebarSelection
+        runItem = item ?? { _ in selection ?? .collection("") }
         let sink: RequestRunner.ResultHandler = { [weak self] result in
-            await self?.append(result, fileURL: fileURL, runID: id)
+            await self?.append(result, runID: id)
         }
         runTask = Task { [weak self] in
             let final = await body(runner, context, sink)
@@ -350,19 +390,18 @@ final class Workspace {
         }
     }
 
-    private func append(_ result: ExchangeResult, fileURL: URL, runID id: UUID) {
+    private func append(_ result: ExchangeResult, runID id: UUID) {
         guard isRunning, runID == id else { return }
+        let item = runItem?(result) ?? .collection("")
         results.append(result)
         if selectedResultID == nil { selectedResultID = result.id }
         // One history entry per request; a loop shows its worst status so far.
         let status = result.response?.statusCode
-        if result.iteration ?? 0 > 0, let first = history.first, first.fileURL == fileURL, first.requestIndex == result.requestIndex {
+        if result.iteration ?? 0 > 0, let first = history.first, first.item == item {
             let worst = [first.status, status].compactMap { $0 }.max()
-            history[0] = HistoryEntry(method: first.method, title: first.title, status: status == nil ? nil : worst,
-                                      fileURL: fileURL, requestIndex: first.requestIndex)
+            history[0] = HistoryEntry(method: first.method, title: first.title, status: status == nil ? nil : worst, item: item)
         } else {
-            history.insert(HistoryEntry(method: result.method, title: result.requestName, status: status,
-                                        fileURL: fileURL, requestIndex: result.requestIndex), at: 0)
+            history.insert(HistoryEntry(method: result.method, title: result.requestName, status: status, item: item), at: 0)
             if history.count > 20 { history.removeLast(history.count - 20) }
         }
     }
@@ -374,6 +413,7 @@ final class Workspace {
 
     /// Runs a request by name once the folder is loaded (used for demo screenshots).
     func autoRunIfRequested() {
+        openOperationIfRequested()
         guard let name = UserDefaults.standard.string(forKey: "TeapotAutoRun") else { return }
         for file in files {
             if let req = file.parsed.requests.first(where: { $0.name == name || $0.tags["name"] == name }) {
@@ -382,6 +422,31 @@ final class Workspace {
                 reveal(line: req.requestLineRange.startLine)
                 run(req, in: file)
                 return
+            }
+        }
+    }
+}
+
+extension Workspace {
+    /// `-TeapotOpenOperation placeOrder` opens an operation once collections are loaded
+    /// (used for screenshots).
+    func openOperationIfRequested() {
+        guard let opID = UserDefaults.standard.string(forKey: "TeapotOpenOperation") else { return }
+        Task {
+            for _ in 0..<50 {
+                for c in collections {
+                    if let op = c.document?.operations.first(where: { $0.operationId == opID }) {
+                        select(.operation(c.id, op.id))
+                        let defaults = UserDefaults.standard
+                        if defaults.bool(forKey: "TeapotFillExample"), let s = activeSession,
+                           let example = s.generator.mediaType(s.state)?.allExamples.first?.value {
+                            s.generator.applyBodyExample(example, to: &s.state)
+                        }
+                        if defaults.bool(forKey: "TeapotSendOperation"), let s = activeSession { runOperation(s) }
+                        return
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }

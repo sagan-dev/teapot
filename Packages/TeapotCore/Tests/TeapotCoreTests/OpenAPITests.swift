@@ -448,6 +448,28 @@ struct OperationRequestTests {
         #expect(errors["body.payment.last4"] == ["does not match ^[0-9]{4}$"])
     }
 
+    @Test func removingArrayRowsShiftsLaterRows() {
+        var state = OperationFormState()
+        state.arrayCounts["body.items"] = 3
+        for i in 0..<3 { state.values["body.items[\(i)].sku"] = "s\(i)" }
+        state.arrayCounts["body.items[2].tags"] = 1
+        state.values["body.items[2].tags[0]"] = "t"
+        state.values["body.items10"] = "unrelated"
+        state.removeItem(at: 0, of: "body.items")
+        #expect(state.arrayCounts["body.items"] == 2)
+        #expect(state.values["body.items[0].sku"] == "s1")
+        #expect(state.values["body.items[1].sku"] == "s2")
+        #expect(state.values["body.items[2].sku"] == nil)
+        #expect(state.values["body.items[1].tags[0]"] == "t")
+        #expect(state.arrayCounts["body.items[1].tags"] == 1)
+        #expect(state.values["body.items10"] == "unrelated")
+        state.appendItem(to: "body.meta", map: true)
+        state.values["body.meta{0}.key"] = "k"
+        state.removeItem(at: 0, of: "body.meta", map: true)
+        #expect(state.arrayCounts["body.meta{}"] == 0)
+        #expect(state.values["body.meta{0}.key"] == nil)
+    }
+
     @Test func numbersBooleansAndPlaceholders() {
         let int = Schema(); int.types = ["integer"]
         let bool = Schema(); bool.types = ["boolean"]
@@ -859,6 +881,16 @@ struct CollectionSupportTests {
         // A normal bearer header is untouched.
         #expect(RequestBuilder.expandBasicAuth(name: "Authorization", value: "Bearer abc") == "Bearer abc")
         #expect(RequestBuilder.expandBasicAuth(name: "Authorization", value: "Basic YWRhOnMzY3JldA==") == "Basic YWRhOnMzY3JldA==")
+    }
+
+    @Test func samplesFromSchemasValidate() throws {
+        let doc = try SampleSpecs.teaShop()
+        let order = try #require(doc.operation(id: "GET /orders/{orderId}")?.response(for: 200)?.content.first?.schema)
+        let sample = SchemaSampler.sample(order)
+        #expect(sample["payment"]?["method"] == .string("card"))
+        #expect(sample["items"]?.array?.first?["packaging"] == .string("bag"))
+        // Patterns are not sampled, so only the `last4` pattern fails.
+        #expect(SchemaValidator().validate(sample, against: order).map(\.description) == ["$.payment.last4: does not match ^[0-9]{4}$"])
     }
 
     @Test func mediaTypeMatching() {

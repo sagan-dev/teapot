@@ -82,7 +82,7 @@ public enum SpecValue: Hashable, Sendable {
         }
     }
 
-    static func format(_ d: Double) -> String {
+    public static func format(_ d: Double) -> String {
         if d.rounded() == d, abs(d) < 1e15 { return String(Int(d)) }
         return String(d)
     }

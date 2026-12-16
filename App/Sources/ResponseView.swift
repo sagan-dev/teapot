@@ -101,6 +101,7 @@ struct ResponseView: View {
                 .help("Total time")
             Label(Format.size(r.totalSize), systemImage: "arrow.down.circle")
                 .help("Body \(Format.size(r.bodySize)) + headers \(Format.size(r.headersSize))")
+            ContractBadge(response: r)
             if !r.redirects.isEmpty {
                 Label("\(r.redirects.count)", systemImage: "arrow.triangle.turn.up.right.diamond")
                     .help("Redirects:\n" + r.redirects.map(\.absoluteString).joined(separator: "\n"))
@@ -158,12 +159,22 @@ struct ResponseView: View {
     private func responseContent(_ r: HTTPResponseRecord) -> some View {
         switch tab {
         case .headers:
-            Table(r.headers.enumerated().map { IndexedHeader(id: $0.offset, header: $0.element) }) {
-                TableColumn("Name") { Text($0.header.name).foregroundStyle(Color(nsColor: Theme.headerName)) }
-                    .width(min: 100, ideal: 160)
-                TableColumn("Value") { Text($0.header.value).textSelection(.enabled) }
+            ScrollView {
+                let columns = [ZebraColumn(title: "Name", width: 190), ZebraColumn(title: "Value")]
+                ZebraTable(columns: columns) {
+                    ForEach(Array(r.headers.enumerated()), id: \.offset) { i, h in
+                        ZebraRow(index: i, columns: columns) { column in
+                            if column.title == "Name" {
+                                Text(h.name).foregroundStyle(Color(nsColor: Theme.headerName))
+                            } else {
+                                Text(h.value).textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+                .font(.system(size: 12, design: .monospaced))
+                .padding(12)
             }
-            .font(.system(size: 12, design: .monospaced))
         case .raw:
             CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false)
         default:
@@ -365,7 +376,44 @@ private struct ConsoleList: View {
     }
 }
 
-private struct IndexedHeader: Identifiable {
-    let id: Int
-    let header: HTTPHeader
+/// "Matches schema" / "3 issues" for responses of an OpenAPI operation.
+private struct ContractBadge: View {
+    @Environment(Workspace.self) private var workspace
+    let response: HTTPResponseRecord
+    @State private var showIssues = false
+
+    var body: some View {
+        if let key = workspace.lastOperationKey, let session = workspace.sessions[key],
+           let check = session.contractCheck(for: response) {
+            Button {
+                showIssues.toggle()
+            } label: {
+                Label(check.title, systemImage: check.passed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+                    .foregroundStyle(check.passed ? Theme.statusColor(200) : .orange)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background((check.passed ? Theme.statusColor(200) : Color.orange).opacity(0.14), in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .help("Contract check against the \(check.responseKey ?? "documented") response schema")
+            .popover(isPresented: $showIssues) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Contract check").font(.headline)
+                    Text("\(session.operation.id) → \(check.responseKey ?? "?") \(check.contentType ?? "")")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    if check.passed {
+                        Text("The body matches the response schema.")
+                    }
+                    if let note = check.note { Text(note) }
+                    ForEach(check.issues, id: \.self) { issue in
+                        Text("• \(issue.description)").font(.caption.monospaced())
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: 460, alignment: .leading)
+            }
+        }
+    }
 }

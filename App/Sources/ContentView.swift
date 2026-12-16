@@ -12,7 +12,7 @@ struct ContentView: View {
             detail
         }
         .navigationTitle(workspace.folderURL?.lastPathComponent ?? "418 Teapot")
-        .navigationSubtitle(workspace.selectedFile?.relativePath ?? "")
+        .navigationSubtitle(workspace.activeSession.map { "\($0.collection.name) · \($0.operation.id)" } ?? workspace.selectedFile?.relativePath ?? "")
         .toolbar { toolbar }
         .frame(minWidth: 900, minHeight: 560)
     }
@@ -21,6 +21,15 @@ struct ContentView: View {
     private var detail: some View {
         if workspace.folderURL == nil {
             WelcomeView()
+        } else if let session = workspace.activeSession {
+            HSplitView {
+                OperationView(session: session)
+                    .frame(minWidth: 520, idealWidth: 720, maxWidth: .infinity, maxHeight: .infinity)
+                ResponseView()
+                    .frame(idealWidth: 460, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .id(session.key)
         } else if let file = workspace.selectedFile {
             HSplitView {
                 EditorPane(file: file)
@@ -53,10 +62,10 @@ struct ContentView: View {
                     .help("Stop the running request, loop or Run All (⌘.)")
             } else {
                 Button("Run", systemImage: "play.fill") { workspace.runAtCursor() }
-                    .disabled(workspace.currentRequest == nil)
+                    .disabled(workspace.currentRequest == nil && workspace.activeSession == nil)
                     .help("Run request under cursor (⌘↩)")
                 Button("Run All", systemImage: "forward.fill") { workspace.runAllInFile() }
-                    .disabled(workspace.selectedFile?.parsed.requests.isEmpty ?? true)
+                    .disabled(workspace.activeSession != nil || (workspace.selectedFile?.parsed.requests.isEmpty ?? true))
                     .help("Run all requests in this file, in order (⇧⌘↩)")
             }
         }

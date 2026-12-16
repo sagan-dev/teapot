@@ -3,12 +3,20 @@ import TeapotCore
 
 struct SidebarView: View {
     @Environment(Workspace.self) private var workspace
-    @State private var filter = ""
+    @State private var filter = UserDefaults.standard.string(forKey: "TeapotSearch") ?? ""
+    @State private var addingURL = false
+    @State private var specURL = ""
 
     var body: some View {
         @Bindable var workspace = workspace
         List(selection: Binding(get: { workspace.sidebarSelection }, set: { workspace.select($0) })) {
             if workspace.folderURL != nil {
+                if !filter.isEmpty, !workspace.collections.isEmpty {
+                    OperationSearchSection(query: filter)
+                } else {
+                    collectionsSection
+                }
+
                 Section {
                     ForEach(workspace.files) { file in
                         fileRow(file)
@@ -38,14 +46,36 @@ struct SidebarView: View {
                                     .foregroundStyle(entry.status.map { Theme.statusColor($0) } ?? .red)
                             }
                             .font(.callout)
-                            .tag(SidebarItem.request(entry.fileURL, entry.requestIndex))
+                            .tag(entry.item)
                         }
                     }
                 }
             }
         }
         .listStyle(.sidebar)
-        .searchable(text: $filter, placement: .sidebar, prompt: "Filter requests")
+        .searchable(text: $filter, placement: .sidebar, prompt: workspace.collections.isEmpty ? "Filter requests" : "Search operations and requests")
+        .sheet(isPresented: $addingURL) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Add OpenAPI from URL").font(.headline)
+                Text("The spec is downloaded when the folder opens; the URL is stored in .teapot/collections.json.")
+                    .font(.callout).foregroundStyle(.secondary)
+                TextField("https://api.example.com/openapi.json", text: $specURL)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 420)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { addingURL = false }.keyboardShortcut(.cancelAction)
+                    Button("Add") {
+                        workspace.addSpecURL(specURL)
+                        addingURL = false
+                        specURL = ""
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(specURL.isEmpty)
+                }
+            }
+            .padding(20)
+        }
         .safeAreaInset(edge: .bottom) {
             if let folder = workspace.folderURL {
                 HStack(spacing: 6) {
@@ -62,6 +92,45 @@ struct SidebarView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
+                .background(.bar)
+            }
+        }
+    }
+
+    // MARK: Collections
+
+    @ViewBuilder
+    private var collectionsSection: some View {
+        Section {
+            ForEach(workspace.collections) { collection in
+                CollectionRow(collection: collection)
+            }
+            if workspace.collections.isEmpty {
+                Text("No OpenAPI specs. Name a file *.openapi.yaml or add one with +.")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+            }
+            if let error = workspace.collectionsError {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        } header: {
+            HStack {
+                Text("Collections")
+                Spacer()
+                Menu {
+                    Button("Add Spec File…") { workspace.addSpecFile() }
+                    Button("Add from URL…") { addingURL = true }
+                    Divider()
+                    Button("Reload Collections") { workspace.reloadCollections() }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Add an OpenAPI collection")
             }
         }
     }
@@ -107,6 +176,153 @@ struct SidebarView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .tag(SidebarItem.file(file.url))
+            }
+        }
+    }
+}
+
+/// A collection with its operations grouped by tag (both levels collapsible).
+private struct CollectionRow: View {
+    @Environment(Workspace.self) private var workspace
+    let collection: APICollection
+
+    var body: some View {
+        DisclosureGroup(isExpanded: Binding(
+            get: { workspace.expandedCollections.contains(collection.id) },
+            set: { if $0 { workspace.expandedCollections.insert(collection.id) } else { workspace.expandedCollections.remove(collection.id) } }
+        )) {
+            if let error = collection.error {
+                Label(error, systemImage: error.contains("Swagger") ? "clock.badge.exclamationmark" : "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(3)
+            } else if let doc = collection.document {
+                ForEach(doc.operationsByTag, id: \.tag) { group in
+                    tagGroup(group.tag, operations: group.operations)
+                }
+            } else {
+                ProgressView().controlSize(.small)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(collection.initials)
+                    .font(.system(size: 9, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 24, minHeight: 16)
+                    .background(collection.error == nil ? Color.accentColor : .orange, in: .rect(cornerRadius: 4))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(collection.name).lineLimit(1)
+                    Text(collection.id)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: 4)
+                if collection.isLoading { ProgressView().controlSize(.mini) }
+                Text(collection.error == nil ? "\(collection.operationCount)" : "!")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+            .contextMenu {
+                if let doc = collection.document, !doc.warnings.isEmpty {
+                    Text("\(doc.warnings.count) warnings")
+                    ForEach(doc.warnings.prefix(8), id: \.self) { Text($0) }
+                    Divider()
+                }
+                Button("Reload") { Task { await collection.load() } }
+                if case .file(let url) = collection.source {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                }
+                Button("Remove from Sidebar", role: .destructive) { workspace.removeCollection(collection) }
+            }
+            .help(collection.document.map { "\($0.title) \($0.version) · OpenAPI \($0.openAPIVersion)" } ?? collection.error ?? collection.id)
+        }
+    }
+
+    private func tagGroup(_ tag: String, operations: [OpenAPIOperation]) -> some View {
+        let key = collection.id + " " + tag
+        return DisclosureGroup(isExpanded: Binding(
+            get: { workspace.expandedTags.contains(key) || operationSelected(in: operations) },
+            set: { if $0 { workspace.expandedTags.insert(key) } else { workspace.expandedTags.remove(key) } }
+        )) {
+            ForEach(operations) { op in
+                OperationRow(operation: op)
+                    .tag(SidebarItem.operation(collection.id, op.id))
+            }
+        } label: {
+            HStack {
+                Text(tag).lineLimit(1)
+                Spacer()
+                Text("\(operations.count)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func operationSelected(in operations: [OpenAPIOperation]) -> Bool {
+        guard case .operation(let cid, let oid) = workspace.sidebarSelection, cid == collection.id else { return false }
+        return operations.contains { $0.id == oid }
+    }
+}
+
+/// Method badge + path; deprecated operations are struck through.
+struct OperationRow: View {
+    let operation: OpenAPIOperation
+    var showSummary = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            MethodBadge(method: operation.method)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(operation.path)
+                    .font(.system(size: 12, design: .monospaced))
+                    .strikethrough(operation.deprecated)
+                    .foregroundStyle(operation.deprecated ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if showSummary, let summary = operation.summary {
+                    Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+        .help([operation.summary, operation.deprecated ? "Deprecated" : nil].compactMap { $0 }.joined(separator: " · "))
+    }
+}
+
+/// Search results across all collections (Figma "Search operations").
+private struct OperationSearchSection: View {
+    @Environment(Workspace.self) private var workspace
+    let query: String
+
+    var body: some View {
+        let results = OperationSearch.search(query, in: workspace.searchItems)
+        let collectionCount = Set(results.map(\.item.collectionID)).count
+        Section {
+            ForEach(results) { r in
+                VStack(alignment: .leading, spacing: 2) {
+                    OperationRow(operation: r.item.operation, showSummary: true)
+                    Text(([r.item.collectionName] + r.matchedFields).joined(separator: " · "))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 42)
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 1)
+                .tag(SidebarItem.operation(r.item.collectionID, r.item.operation.id))
+            }
+            if results.isEmpty {
+                Text("No operations match. Try a path (/orders), a method (post orders), tag:name or method:get.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            HStack {
+                Text("Operations")
+                Spacer()
+                Text(collectionCount > 1 ? "\(results.count) · \(collectionCount) APIs" : "\(results.count)")
+                    .monospacedDigit()
+                    .lineLimit(1)
             }
         }
     }
