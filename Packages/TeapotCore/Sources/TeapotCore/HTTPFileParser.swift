@@ -282,6 +282,8 @@ private struct ParserState {
             var codeLines: [String] = []
             let firstRest = content.trimmingCharacters(in: .whitespaces)
             if !firstRest.isEmpty { codeLines.append(String(content)) }
+            // Code starts on the marker line when text follows `{%`, otherwise on the next line.
+            let firstCodeLine = firstRest.isEmpty ? start + 2 : start + 1
             var j = start + 1
             while j < end {
                 let line = lines[j]
@@ -289,7 +291,8 @@ private struct ParserState {
                     let before = line[..<close.lowerBound]
                     if !before.trimmingCharacters(in: .whitespaces).isEmpty { codeLines.append(String(before)) }
                     let range = SourceRange(startLine: start + 1, endLine: j + 1, endColumn: line.utf16.count + 1)
-                    return (RequestScript(kind: kind, source: .inline(codeLines.joined(separator: "\n")), range: range), j + 1)
+                    return (RequestScript(kind: kind, source: .inline(codeLines.joined(separator: "\n")), range: range,
+                                          firstCodeLine: firstCodeLine), j + 1)
                 }
                 codeLines.append(line)
                 j += 1
@@ -297,7 +300,8 @@ private struct ParserState {
             content = ""
             diagnostics.append(.init(severity: .error, message: "Unterminated script block (missing %})", line: start + 1))
             let range = SourceRange(startLine: start + 1, endLine: end, endColumn: 1)
-            return (RequestScript(kind: kind, source: .inline(codeLines.joined(separator: "\n")), range: range), end)
+            return (RequestScript(kind: kind, source: .inline(codeLines.joined(separator: "\n")), range: range,
+                                  firstCodeLine: firstCodeLine), end)
         }
         let path = afterMarker.trimmingCharacters(in: .whitespaces)
         guard !path.isEmpty else { return (nil, start + 1) }

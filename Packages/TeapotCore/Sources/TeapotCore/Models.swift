@@ -58,8 +58,8 @@ public struct RequestBody: Hashable, Sendable, Codable {
     }
 }
 
-/// A script attached to a request. M1 only parses and keeps scripts; execution
-/// (JavaScriptCore) arrives in M2.
+/// A script attached to a request (`< {% %}` pre-request, `> {% %}` response handler,
+/// or a `.js` file reference). Executed by `ScriptEngine`.
 public struct RequestScript: Hashable, Sendable, Codable {
     public enum Kind: String, Sendable, Codable { case preRequest, responseHandler }
     public enum Source: Hashable, Sendable, Codable {
@@ -70,11 +70,14 @@ public struct RequestScript: Hashable, Sendable, Codable {
     public var kind: Kind
     public var source: Source
     public var range: SourceRange
+    /// 1-based line of the first code line of an inline script (for error line numbers).
+    public var firstCodeLine: Int
 
-    public init(kind: Kind, source: Source, range: SourceRange) {
+    public init(kind: Kind, source: Source, range: SourceRange, firstCodeLine: Int? = nil) {
         self.kind = kind
         self.source = source
         self.range = range
+        self.firstCodeLine = firstCodeLine ?? range.startLine
     }
 }
 
