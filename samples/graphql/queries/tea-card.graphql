@@ -1,0 +1,17 @@
+# Loaded with `< ./graphql/queries/tea-card.graphql` from samples/graphql.http.
+query TeaCard($id: ID!) {
+  tea(by: { id: $id }) {
+    ...TeaSummary
+    brewGuide {
+      temperatureCelsius
+      steepSeconds
+    }
+  }
+}
+
+fragment TeaSummary on Tea {
+  id
+  name
+  kind
+  priceCents
+}

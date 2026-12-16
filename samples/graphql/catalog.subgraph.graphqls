@@ -1,0 +1,54 @@
+# Tea Shop "catalog" subgraph (Apollo Federation 2). Fictional; served by the local demo
+# server at /subgraphs/catalog.
+extend schema
+  @link(url: "https://specs.apollo.dev/federation/v2.5",
+        import: ["@key", "@shareable", "@tag", "@inaccessible"])
+
+type Query {
+  teas(first: Int = 10): [Tea!]!
+  tea(id: ID!): Tea
+  media: [Media!]!
+}
+
+"A tea. The catalog owns its name, price and origin."
+type Tea @key(fields: "id") @key(fields: "sku", resolvable: false) {
+  id: ID!
+  sku: String!
+  name: String! @shareable
+  kind: TeaKind!
+  priceCents: Int! @tag(name: "public")
+  "Internal supplier reference, hidden from the supergraph."
+  supplierCode: String @inaccessible
+  origin: Origin!
+}
+
+type Origin @shareable {
+  country: String!
+  region: String
+}
+
+enum TeaKind {
+  GREEN
+  BLACK
+  OOLONG
+  WHITE
+  PUERH
+}
+
+"Videos and articles about tea (an entity interface)."
+interface Media @key(fields: "id") {
+  id: ID!
+  title: String!
+}
+
+type Video implements Media @key(fields: "id") {
+  id: ID!
+  title: String!
+  durationSeconds: Int!
+}
+
+type Article implements Media @key(fields: "id") {
+  id: ID!
+  title: String!
+  words: Int!
+}

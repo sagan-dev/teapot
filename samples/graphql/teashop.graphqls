@@ -1,0 +1,141 @@
+"""
+Tea Shop — a fictional shop used by the 418 Teapot samples and tests.
+Served locally by `swift run teapot-graphql-demo` (see samples/graphql.http).
+"""
+schema {
+  query: Query
+  mutation: Mutation
+  subscription: Subscription
+}
+
+"An ISO-8601 date and time, e.g. `2026-04-18T09:30:00Z`."
+scalar DateTime @specifiedBy(url: "https://scalars.graphql.org/andimarek/date-time")
+
+"Hints for caches in front of the API."
+directive @cacheControl(maxAge: Int) on FIELD_DEFINITION | OBJECT
+
+"Anything with a global id."
+interface Node {
+  id: ID!
+}
+
+enum TeaKind {
+  GREEN
+  BLACK
+  OOLONG
+  WHITE
+  PUERH
+  HERBAL @deprecated(reason: "Herbal infusions moved to the tisane catalogue.")
+}
+
+enum OrderStatus {
+  PLACED
+  BREWING
+  READY
+  DELIVERED
+  CANCELLED
+}
+
+"Where a tea grows."
+type Origin {
+  country: String!
+  region: String
+  elevationMeters: Int
+}
+
+"How to brew a tea."
+type BrewGuide {
+  temperatureCelsius: Int!
+  steepSeconds: Int!
+  grams: Float!
+}
+
+"A tea in the catalogue."
+type Tea implements Node @cacheControl(maxAge: 60) {
+  id: ID!
+  name: String!
+  kind: TeaKind!
+  origin: Origin
+  "Price per 100 g, in cents."
+  priceCents: Int!
+  inStock: Boolean!
+  steepSeconds: Int @deprecated(reason: "Use brewGuide.steepSeconds.")
+  brewGuide: BrewGuide!
+  reviews(first: Int = 5): [Review!]!
+  "Average stars, null without reviews."
+  rating: Float
+}
+
+"Kettles, cups and strainers."
+type Accessory implements Node {
+  id: ID!
+  name: String!
+  priceCents: Int!
+}
+
+union SearchResult = Tea | Accessory
+
+type Review {
+  id: ID!
+  author: String!
+  stars: Int!
+  text: String
+  createdAt: DateTime!
+}
+
+type OrderItem {
+  tea: Tea!
+  grams: Int!
+}
+
+type Order implements Node {
+  id: ID!
+  status: OrderStatus!
+  items: [OrderItem!]!
+  totalCents: Int!
+  createdAt: DateTime!
+  "Free-text note; reading it requires the `orders:notes` scope."
+  note: String
+}
+
+input TeaFilter {
+  kind: TeaKind
+  maxPriceCents: Int
+  inStock: Boolean
+}
+
+input OrderItemInput {
+  teaId: ID!
+  grams: Int! = 100
+}
+
+input PlaceOrderInput {
+  items: [OrderItemInput!]!
+  note: String
+  customerEmail: String @deprecated(reason: "The signed-in customer is used.")
+}
+
+"Find a tea by exactly one of its identifiers."
+input TeaLookup @oneOf {
+  id: ID
+  name: String
+}
+
+type Query {
+  "Teas, optionally filtered."
+  teas(filter: TeaFilter, first: Int = 10): [Tea!]!
+  tea(by: TeaLookup!): Tea
+  node(id: ID!): Node
+  search(text: String!): [SearchResult!]!
+  order(id: ID!): Order
+}
+
+type Mutation {
+  placeOrder(input: PlaceOrderInput!): Order!
+  cancelOrder(id: ID!, reason: String): Order
+}
+
+type Subscription {
+  "Emits the order every time its status changes, until it is delivered."
+  orderStatusChanged(orderId: ID!): Order!
+}

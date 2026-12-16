@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v26), .iOS(.v26)],
     products: [
         .library(name: "TeapotCore", targets: ["TeapotCore"]),
+        // Local Tea Shop GraphQL server (HTTP + WebSocket) for samples and tests; not part of the app.
+        .executable(name: "teapot-graphql-demo", targets: ["teapot-graphql-demo"]),
     ],
     dependencies: [
         // YAML for OpenAPI specs (MIT). Only used to read .yaml/.yml specs.
@@ -21,9 +23,11 @@ let package = Package(
                 .define("TEAPOT_SCRIPT_WATCHDOG", .when(configuration: .debug)),
             ]
         ),
+        .target(name: "TeapotGraphQLDemo", dependencies: ["TeapotCore"]),
+        .executableTarget(name: "teapot-graphql-demo", dependencies: ["TeapotGraphQLDemo"]),
         .testTarget(
             name: "TeapotCoreTests",
-            dependencies: ["TeapotCore"],
+            dependencies: ["TeapotCore", "TeapotGraphQLDemo"],
             resources: [.copy("Fixtures")]
         ),
     ],

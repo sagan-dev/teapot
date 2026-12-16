@@ -1,0 +1,41 @@
+# Tea Shop "reviews" subgraph (Apollo Federation 2). Fictional; served by the local demo
+# server at /subgraphs/reviews. `@tag` is imported under another name to show renames.
+extend schema
+  @link(url: "https://specs.apollo.dev/federation/v2.5",
+        import: ["@key", "@external", "@requires", "@provides", "@override", "@shareable",
+                 "@interfaceObject", { name: "@tag", as: "@label" }])
+
+type Query {
+  latestReviews(first: Int = 3): [Review!]!
+}
+
+"Reviews extend the catalog's Tea entity."
+type Tea @key(fields: "id") {
+  id: ID!
+  name: String! @external
+  priceCents: Int! @external
+  reviews: [Review!]!
+  "Average stars — moved here from the catalog."
+  rating: Float @override(from: "catalog")
+  "A line for the shop window; needs the name and price from the catalog."
+  blurb: String @requires(fields: "name priceCents")
+}
+
+type Review @key(fields: "id") {
+  id: ID!
+  stars: Int!
+  text: String @label(name: "public")
+  author: Customer! @provides(fields: "displayName")
+  tea: Tea!
+}
+
+type Customer @key(fields: "id") {
+  id: ID!
+  displayName: String! @external
+}
+
+"Adds reviews to every Media type without knowing them (entity interface)."
+type Media @key(fields: "id") @interfaceObject {
+  id: ID!
+  reviews: [Review!]!
+}
