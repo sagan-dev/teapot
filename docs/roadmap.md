@@ -54,14 +54,50 @@ spec file watching, persisting form state.
 Left for later: Implicit grant, token revocation, `private_key_jwt`, all-environments
 matrix view, `aud` expectations in the JWT inspector, JWE decryption.
 
-## M5 — Import, data, git
+## M5 — GraphQL (done)
 
-- Import from cURL commands and Postman collections/environments.
-- Data tab: inline arrays for loops, Numbers/CSV as data sources.
+- JetBrains-compatible `GRAPHQL` requests: document + variables block, `< file.graphql`,
+  `{{variables}}`, scripts and handlers, POST JSON (`query`, `operationName`, `variables`).
+- Lexer/parser for executable documents and SDL with source ranges; schema from SDL or
+  introspection (current spec: `isRepeatable`, `specifiedByURL`, input value deprecation,
+  `@oneOf`); schema cache in `.teapot/graphql/` with Refresh Schema.
+- Validation with precise ranges and deprecation warnings, completion with descriptions,
+  Prettify, operation picker, error locations mapped back to the editor, partial-data badge.
+- Subscriptions over WebSocket (`graphql-transport-ws`, legacy `graphql-ws`) with a stream view
+  and Stop; APQ (`# @apq`) and batching (`# @batch`) as Teapot extensions.
+- Apollo Federation subgraphs: `_service { sdl }`, `@link` imports/renames, federation
+  directives, entities with keys and an `_entities` request builder in the Schema Explorer.
+- Local Tea Shop demo server (`swift run teapot-graphql-demo`) with two subgraphs.
+
+Left for later: `@defer` / `@stream` (incremental delivery), GraphQL multipart uploads,
+subscriptions over SSE, supergraph composition / query plans, completion inside `.graphql` files.
+
+## M6 — Everyday essentials
+
+1. **Cookie jar** — JetBrains-compatible (`# @no-cookie-jar`), one jar per environment, a
+   Cookies tab in the response viewer, `response.cookies` in scripts.
+2. **Import** — Postman collections v2.1 and environments (with `pm.*` → JetBrains `client.*`
+   script translation) and cURL commands. Validated against a compatibility corpus of public
+   Postman collections (Postman Echo, JSONPlaceholder, PokeAPI, Rick and Morty, Countries
+   GraphQL, Restful Booker, ReqRes), downloaded at test time and not committed, with a
+   results table in the docs.
+3. **TLS and network** — client certificates (mTLS), proxy, custom CA, ignore TLS errors.
+4. **Connection timeline** — DNS / connect / TLS / TTFB and the redirect chain.
+5. **WebSocket and SSE requests** (`WEBSOCKET`, `text/event-stream`).
+6. **Code export** — Swift, Python, JavaScript `fetch`, Kotlin, Go.
+
+## M7 — Data and git
+
+- Data tab: inline arrays for loops, CSV / Numbers as data sources.
 - Commit `.http` / env changes to git from the app.
 
-## M6 — iPad and extras
+## M8 — iPad and extras
 
 - iPadOS app reusing TeapotCore, with a git repository as the source of files.
 - Built-in mock server from `.http` examples / OpenAPI.
 - `.numbers` data sources.
+
+## Later / ideas
+
+- Own CLI runner (until then, JetBrains' `ijhttp` runs the same files in CI, without
+  Teapot-only extensions).

@@ -4,7 +4,7 @@ A native HTTP client for macOS (iPadOS later) that speaks the JetBrains HTTP Cli
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
-![M4: Environments & Variables with a Keychain secret](docs/m4-variables.png)
+![M5: GraphQL request with schema validation and a partial-data response](docs/m5-graphql.png)
 
 ## Requirements
 
@@ -52,7 +52,10 @@ Debug launch arguments (used for screenshots):
 request with that `###` title or `# @name`, `-TeapotResponseTab Tests` preselects
 a response tab, `-TeapotOpenOperation placeOrder` opens an OpenAPI operation by
 operationId (with `-TeapotOperationTab Form|.http|…`, `-TeapotFillExample YES`,
-`-TeapotSendOperation YES`), `-TeapotSearch "post"` prefills the sidebar search.
+`-TeapotSendOperation YES`), `-TeapotSearch "post"` prefills the sidebar search,
+`-TeapotOpenWindow schema` opens the Schema Explorer (with `-TeapotExplorerType Tea`).
+Debug builds only: `-TeapotSnapshot <name>` writes PNGs of the open windows to the app
+container's `tmp` folder and quits (`-TeapotSnapshotDelay <s>`).
 
 ## Layout
 
@@ -99,7 +102,25 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
     JWT/
       JWT.swift                   JWS decode, time claims, JWE detection, token finder
       JWTVerifier.swift           HS/RS/PS/ES verification, PEM / JWK / JWKS keys
-  Tests/TeapotCoreTests/          Swift Testing suites + local NWListener test server
+    GraphQL/
+      GraphQLLexer.swift          tokens with UTF-16 spans, block strings, unicode escapes, {{templates}}
+      GraphQLAST.swift            executable + type-system AST with source ranges
+      GraphQLParser.swift         recursive-descent parser with error recovery
+      GraphQLSchema.swift         schema model (types, directives, applied directives, possible types)
+      GraphQLSchemaBuilder.swift  schema from SDL or introspection, introspection query, SDL printer
+      GraphQLValidator.swift      spec validation rules, deprecation warnings, suggestions
+      GraphQLFederation.swift     @link imports/renames, federation definitions, entities, _entities builder
+      GraphQLCompletion.swift     schema-aware completion
+      GraphQLFormatter.swift      prettifier (keeps comments and {{templates}})
+      GraphQLHTTP.swift           body split (query / variables), request bodies, APQ, responses, error locations
+      GraphQLAnalysis.swift       editor diagnostics of GRAPHQL requests in .http files
+      GraphQLSchemaStore.swift    .teapot/graphql cache, schema fetcher (introspection / _service)
+      GraphQLWebSocket.swift      graphql-transport-ws and legacy graphql-ws client
+      GraphQLExecutor.swift       small executor (used by the demo server and tests)
+      RequestBuilder+GraphQL.swift  GRAPHQL request → POST JSON / WebSocket subscription
+  Sources/TeapotGraphQLDemo/      fictional Tea Shop GraphQL server (HTTP + WebSocket, two subgraphs)
+  Sources/teapot-graphql-demo/    `swift run teapot-graphql-demo [port]`
+  Tests/TeapotCoreTests/          Swift Testing suites + local NWListener test servers
 App/
   Sources/                        SwiftUI macOS app
     TeapotApp.swift               scene, menus (⌘↩ run, ⇧⌘O open folder), Settings
@@ -118,17 +139,24 @@ App/
     VariablesView.swift           Environments & Variables window
     AuthProfilesView.swift        Auth Profiles window (status, sign in / refresh / sign out, device code)
     JWTInspectorView.swift        JWT Inspector window and the response JWT tab
+    GraphQLModel.swift            schemas per endpoint, analysis cache, operation picks, completion
+    Workspace+GraphQL.swift       Refresh Schema, Prettify, error locations, _entities request
+    GraphQLViews.swift            operation picker, schema status, Errors tab, subscription stream
+    SchemaExplorerView.swift      Schema Explorer window (types, entities, Insert field path)
+    CompletionPopup.swift         completion list under the caret
+    DebugSnapshot.swift           Debug-only window snapshots for docs
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
     Theme.swift                   colours from the Figma file, formatting helpers
   Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
 samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, auth.http, env files,
-                                  teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml
-docs/roadmap.md                   M2–M6
+                                  teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml,
+                                  graphql.http + graphql/ (Tea Shop schema, two federation subgraphs, a query file)
+docs/roadmap.md                   milestones
 ```
 
 ## Architecture
 
-- **TeapotCore** has no UI and no AppKit dependency, so the iPad app (M6) reuses
+- **TeapotCore** has no UI and no AppKit dependency, so the iPad app (M8) reuses
   parser, environments, variable resolution, execution and the tokenizer as-is.
 - **Parser** is a line-based state machine (preamble → request line → headers →
   body → handlers) per `###` block. Every request keeps its block range and the
@@ -173,8 +201,18 @@ docs/roadmap.md                   M2–M6
 | `< {% %}` / `> {% %}` / `< file.js` / `> file.js` scripts | ✅ executed in JavaScriptCore (M2) |
 | Loops over array variables (`request.variables.set("x", [...])`) | ✅ (M2) |
 | `<> previous-response` refs | ignored |
-| `GRAPHQL` | sent as JSON POST `{ "query": … }` |
+| `GRAPHQL` (query, variables block, `< file.graphql`, `ws://` subscriptions) | ✅ (M5, see below) |
 | `WEBSOCKET`, `GRPC` | parsed, not runnable |
+
+## JetBrains compatibility
+
+Teapot reads and writes the JetBrains HTTP Client format, so the same files work in
+IntelliJ IDEA / WebStorm etc. To run them in CI today, use JetBrains' official
+[`ijhttp`](https://www.jetbrains.com/help/idea/http-client-cli.html) CLI
+(`ijhttp --env-file http-client.env.json --env dev requests.http`). Teapot-only extensions
+are not available there: `# @apq`, `# @batch`, `# @operation`, `# @schema`,
+`# @ws-protocol`, Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
+GraphQL tags are comments, so other clients ignore them and send a normal GraphQL request.
 
 ## Scripts (M2)
 
@@ -443,6 +481,89 @@ Authorization: Bearer {{$auth.token("tea-shop")}}
 - Encrypted tokens (JWE, five parts) are recognised and reported as
   “Encrypted token, cannot be decoded”.
 
+## GraphQL (M5)
+
+![Schema Explorer of a federation subgraph](docs/m5-schema.png)
+
+### Requests (JetBrains format)
+
+```http
+### Teas
+GRAPHQL http://{{gqlHost}}/graphql
+Authorization: Bearer {{token}}
+
+query Teas($kind: TeaKind, $first: Int = 3) {
+  teas(filter: { kind: $kind }, first: $first) { id name }
+}
+
+{ "kind": "GREEN" }
+```
+
+- `GRAPHQL` method, the document, then an optional JSON variables block; the document may
+  come from a file (`< ./queries/tea-card.graphql`). `{{variables}}` work in the document and
+  the variables block; pre-request scripts and response handlers run as for HTTP.
+- Sent as `POST` with `Content-Type: application/json` and
+  `{"query", "operationName", "variables"}` (`operationName` only for named operations;
+  no GET). A query file is sent verbatim.
+- `ws://` / `wss://` URLs run subscriptions over WebSocket: `graphql-transport-ws` (the
+  `graphql-ws` library), falling back to the legacy `subscriptions-transport-ws` protocol when
+  the server only offers that. Request headers go into the handshake and into the
+  `connection_init` payload. Results stream into the **Stream** tab; **Stop** (⌘.) sends
+  `complete` and keeps the log. Response handlers do not run for subscriptions.
+- Documents with several operations: ▶ / ⌘↩ sends the operation under the caret; the
+  request bar has an operation picker.
+- Copy as cURL works for GraphQL HTTP requests.
+
+### Teapot extensions (comment tags)
+
+| Tag | Effect |
+|---|---|
+| `# @apq` | Automatic persisted queries: sends `extensions.persistedQuery.sha256Hash` without the query; on `PersistedQueryNotFound` resends with the query (logged in Console) |
+| `# @batch` | Sends every operation of the document as one JSON array (batching) |
+| `# @operation Name` | Operation to send by default |
+| `# @schema ./a.graphqls[, ./b.graphqls]` | Use SDL files as the schema (offline, no introspection) |
+| `# @ws-protocol graphql-ws` | Force the legacy subscription protocol (`graphql-transport-ws` is the default) |
+
+### Schemas, editor and responses
+
+- **Schemas** are downloaded with the introspection query of the current spec
+  (`isRepeatable`, `specifiedByURL`, input value deprecation, `isOneOf`), with fallbacks for
+  older servers, and cached as SDL in `.teapot/graphql/<host>[-port][_path].graphql` (safe to
+  commit). The first successful request to an endpoint fetches it; **GraphQL ▸ Refresh
+  Schema** (⌥⌘R) refreshes it. For Apollo Federation subgraphs the SDL of
+  `{ _service { sdl } }` is cached instead, so `@key` & co. are kept.
+- **Editor**: GraphQL highlighting inside `.http` files; completion (⌃Space / Esc, also while
+  typing) of fields, arguments, input fields, enum values, variables, fragments, directives
+  and types, with descriptions and deprecations; validation with precise ranges (dotted
+  underline, gutter dot, tooltip, status bar) — all executable-document rules of the spec
+  (fields, arguments, values incl. `@oneOf`, variables usage and positions, fragments and
+  cycles, directives, overlapping fields) plus deprecated usage as warnings and checks of the
+  variables block against the operation; **Prettify** (⌥⇧⌘F) for the document and variables.
+- **Responses**: badges for partial data / request errors / error count; **Errors** tab with
+  message, path, `extensions.code` and clickable locations (mapped back to the `.http` line
+  or the query file); Body as usual; batched responses are supported.
+- **Schema Explorer** (⌥⌘G): search over types and fields, descriptions, arguments with
+  defaults, deprecations, implementations / possible types, “returned by”; **Insert field
+  path** inserts the nested selection walked so far at the caret.
+- **Federation** (v1 and v2.x): `@link` imports, renames (`{ name: "@tag", as: "@label" }`) and
+  namespaced names (`@federation__inaccessible`); `@key` (repeatable, `resolvable: false`),
+  `@external`, `@requires`, `@provides`, `@shareable`, `@override`, `@inaccessible`, `@tag`,
+  `@interfaceObject`, `@extends`; generated `_Any`, `FieldSet`, `_Service`, `_Entity`,
+  `Query._service` and `Query._entities`. The explorer lists **Entities** with their keys and
+  annotations and inserts a ready `_entities` request with a representations block.
+
+### Local demo server
+
+```sh
+cd Packages/TeapotCore
+swift run teapot-graphql-demo          # http://127.0.0.1:4000/graphql (+ ws), /subgraphs/catalog, /subgraphs/reviews
+```
+
+A fictional Tea Shop (queries, a `@oneOf` input, a deprecated field and enum value, a mutation,
+a subscription, a field that fails with `FORBIDDEN` for partial data, APQ, batching) and two
+Federation 2.5 subgraphs. `samples/graphql.http` exercises all of it; the tests run the same
+server in-process.
+
 ## Done in M1
 
 - TeapotCore: parser, environments, variables, execution, JSON formatter, tokenizer
@@ -485,7 +606,29 @@ Authorization: Bearer {{$auth.token("tea-shop")}}
 - Samples: `auth.http` and auth profiles in the sample environments (fictional
   `*.example` issuer, a demo JWT signed with `teapot-demo-secret`)
 
+## Done in M5
+
+- TeapotCore: GraphQL lexer/parser (executable documents and SDL, error recovery), schema
+  model from SDL or introspection, validation, completion, formatter, Apollo Federation
+  support, schema cache and fetcher, GRAPHQL requests (variables, query files, operation
+  selection, APQ, batching), subscriptions over `graphql-transport-ws` / legacy `graphql-ws`,
+  error location mapping; a demo server with two subgraphs; 287 Swift Testing tests in total
+  (80 for GraphQL, end-to-end against the in-process server, including the whole
+  `samples/graphql.http`)
+- macOS app: GraphQL highlighting, completion popup, inline diagnostics, Prettify, operation
+  picker, Schema Explorer with federation entities, Errors and Stream tabs, partial-data badge,
+  subscription Stop, pink `GQL` method badge
+- Samples: `graphql.http`, `graphql/teashop.graphqls`, two subgraph SDLs, a query file
+
 ## Not done yet / known limitations
+
+- GraphQL: no multipart responses (`@defer` / `@stream`, incremental delivery) and no file
+  uploads (multipart request spec); subscriptions over SSE are not supported (WebSocket only);
+  response handlers do not run for subscriptions; no supergraph composition or query planning
+  (subgraphs are explored one at a time); the schema of an endpoint is not refreshed
+  automatically when it changes; completion and validation work on the inline document only
+  (a `< file.graphql` reference is validated and errors are summarised on its line); the
+  Schema Explorer edits nothing (read-only) and `.graphql` files open in their default editor.
 
 - Pre-request scripts run **once** per request, before loop expansion (not once per
   iteration); `request.iteration()` is `0` there.
