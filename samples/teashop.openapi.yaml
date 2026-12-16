@@ -1,0 +1,467 @@
+openapi: 3.1.0
+info:
+  title: Tea Shop API
+  version: 1.4.0
+  description: |
+    A small, fictional API used by the 418 Teapot samples: teas, orders and brewing.
+    Every host below uses the reserved `.example` domain.
+servers:
+  - url: https://{region}.teashop.example/{basePath}
+    description: Production
+    variables:
+      region:
+        default: eu
+        enum: [eu, us, ap]
+        description: Data centre
+      basePath:
+        default: v1
+  - url: http://localhost:8418/v1
+    description: Local mock
+tags:
+  - name: teas
+    description: The catalogue
+  - name: orders
+    description: Ordering and pickup
+  - name: brewing
+    description: Kettles and timers
+security:
+  - bearerAuth: []
+  - apiKey: []
+
+paths:
+  /teas:
+    get:
+      tags: [teas]
+      operationId: listTeas
+      summary: List teas
+      description: Returns teas from the catalogue, filtered and paginated.
+      security: []
+      parameters:
+        - name: category
+          in: query
+          schema:
+            $ref: '#/components/schemas/Category'
+        - name: tags
+          in: query
+          description: Any of these tags (repeat the parameter)
+          schema:
+            type: array
+            items: { type: string }
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          schema:
+            type: object
+            properties:
+              origin: { type: string, example: Japan }
+              caffeine: { type: string, enum: [none, low, medium, high] }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of teas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Tea' }
+                  nextCursor: { type: [string, 'null'] }
+              example:
+                items:
+                  - id: 6f1c2a9e-3b7d-4c55-9e0a-1f2b3c4d5e6f
+                    name: Gyokuro Asahi
+                    category: green
+                    origin: Japan
+                    pricePerGram: 0.62
+                    inStock: true
+                nextCursor: null
+    post:
+      tags: [teas]
+      operationId: createTea
+      summary: Add a tea to the catalogue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NewTea' }
+            examples:
+              sencha:
+                summary: A Japanese green tea
+                value: { name: Sencha Fukamushi, category: green, origin: Japan, pricePerGram: 0.18, tags: [steamed] }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tea' }
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /teas/{teaId}:
+    parameters:
+      - $ref: '#/components/parameters/TeaId'
+    get:
+      tags: [teas]
+      operationId: getTea
+      summary: Get a tea
+      responses:
+        '200':
+          description: The tea
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tea' }
+              example:
+                id: 6f1c2a9e-3b7d-4c55-9e0a-1f2b3c4d5e6f
+                name: Gyokuro Asahi
+                category: green
+                origin: Japan
+                pricePerGram: 0.62
+                inStock: true
+        '404':
+          $ref: '#/components/responses/Problem'
+    delete:
+      tags: [teas]
+      operationId: deleteTea
+      summary: Remove a tea
+      responses:
+        '204': { description: Removed }
+
+  /teas/{teaId}/photo:
+    parameters:
+      - $ref: '#/components/parameters/TeaId'
+    put:
+      tags: [teas]
+      operationId: uploadTeaPhoto
+      summary: Upload a photo of the leaves
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: JPEG or PNG }
+                caption: { type: string, maxLength: 120 }
+      responses:
+        '204': { description: Stored }
+
+  /orders:
+    post:
+      tags: [orders]
+      operationId: placeOrder
+      summary: Place an order
+      description: Places an order for pickup. Prices are computed by the shop.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Repeat the key to retry safely
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Order' }
+            example:
+              customer: { name: Ada, email: ada@teashop.example }
+              items:
+                - { teaId: 6f1c2a9e-3b7d-4c55-9e0a-1f2b3c4d5e6f, grams: 50, packaging: tin }
+              payment: { method: card, last4: '4242' }
+              giftWrap: false
+      responses:
+        '201':
+          description: Order placed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+              example:
+                id: ord_8K2Q
+                status: placed
+                customer: { name: Ada, email: ada@teashop.example }
+                items:
+                  - { teaId: 6f1c2a9e-3b7d-4c55-9e0a-1f2b3c4d5e6f, grams: 50, packaging: tin }
+                payment: { method: card, last4: '4242' }
+                giftWrap: false
+                total: 31.0
+                createdAt: '2026-12-16T10:15:00Z'
+        '409':
+          $ref: '#/components/responses/Problem'
+        '422':
+          $ref: '#/components/responses/Problem'
+
+  /orders/{orderId}:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, pattern: '^ord_[A-Z0-9]{4}$', example: ord_8K2Q }
+    get:
+      tags: [orders]
+      operationId: getOrder
+      summary: Get an order
+      responses:
+        '200':
+          description: The order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+    patch:
+      tags: [orders]
+      operationId: updatePickup
+      summary: Change the pickup time
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pickupAt]
+              properties:
+                pickupAt: { type: string, format: date-time }
+                notes: { type: [string, 'null'], maxLength: 200 }
+      responses:
+        '200': { description: Updated }
+
+  /orders/{orderId}/cancel:
+    post:
+      tags: [orders]
+      operationId: cancelOrder
+      summary: Cancel an order
+      deprecated: true
+      description: Use `DELETE /orders/{orderId}` instead.
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Cancelled }
+
+  /brew/coffee:
+    post:
+      tags: [brewing]
+      operationId: brewCoffee
+      summary: Brew coffee
+      description: Always refused — this is a teapot.
+      responses:
+        '418':
+          description: I'm a teapot
+          content:
+            application/problem+json:
+              schema: { $ref: './shared/problem.yaml#/Problem' }
+              example:
+                type: https://teashop.example/problems/teapot
+                title: I'm a teapot
+                status: 418
+                detail: The requested entity body is short and stout.
+
+  /brew/timers:
+    post:
+      tags: [brewing]
+      operationId: startTimer
+      summary: Start a steeping timer
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [seconds]
+              properties:
+                seconds: { type: integer, minimum: 10, maximum: 600, default: 180 }
+                temperature: { type: integer, minimum: 60, maximum: 100, description: Water temperature in °C }
+                label: { type: string }
+      responses:
+        '201': { description: Timer started }
+
+  /kettles/{kettleId}/state:
+    get:
+      tags: [brewing]
+      operationId: getKettleState
+      summary: Read a kettle's state
+      security:
+        - apiKey: []
+      parameters:
+        - name: kettleId
+          in: path
+          required: true
+          style: label
+          schema: { type: array, items: { type: integer } }
+        - name: X-Trace
+          in: header
+          schema: { type: string }
+        - name: session
+          in: cookie
+          schema: { type: string }
+      responses:
+        '200':
+          description: State
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  temperature: { type: number }
+                  heating: { type: boolean }
+
+components:
+  parameters:
+    TeaId:
+      name: teaId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      description: Page size
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+
+  responses:
+    Problem:
+      description: Problem details (RFC 9457)
+      content:
+        application/problem+json:
+          schema: { $ref: './shared/problem.yaml#/Problem' }
+          example:
+            type: https://teashop.example/problems/validation
+            title: Validation failed
+            status: 422
+            errors: [{ field: 'items[0].grams', message: must be at least 10 }]
+
+  schemas:
+    Category:
+      type: string
+      enum: [green, black, oolong, white, puerh, herbal]
+      x-enum-descriptions:
+        - Unoxidised, grassy
+        - Fully oxidised, malty
+        - Partly oxidised
+        - Young buds, delicate
+        - Fermented and aged
+        - Not from Camellia sinensis
+
+    TeaBase:
+      type: object
+      required: [name, category]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 80 }
+        category: { $ref: '#/components/schemas/Category' }
+        origin: { type: string, examples: [Japan, China, India] }
+        pricePerGram: { type: number, exclusiveMinimum: 0, maximum: 10 }
+        tags:
+          type: array
+          items: { type: string }
+          uniqueItems: true
+
+    NewTea:
+      allOf:
+        - $ref: '#/components/schemas/TeaBase'
+        - type: object
+          properties:
+            inStock: { type: boolean, default: true }
+
+    Tea:
+      allOf:
+        - $ref: '#/components/schemas/TeaBase'
+        - type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid, readOnly: true }
+            inStock: { type: boolean }
+
+    Customer:
+      type: object
+      required: [name, email]
+      properties:
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: [string, 'null'] }
+
+    OrderItem:
+      type: object
+      required: [teaId, grams]
+      properties:
+        teaId: { type: string, format: uuid }
+        grams: { type: integer, minimum: 10, maximum: 1000, multipleOf: 10 }
+        packaging:
+          type: string
+          enum: [bag, tin, gift-box]
+          default: bag
+          x-enum-descriptions: [Paper bag, Reusable tin, Gift box (+3 €)]
+
+    CardPayment:
+      type: object
+      title: Card
+      required: [method, last4]
+      properties:
+        method: { const: card }
+        last4: { type: string, pattern: '^[0-9]{4}$' }
+
+    VoucherPayment:
+      type: object
+      title: Voucher
+      required: [method, code]
+      properties:
+        method: { const: voucher }
+        code: { type: string, minLength: 6 }
+
+    Order:
+      type: object
+      required: [customer, items, payment]
+      properties:
+        id: { type: string, readOnly: true }
+        status:
+          type: string
+          readOnly: true
+          enum: [placed, brewing, ready, collected, cancelled]
+        customer: { $ref: '#/components/schemas/Customer' }
+        items:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/OrderItem' }
+        payment:
+          oneOf:
+            - $ref: '#/components/schemas/CardPayment'
+            - $ref: '#/components/schemas/VoucherPayment'
+          discriminator:
+            propertyName: method
+            mapping:
+              card: '#/components/schemas/CardPayment'
+              voucher: '#/components/schemas/VoucherPayment'
+        pickupAt: { type: string, format: date-time }
+        giftWrap: { type: boolean, default: false }
+        notes: { type: [string, 'null'], maxLength: 200 }
+        total: { type: number, readOnly: true }
+        createdAt: { type: string, format: date-time, readOnly: true }
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    basicAuth:
+      type: http
+      scheme: basic
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+    oauth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.teashop.example/oauth/token
+          scopes:
+            orders:write: Place and change orders
+            teas:read: Read the catalogue
+    oidc:
+      type: openIdConnect
+      openIdConnectUrl: https://auth.teashop.example/.well-known/openid-configuration

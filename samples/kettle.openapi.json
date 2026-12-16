@@ -1,0 +1,95 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Kettle Fleet API",
+    "version": "0.9.0",
+    "description": "Fictional OpenAPI 3.0 sample (JSON): smart kettles of the tea shop."
+  },
+  "servers": [
+    { "url": "http://localhost:{port}/api", "variables": { "port": { "default": "8418", "enum": ["8418", "8419"] } } }
+  ],
+  "tags": [ { "name": "kettles" }, { "name": "firmware" } ],
+  "paths": {
+    "/kettles": {
+      "get": {
+        "tags": ["kettles"],
+        "operationId": "listKettles",
+        "summary": "List kettles",
+        "parameters": [
+          { "name": "status", "in": "query", "style": "form", "explode": false,
+            "schema": { "type": "array", "items": { "$ref": "#/components/schemas/KettleStatus" } } },
+          { "name": "ids", "in": "query", "style": "pipeDelimited", "explode": false,
+            "schema": { "type": "array", "items": { "type": "integer" } } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Kettles",
+            "content": { "application/json": {
+              "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Kettle" } },
+              "example": [ { "id": 7, "name": "Front counter", "status": 1, "temperature": 92.5, "lastSeen": null } ]
+            } }
+          }
+        }
+      }
+    },
+    "/kettles/{id}/boil": {
+      "post": {
+        "tags": ["kettles"],
+        "operationId": "boilKettle",
+        "summary": "Boil water",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "style": "matrix", "schema": { "type": "integer" } }
+        ],
+        "requestBody": {
+          "content": { "application/json": { "schema": {
+            "type": "object",
+            "properties": {
+              "target": { "type": "number", "minimum": 40, "maximum": 100, "exclusiveMaximum": true, "default": 95 },
+              "keepWarm": { "type": "boolean" }
+            }
+          } } }
+        },
+        "responses": {
+          "202": { "description": "Heating" },
+          "418": {
+            "description": "Not a kettle",
+            "content": { "application/problem+json": { "schema": { "$ref": "shared/problem.yaml#/Problem" } } }
+          }
+        }
+      }
+    },
+    "/firmware": {
+      "put": {
+        "tags": ["firmware"],
+        "operationId": "uploadFirmware",
+        "summary": "Upload firmware",
+        "requestBody": { "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } } },
+        "responses": { "204": { "description": "Uploaded" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "KettleStatus": {
+        "type": "integer",
+        "enum": [0, 1, 2],
+        "x-enumNames": ["Idle", "Heating", "Error"]
+      },
+      "Kettle": {
+        "type": "object",
+        "required": ["id", "name", "status"],
+        "properties": {
+          "id": { "type": "integer", "format": "int64" },
+          "name": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/KettleStatus" },
+          "temperature": { "type": "number" },
+          "lastSeen": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      }
+    },
+    "securitySchemes": {
+      "basicAuth": { "type": "http", "scheme": "basic" }
+    }
+  },
+  "security": [ { "basicAuth": [] } ]
+}

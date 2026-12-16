@@ -1,0 +1,17 @@
+# Shared schema referenced from both sample specs with a relative file $ref.
+Problem:
+  type: object
+  description: Problem details for HTTP APIs (RFC 9457)
+  required: [title, status]
+  properties:
+    type: { type: string, format: uri }
+    title: { type: string }
+    status: { type: integer, minimum: 100, maximum: 599 }
+    detail: { type: string }
+    errors:
+      type: array
+      items:
+        type: object
+        properties:
+          field: { type: string }
+          message: { type: string }
