@@ -7,9 +7,14 @@ let package = Package(
     products: [
         .library(name: "TeapotCore", targets: ["TeapotCore"]),
     ],
+    dependencies: [
+        // YAML for OpenAPI specs (MIT). Only used to read .yaml/.yml specs.
+        .package(url: "https://github.com/jpsim/Yams.git", from: "6.0.0"),
+    ],
     targets: [
         .target(
             name: "TeapotCore",
+            dependencies: [.product(name: "Yams", package: "Yams")],
             swiftSettings: [
                 // JavaScriptCore's private execution-time watchdog for scripts: Debug only.
                 // Release (App Store) builds use the public-API thread deadline instead.

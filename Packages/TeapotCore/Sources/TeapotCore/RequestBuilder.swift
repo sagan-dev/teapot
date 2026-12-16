@@ -90,19 +90,27 @@ public struct RequestBuilder: Sendable {
             let name = resolver.resolve(h.name)
             let value = resolver.resolve(h.value)
             unresolved += name.unresolved + value.unresolved
-            headers.append(HTTPHeader(name: name.text, value: value.text, line: h.line))
+            headers.append(HTTPHeader(name: name.text, value: Self.expandBasicAuth(name: name.text, value: value.text), line: h.line))
         }
+        // Multipart bodies need CRLF line breaks (as the JetBrains client sends them).
+        let isMultipart = headers.contains { $0.name.lowercased() == "content-type" && $0.value.lowercased().hasPrefix("multipart/") }
 
         var body: Data?
         if let b = def.body {
             var data = Data()
             for (i, part) in b.parts.enumerated() {
-                if i > 0 { data.append(0x0A) }
+                if i > 0 {
+                    if isMultipart { data.append(0x0D) }
+                    data.append(0x0A)
+                }
                 switch part {
                 case .text(let s):
                     let r = resolver.resolve(s)
                     unresolved += r.unresolved
-                    data.append(Data(r.text.utf8))
+                    let text = isMultipart
+                        ? r.text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+                        : r.text
+                    data.append(Data(text.utf8))
                 case .file(let path):
                     let resolvedPath = resolver.resolve(path).text
                     let fileURL = resolveFile(resolvedPath)
@@ -131,6 +139,14 @@ public struct RequestBuilder: Sendable {
             followRedirects: def.followRedirects, timeout: def.timeout,
             unresolvedVariables: unresolved.filter { seen.insert($0).inserted }
         )
+    }
+
+    /// `Authorization: Basic user password` → `Basic base64(user:password)` (JetBrains syntax).
+    static func expandBasicAuth(name: String, value: String) -> String {
+        guard name.caseInsensitiveCompare("Authorization") == .orderedSame else { return value }
+        let parts = value.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count == 3, parts[0].caseInsensitiveCompare("Basic") == .orderedSame else { return value }
+        return "Basic " + Data("\(parts[1]):\(parts[2])".utf8).base64EncodedString()
     }
 
     func resolveFile(_ path: String) -> URL {
