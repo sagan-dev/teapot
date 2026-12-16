@@ -38,6 +38,8 @@ public struct EnvironmentDocument: Hashable, Sendable {
 
     /// JetBrains keeps OAuth configurations under this key; it is not a variable.
     public static let securityKey = "Security"
+    /// Objects under these keys configure the client (OAuth, TLS, proxy) and are not variables.
+    public static let configurationKeys: Set<String> = [securityKey, "SSLConfiguration", "Proxy"]
 
     public var kind: Kind
     public var root: OrderedJSON
@@ -69,7 +71,7 @@ public struct EnvironmentDocument: Hashable, Sendable {
     public func entries(in env: String) -> [(name: String, entry: Entry)] {
         guard let pairs = root[env]?.objectPairs else { return [] }
         return pairs.compactMap { name, value in
-            if name == Self.securityKey, value.objectPairs != nil { return nil }
+            if Self.configurationKeys.contains(name), value.objectPairs != nil { return nil }
             if let ref = SecretReference.parse(value) { return (name, .secret(ref)) }
             guard let text = value.scalarText else { return nil }
             return (name, .value(text))

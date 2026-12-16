@@ -150,6 +150,43 @@ public struct RequestBuilder: Sendable {
         )
     }
 
+    /// A `WEBSOCKET` request: resolved URL (`ws://` added when missing), headers and scripted steps.
+    public func buildWebSocket(_ def: HTTPRequestDefinition) throws -> (request: PreparedRequest, steps: [WebSocketStep]) {
+        var unresolved: [String] = []
+        let urlResult = resolver.resolve(def.url)
+        unresolved += urlResult.unresolved
+        if failOnUnresolvedURLVariables, !urlResult.unresolved.isEmpty {
+            throw RequestBuildError.unresolvedVariables(urlResult.unresolved)
+        }
+        var text = urlResult.text.trimmingCharacters(in: .whitespaces)
+        if !text.contains("://") { text = "ws://" + text }
+        guard let url = URL(string: text), url.host != nil, ["ws", "wss", "http", "https"].contains(url.scheme?.lowercased() ?? "") else {
+            throw RequestBuildError.invalidURL(text)
+        }
+        let headers = resolvedHeaders(def, unresolved: &unresolved)
+        var script = ""
+        for (i, part) in (def.body?.parts ?? []).enumerated() {
+            if i > 0 { script += "\n" }
+            switch part {
+            case .text(let s):
+                let r = resolver.resolve(s)
+                unresolved += r.unresolved
+                script += r.text
+            case .file(let path):
+                let resolvedPath = resolver.resolve(path).text
+                guard let contents = try? String(contentsOf: resolveFile(resolvedPath), encoding: .utf8) else {
+                    throw RequestBuildError.bodyFileNotFound(resolvedPath)
+                }
+                script += resolver.resolve(contents).text
+            }
+        }
+        var seen = Set<String>()
+        let prepared = PreparedRequest(method: "WEBSOCKET", url: url, headers: headers, body: script.isEmpty ? nil : Data(script.utf8),
+                                       followRedirects: false, timeout: def.timeout,
+                                       unresolvedVariables: unresolved.filter { seen.insert($0).inserted })
+        return (prepared, WebSocketScript.parse(script))
+    }
+
     /// `Authorization: Basic user password` → `Basic base64(user:password)` (JetBrains syntax).
     static func expandBasicAuth(name: String, value: String) -> String {
         guard name.caseInsensitiveCompare("Authorization") == .orderedSame else { return value }

@@ -36,7 +36,7 @@ public struct EnvironmentSet: Hashable, Sendable {
             // `Security` (OAuth configurations) and `{"keychain": true}` references are not values.
             let vars = dict.filter { key, value in
                 guard let obj = value as? [String: Any] else { return true }
-                return key != EnvironmentDocument.securityKey && obj["keychain"] == nil
+                return !EnvironmentDocument.configurationKeys.contains(key) && obj["keychain"] == nil
             }.compactMapValues(stringify)
             if name == sharedKey { shared = vars } else { envs[name] = vars }
         }

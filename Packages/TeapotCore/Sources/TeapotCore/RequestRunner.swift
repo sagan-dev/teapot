@@ -23,6 +23,8 @@ public struct ExchangeResult: Sendable, Identifiable {
     public var graphQL: [GQLResponse]?
     /// A GraphQL subscription over WebSocket.
     public var stream: GQLStreamLog?
+    /// A `WEBSOCKET` request.
+    public var webSocket: WebSocketLog?
 
     public init(requestIndex: Int, requestName: String, method: String, iteration: Int? = nil, iterationCount: Int = 1) {
         self.requestIndex = requestIndex
@@ -38,6 +40,7 @@ public struct ExchangeResult: Sendable, Identifiable {
     /// No error, a non-4xx/5xx status, no failing test and no script error.
     public var isSuccess: Bool {
         if let stream { return error == nil && stream.error == nil }
+        if let webSocket { return error == nil && webSocket.error == nil }
         guard error == nil, scriptError == nil, failedTests == 0, let response else { return false }
         // A GraphQL request error (no data at all) is a failure even with HTTP 200.
         if let graphQL, graphQL.contains(where: \.isRequestError) { return false }
@@ -65,6 +68,17 @@ public struct RunContext: Sendable {
     public var subscriptionControl: GQLSubscriptionControl?
     /// Receives subscription frames as they arrive.
     public var onStreamMessage: (@Sendable (GQLStreamMessage) async -> Void)?
+    /// The cookie jar of the workspace + environment (`nil` = no cookies).
+    public var cookieJar: CookieJar?
+    /// Stops a Server-Sent Events response or a WebSocket; the WebSocket send box.
+    public var streamControl: StreamControl?
+    /// Receives Server-Sent Events as they arrive.
+    public var onServerEvent: (@Sendable (SSEEvent) async -> Void)?
+    /// Receives WebSocket messages as they arrive.
+    public var onWebSocketMessage: (@Sendable (WebSocketMessage) async -> Void)?
+    /// A single interactive run keeps a WebSocket open after its script (until Stop);
+    /// Run All closes it once the script is done.
+    public var keepWebSocketsOpen = false
 
     public init(file: HTTPFile, fileName: String = "request.http", baseDirectory: URL? = nil,
                 environment: [String: String] = [:], settings: ExecutionSettings = .init(),
@@ -104,10 +118,12 @@ public actor RequestRunner {
 
     public typealias ResultHandler = @Sendable (ExchangeResult) async -> Void
 
-    /// Runs every runnable request of the file in order (WebSocket/gRPC are skipped).
+    /// Runs every runnable request of the file in order (gRPC is skipped; WebSockets close after their script).
     public func runAll(context: RunContext, onResult: ResultHandler = { _ in }) async -> [ExchangeResult] {
         var results: [ExchangeResult] = []
-        for def in context.file.requests where !["WEBSOCKET", "GRPC"].contains(def.method) {
+        var context = context
+        context.keepWebSocketsOpen = false
+        for def in context.file.requests where def.method != "GRPC" {
             if Task.isCancelled { break }
             results += await run(def, context: context, onResult: onResult)
         }
@@ -180,6 +196,29 @@ public actor RequestRunner {
                 }
                 var builder = RequestBuilder(resolver: resolver(state: state, context: context, extra: extra, auth: authValues),
                                              baseDirectory: context.baseDirectory)
+                if def.method == "WEBSOCKET" {
+                    let (prepared, steps) = try builder.buildWebSocket(def)
+                    item.prepared = prepared
+                    let control = context.streamControl ?? StreamControl()
+                    let sink = context.onWebSocketMessage
+                    let timeout = prepared.timeout ?? context.settings.timeout
+                    let keepOpen = context.keepWebSocketsOpen
+                    let network = context.settings.network
+                    item.webSocket = await withTaskCancellationHandler {
+                        await WebSocketClient.run(url: prepared.url, headers: prepared.headers, steps: steps, control: control,
+                                                  timeout: timeout, keepOpen: keepOpen, network: network,
+                                                  onEvent: { await sink?($0) })
+                    } onCancel: {
+                        control.stop()
+                    }
+                    if !def.responseHandlers.isEmpty {
+                        item.console.append(ConsoleLine(.warning, "Response handlers are not run for WebSocket requests yet."))
+                    }
+                    item.console = item.console.map(redactor.redact)
+                    results.append(item)
+                    await onResult(item)
+                    continue
+                }
                 builder.graphQLOperationName = context.graphQLOperations[def.index]
                 let globalHeaders = globals.headers
                 func build(_ builder: RequestBuilder) throws -> PreparedRequest {
@@ -216,7 +255,11 @@ public actor RequestRunner {
                     continue
                 }
 
-                var response = try await executor.execute(prepared, settings: context.settings)
+                let cookieOptions = CookieOptions(jar: context.cookieJar, save: def.tags["no-cookie-jar"] == nil)
+                let sseSink = context.onServerEvent.map { handler in
+                    StreamSink(control: context.streamControl ?? StreamControl(), onEvent: handler)
+                } ?? context.streamControl.map { StreamSink(control: $0) }
+                var response = try await executor.execute(prepared, settings: context.settings, cookies: cookieOptions, stream: sseSink)
                 if Task.isCancelled { break }
                 if let info = prepared.graphQL {
                     var parsed = GQLResponse.parse(response.body)
@@ -227,7 +270,7 @@ public actor RequestRunner {
                             builder.persistedQuery = .register
                             prepared = try build(builder)
                             item.prepared = prepared
-                            response = try await executor.execute(prepared, settings: context.settings)
+                            response = try await executor.execute(prepared, settings: context.settings, cookies: cookieOptions)
                             if Task.isCancelled { break }
                             parsed = GQLResponse.parse(response.body)
                         } else {

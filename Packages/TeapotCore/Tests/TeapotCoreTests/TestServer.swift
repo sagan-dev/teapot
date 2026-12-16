@@ -15,6 +15,11 @@ final class TestServer: @unchecked Sendable {
         var headers: [String: String] = [:]
         var body: Data = Data()
         var delay: TimeInterval = 0
+        /// Headers that may repeat (e.g. several `Set-Cookie`).
+        var multiHeaders: [(String, String)] = []
+        /// Streamed body chunks (no Content-Length; the connection closes after the last one).
+        var chunks: [Data] = []
+        var chunkInterval: TimeInterval = 0.05
     }
 
     typealias Handler = @Sendable (Request) -> Response
@@ -74,10 +79,21 @@ final class TestServer: @unchecked Sendable {
         let response = handler(request)
         var head = "HTTP/1.1 \(response.status) \(HTTPURLResponse.localizedString(forStatusCode: response.status))\r\n"
         var headers = response.headers
-        headers["Content-Length"] = String(response.body.count)
+        if response.chunks.isEmpty { headers["Content-Length"] = String(response.body.count) }
         headers["Connection"] = "close"
         for (k, v) in headers.sorted(by: { $0.key < $1.key }) { head += "\(k): \(v)\r\n" }
+        for (k, v) in response.multiHeaders { head += "\(k): \(v)\r\n" }
         head += "\r\n"
+        if !response.chunks.isEmpty {
+            conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+            for (i, chunk) in response.chunks.enumerated() {
+                let last = i == response.chunks.count - 1
+                queue.asyncAfter(deadline: .now() + response.chunkInterval * Double(i + 1)) {
+                    conn.send(content: chunk, completion: .contentProcessed { _ in if last { conn.cancel() } })
+                }
+            }
+            return
+        }
         let out = Data(head.utf8) + response.body
         queue.asyncAfter(deadline: .now() + response.delay) {
             conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })

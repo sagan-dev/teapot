@@ -91,16 +91,20 @@ public struct ScriptResponseContext: Sendable {
     public var headers: [HTTPHeader]
     public var bodyText: String
     public var contentType: String?
+    /// Cookies set by the server (`response.cookies()`).
+    public var cookies: [Cookie]
 
-    public init(status: Int, headers: [HTTPHeader], bodyText: String, contentType: String?) {
+    public init(status: Int, headers: [HTTPHeader], bodyText: String, contentType: String?, cookies: [Cookie] = []) {
         self.status = status
         self.headers = headers
         self.bodyText = bodyText
         self.contentType = contentType
+        self.cookies = cookies
     }
 
     public init(_ record: HTTPResponseRecord) {
-        self.init(status: record.statusCode, headers: record.headers, bodyText: record.bodyText, contentType: record.contentType)
+        self.init(status: record.statusCode, headers: record.headers, bodyText: record.bodyText, contentType: record.contentType,
+                  cookies: record.cookies.compactMap(\.cookie))
     }
 
     /// `application/json; charset=utf-8` → (`application/json`, `utf-8`).
@@ -417,6 +421,14 @@ public struct ScriptEngine: Sendable {
             "isJSON": r.isJSON,
             "mimeType": r.mimeType,
             "charset": r.charset,
+            "cookies": r.cookies.map { c -> [String: Any] in
+                [
+                    "name": c.name, "value": c.value, "domain": c.domain, "path": c.path,
+                    "expires": c.expires.map { ISO8601DateFormatter().string(from: $0) } as Any? ?? NSNull(),
+                    "secure": c.secure, "httpOnly": c.httpOnly, "hostOnly": c.hostOnly,
+                    "sameSite": c.sameSite as Any? ?? NSNull(),
+                ]
+            },
         ]
     }
 
@@ -590,6 +602,11 @@ public struct ScriptEngine: Sendable {
             all() { return hs.map((x) => ({ name: x.name, value: x.value })); },
           },
           contentType: { mimeType: S.mimeType, charset: S.charset },
+          cookies() { return S.cookies.map((c) => Object.assign({}, c)); },
+          cookiesByName(name) {
+            const n = String(name);
+            return S.cookies.filter((c) => c.name === n).map((c) => Object.assign({}, c));
+          },
         };
       }
 
