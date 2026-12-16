@@ -147,15 +147,45 @@ public final class ScriptState: @unchecked Sendable { // used by one run at a ti
 ///
 /// Every script gets a fresh `JSContext`; state that outlives a script (request variables,
 /// globals) lives in Swift (`ScriptState`, `GlobalVariableStore`). Runaway scripts are
-/// terminated after `timeout` seconds.
+/// stopped after `timeout` seconds — see `TimeoutMode`.
 public struct ScriptEngine: Sendable {
+    /// How a script that runs longer than `timeout` is stopped.
+    public enum TimeoutMode: Sendable, Hashable {
+        /// The script runs on its own thread; after the deadline the run is reported as timed
+        /// out, its context is discarded and every native callback becomes a no-op (it throws
+        /// back into JavaScript). Public API only — the default for App Store builds. A
+        /// script stuck in a tight loop keeps its thread busy until it ends or the app quits.
+        case abandonThread
+        #if TEAPOT_SCRIPT_WATCHDOG
+        /// JavaScriptCore's execution-time watchdog (`JSContextGroupSetExecutionTimeLimit`).
+        /// It really terminates the script, but the symbol is only declared in a private
+        /// header, so this mode is compiled in only with `TEAPOT_SCRIPT_WATCHDOG` (Debug
+        /// builds; opt-in for direct distribution outside the App Store).
+        case watchdog
+        #endif
+    }
+
     public var timeout: TimeInterval
     public var dynamic: DynamicVariables
+    public var timeoutMode: TimeoutMode
 
-    public init(timeout: TimeInterval = 10, dynamic: DynamicVariables = DynamicVariables()) {
+    public init(timeout: TimeInterval = 10, dynamic: DynamicVariables = DynamicVariables(),
+                timeoutMode: TimeoutMode = ScriptEngine.defaultTimeoutMode) {
         self.timeout = timeout
         self.dynamic = dynamic
+        self.timeoutMode = timeoutMode
     }
+
+    /// `.watchdog` when compiled in and available at runtime, `.abandonThread` otherwise.
+    public static var defaultTimeoutMode: TimeoutMode {
+        #if TEAPOT_SCRIPT_WATCHDOG
+        if Watchdog.isAvailable { return .watchdog }
+        #endif
+        return .abandonThread
+    }
+
+    /// Scripts are always time-limited (with one of the `TimeoutMode`s).
+    public static var supportsTimeouts: Bool { true }
 
     static let preludeName = "teapot-prelude.js"
     static let terminatedMessage = "JavaScript execution terminated."
@@ -167,52 +197,102 @@ public struct ScriptEngine: Sendable {
     public func run(_ code: String, sourceName: String, firstLine: Int = 1,
                     request: ScriptRequestContext, response: ScriptResponseContext? = nil,
                     state: ScriptState) -> ScriptOutcome {
-        let collector = Collector()
-        guard let ctx = JSContext() else {
-            var o = ScriptOutcome()
-            o.error = ScriptError(message: "JavaScriptCore is not available", source: sourceName)
-            return o
+        #if TEAPOT_SCRIPT_WATCHDOG
+        if timeoutMode == .watchdog {
+            let gate = Gate()
+            let collector = Collector()
+            execute(code, sourceName: sourceName, firstLine: firstLine, request: request,
+                    response: response, state: state, collector: collector, gate: gate, watchdog: true)
+            return collector.outcome
         }
-        install(native: collector, in: ctx, state: state)
+        #endif
+        return runOnThread(code, sourceName: sourceName, firstLine: firstLine,
+                           request: request, response: response, state: state)
+    }
+
+    /// Runs the script on a dedicated thread and waits until it finishes or the deadline passes.
+    private func runOnThread(_ code: String, sourceName: String, firstLine: Int,
+                             request: ScriptRequestContext, response: ScriptResponseContext?,
+                             state: ScriptState) -> ScriptOutcome {
+        let gate = Gate()
+        let collector = Collector()
+        let done = DispatchSemaphore(value: 0)
+        let engine = self
+        let worker = Thread {
+            engine.execute(code, sourceName: sourceName, firstLine: firstLine, request: request,
+                           response: response, state: state, collector: collector, gate: gate, watchdog: false)
+            done.signal()
+        }
+        worker.name = "Teapot script"
+        worker.stackSize = 8 << 20 // JavaScriptCore wants a deep stack
+        worker.qualityOfService = .userInitiated
+        worker.start()
+        if done.wait(timeout: .now() + max(0.01, timeout)) == .success {
+            return collector.outcome
+        }
+        // Deadline passed: from now on the script cannot touch Swift state any more.
+        var outcome = gate.abandon { collector.outcome }
+        let error = ScriptError(
+            message: "Script timed out after \(Format.seconds(timeout)) s; its JavaScript context was discarded",
+            source: sourceName, line: nil, isTimeout: true)
+        outcome.error = error
+        outcome.console.append(ConsoleLine(.error, error.description))
+        return outcome
+    }
+
+    /// Evaluates the prelude and the script, filling `collector` (all writes go through `gate`).
+    private func execute(_ code: String, sourceName: String, firstLine: Int,
+                         request: ScriptRequestContext, response: ScriptResponseContext?,
+                         state: ScriptState, collector: Collector, gate: Gate, watchdog: Bool) {
+        guard let ctx = JSContext() else {
+            gate.run { collector.error = ScriptError(message: "JavaScriptCore is not available", source: sourceName) }
+            return
+        }
+        install(native: collector, gate: gate, in: ctx, state: state)
         ctx.setObject(Self.requestObject(request), forKeyedSubscript: "__req" as NSString)
         if let response {
             ctx.setObject(Self.responseObject(response), forKeyedSubscript: "__res" as NSString)
         }
         _ = evaluate(Self.prelude, in: ctx, sourceName: Self.preludeName, firstLine: 1)
         if let ex = ctx.exception {
-            collector.error = ScriptError(message: "Internal script error: \(ex)", source: Self.preludeName)
-            return collector.outcome
+            gate.run { collector.error = ScriptError(message: "Internal script error: \(ex)", source: Self.preludeName) }
+            return
         }
 
-        Self.setTimeLimit(ctx, seconds: timeout)
+        #if TEAPOT_SCRIPT_WATCHDOG
+        if watchdog { Watchdog.setTimeLimit(ctx, seconds: timeout) }
+        #endif
         let exception = evaluate(code, in: ctx, sourceName: sourceName, firstLine: firstLine)
-        Self.setTimeLimit(ctx, seconds: nil)
+        #if TEAPOT_SCRIPT_WATCHDOG
+        if watchdog { Watchdog.setTimeLimit(ctx, seconds: nil) }
+        #endif
 
-        if let ex = exception {
-            if ex.isObject, ex.forProperty("__teapotExit")?.toBool() == true {
-                collector.exited = true
-            } else {
-                let message = ex.isObject ? (ex.forProperty("message")?.toString() ?? ex.toString() ?? "Error") : (ex.toString() ?? "Error")
-                let name = ex.isObject ? ex.forProperty("name")?.toString() : nil
-                let line = Self.line(of: ex, in: sourceName)
-                if message == Self.terminatedMessage || ex.toString() == Self.terminatedMessage {
-                    collector.error = ScriptError(
-                        message: "Script timed out after \(Format.seconds(timeout)) s and was stopped",
-                        source: sourceName, line: nil, isTimeout: true)
-                } else if name == "AssertionError" {
-                    // `client.assert` outside `client.test`: reported as a failed test.
-                    let where_ = line.map { " (line \($0))" } ?? ""
-                    collector.tests.append(TestResult(name: "Assertion\(where_)", passed: false, message: message))
+        gate.run {
+            if let ex = exception {
+                if ex.isObject, ex.forProperty("__teapotExit")?.toBool() == true {
+                    collector.exited = true
                 } else {
-                    let full = (name.map { $0 == "Error" ? "" : "\($0): " } ?? "") + message
-                    collector.error = ScriptError(message: full, source: sourceName, line: line)
+                    let message = ex.isObject ? (ex.forProperty("message")?.toString() ?? ex.toString() ?? "Error") : (ex.toString() ?? "Error")
+                    let name = ex.isObject ? ex.forProperty("name")?.toString() : nil
+                    let line = Self.line(of: ex, in: sourceName)
+                    if message == Self.terminatedMessage || ex.toString() == Self.terminatedMessage {
+                        collector.error = ScriptError(
+                            message: "Script timed out after \(Format.seconds(timeout)) s and was stopped",
+                            source: sourceName, line: nil, isTimeout: true)
+                    } else if name == "AssertionError" {
+                        // `client.assert` outside `client.test`: reported as a failed test.
+                        let where_ = line.map { " (line \($0))" } ?? ""
+                        collector.tests.append(TestResult(name: "Assertion\(where_)", passed: false, message: message))
+                    } else {
+                        let full = (name.map { $0 == "Error" ? "" : "\($0): " } ?? "") + message
+                        collector.error = ScriptError(message: full, source: sourceName, line: line)
+                    }
                 }
             }
+            if let error = collector.error {
+                collector.console.append(ConsoleLine(.error, error.description))
+            }
         }
-        if let error = collector.error {
-            collector.console.append(ConsoleLine(.error, error.description))
-        }
-        return collector.outcome
     }
 
     // MARK: - Evaluation
@@ -247,31 +327,56 @@ public struct ScriptEngine: Sendable {
 
     // MARK: - Timeouts
 
-    private typealias ShouldTerminate = @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool
-    private typealias SetTimeLimit = @convention(c) (JSContextGroupRef?, Double, ShouldTerminate?, UnsafeMutableRawPointer?) -> Void
-    private typealias ClearTimeLimit = @convention(c) (JSContextGroupRef?) -> Void
+    /// Serialises every write a script makes to Swift state. Once abandoned (timeout), all
+    /// further callbacks are refused, so a discarded script can never race with the caller.
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var abandoned = false
 
-    /// `JSContextGroupSetExecutionTimeLimit` is exported by JavaScriptCore but declared only in a
-    /// private header, so it is looked up at runtime. Without it scripts run unbounded.
-    private static let setLimit: SetTimeLimit? = {
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else { return nil }
-        return unsafeBitCast(sym, to: SetTimeLimit.self)
-    }()
-    private static let clearLimit: ClearTimeLimit? = {
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupClearExecutionTimeLimit") else { return nil }
-        return unsafeBitCast(sym, to: ClearTimeLimit.self)
-    }()
+        /// Runs `body` unless the script was abandoned; returns `nil` then.
+        @discardableResult
+        func run<T>(_ body: () -> T) -> T? {
+            lock.lock(); defer { lock.unlock() }
+            return abandoned ? nil : body()
+        }
 
-    public static var supportsTimeouts: Bool { setLimit != nil }
+        func abandon<T>(_ snapshot: () -> T) -> T {
+            lock.lock(); defer { lock.unlock() }
+            abandoned = true
+            return snapshot()
+        }
 
-    private static func setTimeLimit(_ ctx: JSContext, seconds: TimeInterval?) {
-        let group = JSContextGetGroup(ctx.jsGlobalContextRef)
-        if let seconds { setLimit?(group, max(0.01, seconds), nil, nil) } else { clearLimit?(group) }
+        var isAbandoned: Bool { lock.withLock { abandoned } }
     }
+
+    #if TEAPOT_SCRIPT_WATCHDOG
+    /// Debug-only access to JavaScriptCore's execution-time limit (private header).
+    enum Watchdog {
+        private typealias ShouldTerminate = @convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool
+        private typealias SetTimeLimit = @convention(c) (JSContextGroupRef?, Double, ShouldTerminate?, UnsafeMutableRawPointer?) -> Void
+        private typealias ClearTimeLimit = @convention(c) (JSContextGroupRef?) -> Void
+
+        private static let setLimit: SetTimeLimit? = {
+            guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupSetExecutionTimeLimit") else { return nil }
+            return unsafeBitCast(sym, to: SetTimeLimit.self)
+        }()
+        private static let clearLimit: ClearTimeLimit? = {
+            guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "JSContextGroupClearExecutionTimeLimit") else { return nil }
+            return unsafeBitCast(sym, to: ClearTimeLimit.self)
+        }()
+
+        static var isAvailable: Bool { setLimit != nil && clearLimit != nil }
+
+        static func setTimeLimit(_ ctx: JSContext, seconds: TimeInterval?) {
+            let group = JSContextGetGroup(ctx.jsGlobalContextRef)
+            if let seconds { setLimit?(group, max(0.01, seconds), nil, nil) } else { clearLimit?(group) }
+        }
+    }
+    #endif
 
     // MARK: - Bridged objects
 
-    private final class Collector {
+    private final class Collector: @unchecked Sendable { // guarded by `Gate`
         var tests: [TestResult] = []
         var console: [ConsoleLine] = []
         var error: ScriptError?
@@ -316,32 +421,46 @@ public struct ScriptEngine: Sendable {
     }
 
     // swiftlint:disable:next function_body_length
-    private func install(native c: Collector, in ctx: JSContext, state: ScriptState) {
+    private func install(native c: Collector, gate: Gate, in ctx: JSContext, state: ScriptState) {
         let native = JSValue(newObjectIn: ctx)!
         func def(_ name: String, _ block: Any) { native.setObject(block, forKeyedSubscript: name as NSString) }
         func js(_ value: JSONValue?) -> JSValue {
             guard let value, let ctx = JSContext.current() else { return JSValue(nullIn: JSContext.current()) }
             return JSValue(object: value.foundation, in: ctx)
         }
+        /// Runs a callback through the gate; once the script is abandoned it throws into JS instead.
+        func g<T>(_ fallback: @autoclosure () -> T, _ body: () -> T) -> T {
+            if let value = gate.run(body) { return value }
+            if let ctx = JSContext.current() {
+                ctx.exception = JSValue(newErrorFromMessage: "Script was abandoned after a timeout", in: ctx)
+            }
+            return fallback()
+        }
         let dynamic = self.dynamic
 
-        let log: @convention(block) (String) -> Void = { c.console.append(ConsoleLine(.log, $0)) }
-        let warn: @convention(block) (String) -> Void = { c.console.append(ConsoleLine(.warning, $0)) }
-        let err: @convention(block) (String) -> Void = { c.console.append(ConsoleLine(.error, $0)) }
-        let gGet: @convention(block) (String) -> JSValue = { js(state.globals.get($0)) }
-        let gSet: @convention(block) (String, JSValue) -> Void = { state.globals.set($0, JSONValue(any: $1.toObject())) }
-        let gClear: @convention(block) (String) -> Void = { state.globals.clear($0) }
-        let gClearAll: @convention(block) () -> Void = { state.globals.clearAll() }
-        let gIsEmpty: @convention(block) () -> Bool = { state.globals.isEmpty }
-        let hSet: @convention(block) (String, String) -> Void = { state.globals.setHeader($0, $1) }
-        let hClear: @convention(block) (String) -> Void = { state.globals.clearHeader($0) }
-        let vGet: @convention(block) (String) -> JSValue = { js(state.requestVariables[$0]) }
-        let vSet: @convention(block) (String, JSValue) -> Void = { state.requestVariables[$0] = JSONValue(any: $1.toObject()) }
-        let eGet: @convention(block) (String) -> JSValue = { js(state.environment[$0].map(JSONValue.string)) }
-        let subst: @convention(block) (String) -> String = { state.substitute($0) }
+        let log: @convention(block) (String) -> Void = { m in g((), { c.console.append(ConsoleLine(.log, m)) }) }
+        let warn: @convention(block) (String) -> Void = { m in g((), { c.console.append(ConsoleLine(.warning, m)) }) }
+        let err: @convention(block) (String) -> Void = { m in g((), { c.console.append(ConsoleLine(.error, m)) }) }
+        let gGet: @convention(block) (String) -> JSValue = { n in g(js(nil), { js(state.globals.get(n)) }) }
+        let gSet: @convention(block) (String, JSValue) -> Void = { n, v in
+            let value = JSONValue(any: v.toObject())
+            g((), { state.globals.set(n, value) })
+        }
+        let gClear: @convention(block) (String) -> Void = { n in g((), { state.globals.clear(n) }) }
+        let gClearAll: @convention(block) () -> Void = { g((), { state.globals.clearAll() }) }
+        let gIsEmpty: @convention(block) () -> Bool = { g(true, { state.globals.isEmpty }) }
+        let hSet: @convention(block) (String, String) -> Void = { n, v in g((), { state.globals.setHeader(n, v) }) }
+        let hClear: @convention(block) (String) -> Void = { n in g((), { state.globals.clearHeader(n) }) }
+        let vGet: @convention(block) (String) -> JSValue = { n in g(js(nil), { js(state.requestVariables[n]) }) }
+        let vSet: @convention(block) (String, JSValue) -> Void = { n, v in
+            let value = JSONValue(any: v.toObject())
+            g((), { state.requestVariables[n] = value })
+        }
+        let eGet: @convention(block) (String) -> JSValue = { n in g(js(nil), { js(state.environment[n].map(JSONValue.string)) }) }
+        let subst: @convention(block) (String) -> String = { t in g(t, { state.substitute(t) }) }
         let test: @convention(block) (String, Bool, JSValue, Double) -> Void = { name, passed, message, ms in
             let msg = message.isNull || message.isUndefined ? nil : message.toString()
-            c.tests.append(TestResult(name: name, passed: passed, message: msg, duration: ms / 1000))
+            g((), { c.tests.append(TestResult(name: name, passed: passed, message: msg, duration: ms / 1000)) })
         }
         let hash: @convention(block) (String, String, JSValue) -> String = { alg, hex, key in
             let keyHex = key.isNull || key.isUndefined ? nil : key.toString()

@@ -138,7 +138,7 @@ API. Each script runs in a fresh JavaScriptCore context; state that outlives a s
   built. A script error stops the request.
 - **Response handlers** (`> {% %}`, `> ./file.js`) run after every response — once
   per loop iteration. A handler error keeps the response and is shown in Console.
-- Scripts are stopped after **10 s** (runaway loops). Errors are reported with the
+- Scripts are stopped after **10 s** (runaway loops; see the timeout note below). Errors are reported with the
   line in the `.http` file (or the `.js` file) and never crash the app.
 - `client.global` values are stored per opened folder in the app's Application
   Support container, never in your folder or repo. *Request ▸ Clear Global
@@ -211,9 +211,16 @@ promises that outlive the script, `require` / modules, non-UTF-8 encodings in
 
 - Pre-request scripts run **once** per request, before loop expansion (not once per
   iteration); `request.iteration()` is `0` there.
-- Script timeouts use `JSContextGroupSetExecutionTimeLimit`, which JavaScriptCore
-  exports but declares only in a private header (looked up at runtime). If it is
-  missing, scripts run without a time limit.
+- Script timeouts in **Release / App Store builds** use public API only: each script
+  runs on its own thread; after 10 s the run is reported as timed out, its JavaScript
+  context is discarded and every further call into `client` / `request` throws. A
+  script stuck in a pure-JavaScript loop (`while (true) {}`) keeps that thread busy
+  until the app quits. **Debug builds** define `TEAPOT_SCRIPT_WATCHDOG` and use
+  JavaScriptCore's execution-time watchdog, which really terminates the script but is
+  declared only in a private header (resolved at runtime), so it must not ship to the
+  App Store. For direct (Developer ID) distribution you may opt in by dropping the
+  `.when(configuration: .debug)` condition of `TEAPOT_SCRIPT_WATCHDOG` in
+  `Packages/TeapotCore/Package.swift`.
 - A running script cannot be interrupted by Stop; Stop takes effect between
   iterations/requests (or after the 10 s script timeout).
 - Duplicate response headers are merged by `HTTPURLResponse`, so `valuesOf` returns

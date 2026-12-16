@@ -13,9 +13,11 @@ struct ScriptEngineTests {
     """).requests[0]
 
     func run(_ code: String, response: ScriptResponseContext? = nil, state: ScriptState? = nil,
-             request: ScriptRequestContext? = nil, timeout: TimeInterval = 5) -> (ScriptOutcome, ScriptState) {
+             request: ScriptRequestContext? = nil, timeout: TimeInterval = 5,
+             mode: ScriptEngine.TimeoutMode = ScriptEngine.defaultTimeoutMode) -> (ScriptOutcome, ScriptState) {
         let st = state ?? ScriptState(environment: ["host": "http://h.test", "region": "eu"], globals: GlobalVariableStore())
-        let engine = ScriptEngine(timeout: timeout, dynamic: DynamicVariables(uuid: { UUID(uuidString: "00000000-0000-0000-0000-00000000000A")! }))
+        let engine = ScriptEngine(timeout: timeout, dynamic: DynamicVariables(uuid: { UUID(uuidString: "00000000-0000-0000-0000-00000000000A")! }),
+                                  timeoutMode: mode)
         let outcome = engine.run(code, sourceName: "test.http", firstLine: 10,
                                  request: request ?? ScriptRequestContext(definition: def), response: response, state: st)
         return (outcome, st)
@@ -280,6 +282,35 @@ struct ScriptEngineTests {
     @Test func timeoutInsideTestIsNotSwallowed() {
         let (o, _) = run("client.test('spin', () => { for (;;) {} })", timeout: 0.3)
         #expect(o.error?.isTimeout == true)
+    }
+
+    // The App Store (Release) strategy: no private API, the script thread is abandoned.
+    @Test func abandonedThreadTimesOut() {
+        let start = Date()
+        let (o, st) = run("client.log('start'); request.variables.set('a', 1); while (true) {}",
+                          timeout: 0.3, mode: .abandonThread)
+        #expect(Date().timeIntervalSince(start) < 3)
+        #expect(o.error?.isTimeout == true)
+        #expect(o.error?.message.contains("discarded") == true)
+        #expect(o.console.first?.text == "start")
+        #expect(st.requestVariables["a"] == .number(1))
+    }
+
+    @Test func abandonedScriptCannotWriteState() async throws {
+        // The loop keeps calling into Swift; after the deadline those calls must be refused.
+        let (o, st) = run("let i = 0; while (true) { request.variables.set('n', i++); }",
+                          timeout: 0.2, mode: .abandonThread)
+        #expect(o.error?.isTimeout == true)
+        let snapshot = st.requestVariables["n"]
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(st.requestVariables["n"] == snapshot)
+    }
+
+    @Test func threadModeRunsNormalScripts() {
+        let (o, st) = run("request.variables.set('x', 5); client.test('ok', () => client.assert(true))", mode: .abandonThread)
+        #expect(o.error == nil)
+        #expect(o.tests.count == 1 && o.tests[0].passed)
+        #expect(st.requestVariables["x"] == .number(5))
     }
 }
 

@@ -8,7 +8,14 @@ let package = Package(
         .library(name: "TeapotCore", targets: ["TeapotCore"]),
     ],
     targets: [
-        .target(name: "TeapotCore"),
+        .target(
+            name: "TeapotCore",
+            swiftSettings: [
+                // JavaScriptCore's private execution-time watchdog for scripts: Debug only.
+                // Release (App Store) builds use the public-API thread deadline instead.
+                .define("TEAPOT_SCRIPT_WATCHDOG", .when(configuration: .debug)),
+            ]
+        ),
         .testTarget(
             name: "TeapotCoreTests",
             dependencies: ["TeapotCore"],
