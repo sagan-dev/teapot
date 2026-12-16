@@ -1,0 +1,58 @@
+# Loops with JetBrains semantics: an array set with request.variables.set(...)
+# and used as {{name}} runs the request once per element.
+# Select the "httpbin" environment. Card codes and names below are fictional.
+
+### Add a stamp to 3 cards (loop)
+< {%
+  request.variables.set("cardCode", ["K7Q2-9XLP", "B2M8-4QWE", "Z9P1-7RTY"])
+%}
+POST {{baseUrl}}/post
+Content-Type: application/json
+
+{ "cardCode": "{{cardCode}}", "count": 1 }
+
+> {%
+  client.test("stamp added to " + request.templateValue(0), () => {
+    client.assert(response.status === 200, "expected 200, got " + response.status);
+    client.assert(response.body.json.cardCode === request.templateValue(0), "card code not echoed");
+  });
+  client.log("iteration", request.iteration(), "→", response.body.json.cardCode);
+%}
+
+### Invite people (parallel arrays, zipped by index)
+< {%
+  request.variables.set("firstName", ["Alice", "Bruno", "Chiara", "Dmitri"]);
+  request.variables.set("team", ["design", "backend", "mobile", "data"]);
+%}
+POST {{baseUrl}}/anything/invites
+Content-Type: application/json
+
+{ "firstName": "{{firstName}}", "team": "{{team}}" }
+
+> {%
+  client.test("invite " + request.templateValue(0) + " to " + request.templateValue(1), () => {
+    client.assert(response.status === 200, "expected 200, got " + response.status);
+    client.assert(response.body.json.team === request.templateValue(1), "wrong team");
+  });
+%}
+
+### Objects in a loop (path access)
+< {%
+  request.variables.set("products", [
+    { "sku": "TEA-001", "name": "Sencha" },
+    { "sku": "TEA-002", "name": "Earl Grey" },
+  ])
+%}
+GET {{baseUrl}}/anything/products/{{products[*].sku}}?name={{products.name}}
+
+### Check several status codes (loop with failures)
+< {%
+  request.variables.set("code", [200, 201, 409, 204, 503])
+%}
+GET {{baseUrl}}/status/{{code}}
+
+> {%
+  client.test("status " + request.templateValue(0) + " is a success", () => {
+    client.assert(response.status < 400, "got " + response.status);
+  });
+%}

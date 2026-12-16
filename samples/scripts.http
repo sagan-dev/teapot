@@ -1,0 +1,76 @@
+# Scripts (JavaScriptCore, JetBrains HTTP Client API) against httpbin.org.
+# Select the "httpbin" environment, then run requests one by one (⌘↩)
+# or the whole file in order (⇧⌘↩) — later requests use globals set by earlier ones.
+
+### Log in
+# httpbin has no real login: /uuid returns a random value that we keep as the token.
+# @name login
+GET {{baseUrl}}/uuid
+Accept: application/json
+
+> {%
+  client.test("received a token", () => {
+    client.assert(response.status === 200, "expected 200, got " + response.status);
+    client.assert(typeof response.body.uuid === "string", "uuid missing");
+  });
+  client.global.set("auth_token", response.body.uuid);
+  client.log("Stored auth_token", client.global.get("auth_token"));
+%}
+
+### Call a protected endpoint with the stored token
+# {{auth_token}} comes from client.global (set by "Log in").
+GET {{baseUrl}}/bearer
+Authorization: Bearer {{auth_token}}
+
+> {%
+  client.test("authenticated", () => {
+    client.assert(response.status === 200, "expected 200, got " + response.status);
+    client.assert(response.body.authenticated === true, "not authenticated");
+  });
+  client.test("token echoed back", () => {
+    client.assert(response.body.token === client.global.get("auth_token"), "different token");
+  });
+%}
+
+### Response tests
+GET {{baseUrl}}/json
+
+> {%
+  client.test("status is 200", () => client.assert(response.status === 200));
+  client.test("JSON content type", () => {
+    client.assert(response.contentType.mimeType === "application/json", response.contentType.mimeType);
+  });
+  client.test("slideshow has slides", () => {
+    client.assert(response.body.slideshow.slides.length > 0, "no slides");
+  });
+  client.log("Title:", response.body.slideshow.title);
+  client.log("Content-Type:", response.headers.valueOf("content-type"));
+%}
+
+### Sign a request (pre-request script + crypto)
+< {%
+  const ts = String($timestamp);
+  const signature = crypto.hmac.sha256()
+    .withTextSecret(request.environment.get("apiKey") || "demo-secret")
+    .updateWithText("GET\n/headers\n" + ts)
+    .digest().toHex();
+  request.variables.set("ts", ts);
+  request.variables.set("signature", signature);
+%}
+GET {{baseUrl}}/headers
+X-Timestamp: {{ts}}
+X-Signature: {{signature}}
+
+> {%
+  client.test("signature was sent", () => {
+    client.assert(response.body.headers["X-Signature"] === request.variables.get("signature"));
+  });
+%}
+
+### Log out (clear the stored token)
+GET {{baseUrl}}/status/204
+
+> {%
+  client.global.clear("auth_token");
+  client.log("auth_token cleared:", client.global.get("auth_token") === null);
+%}

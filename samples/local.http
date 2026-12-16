@@ -8,11 +8,11 @@
 GET {{localUrl}}/
 
 ### List items
-# The pre-request script below is parsed now and executed in M2.
+# The pre-request script sets a per-request variable used in the URL.
 < {%
   request.variables.set("limit", "10");
 %}
-GET {{localUrl}}/api/{{apiVersion}}/items?limit=10
+GET {{localUrl}}/api/{{apiVersion}}/items?limit={{limit}}
 Accept: application/json
 Authorization: Bearer {{token}}
 
