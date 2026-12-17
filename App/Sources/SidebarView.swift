@@ -55,10 +55,11 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .compactSidebarRows()
-        // Dropping a Postman collection / environment JSON opens the import sheet.
+        // Dropping a Postman collection / environment JSON or a HAR recording opens the import sheet.
         .dropDestination(for: URL.self) { urls, _ in
-            guard workspace.folderURL != nil, let url = urls.first(where: { $0.pathExtension.lowercased() == "json" }),
-                  let data = try? Data(contentsOf: url), PostmanImporter.detect(data) != nil else { return false }
+            guard workspace.folderURL != nil, let url = urls.first(where: { ["json", "har"].contains($0.pathExtension.lowercased()) }),
+                  let data = try? Data(contentsOf: url),
+                  PostmanImporter.detect(data) != nil || HARParser.looksLikeHAR(data) else { return false }
             workspace.showImport(data: data, fileName: url.lastPathComponent)
             return true
         }

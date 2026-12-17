@@ -164,6 +164,10 @@ final class Workspace {
     let git = GitModel()
     #endif
 
+    // Recorded flows and schedules (M10)
+    /// Scheduled scenario runs of the opened folder (while the app runs).
+    let schedules = ScheduleModel()
+
     // iPad and extras (M8)
     /// A file the user is asked to pick (the iPad app presents the document picker for it).
     var fileRequest: FileRequest?
@@ -342,6 +346,7 @@ final class Workspace {
         git.reset(folder: url)
         #endif
         rowResults = [:]
+        schedules.reset(folder: url, workspace: self)
         if saveBookmark {
             let data = (try? url.bookmarkData(options: Self.bookmarkCreationOptions, includingResourceValuesForKeys: nil, relativeTo: nil))
                 ?? (try? url.bookmarkData())
@@ -488,7 +493,9 @@ final class Workspace {
     }
 
     /// Runs every request of the selected file in order (⇧⌘↩), sharing globals between them.
-    func runAllInFile() {
+    /// A file with `# @scenario` (or `asScenario`) runs as a scenario: it stops at the first
+    /// failing request, and `fresh-cookies` starts from an empty in-memory cookie jar.
+    func runAllInFile(asScenario: Bool = false) {
         guard let file = selectedFile, !file.parsed.requests.isEmpty else {
             runError = "The file has no requests."
             return
@@ -499,13 +506,33 @@ final class Workspace {
         }
         isWebSocketRunning = false
         for key in rowResults.keys where key.url == file.url { rowResults[key] = nil }
-        start(title: "Run all · \(file.name)", runAll: true, file: file, graphQLOperations: operations) { runner, context, onResult in
-            await runner.runAll(context: context, onResult: onResult)
+        let directive = ScenarioDirective.parse(file.text) ?? (asScenario ? ScenarioDirective(stopOnFailure: true, freshCookies: true) : nil)
+        let stop = directive?.stopOnFailure ?? false
+        let title = directive == nil ? "Run all · \(file.name)" : "Scenario · \(file.name)" + (stop ? " · stops at the first failure" : "")
+        // Scenario runs go to the folder's run history (.teapot/runs/) like scheduled ones.
+        var finish: (([ExchangeResult], Date) -> Void)?
+        if directive != nil, let folder = folderURL {
+            let relative = file.url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
+                ? String(file.url.standardizedFileURL.path.dropFirst(folder.standardizedFileURL.path.count + 1)) : file.name
+            let environment = selectedEnvironment
+            let count = file.parsed.requests.filter { $0.method != "GRPC" }.count
+            let redactor = redactor
+            finish = { [weak self] exchanges, started in
+                let result = ScenarioRunResult(startedAt: started, duration: Date().timeIntervalSince(started), exchanges: exchanges,
+                                               requestCount: count)
+                self?.schedules.log(result.record(file: relative, environment: environment, scheduleID: nil, trigger: .runAll,
+                                                  redactor: redactor))
+            }
+        }
+        start(title: title, runAll: true, file: file, graphQLOperations: operations,
+              cookieJar: directive?.freshCookies == true ? CookieJar() : nil, onFinish: finish) { runner, context, onResult in
+            await runner.runAll(context: context, stopOnFailure: stop, onResult: onResult)
         }
     }
 
     private func start(
         title: String, runAll: Bool, file: HTTPFileDocument, graphQLOperations: [Int: String] = [:], rows: Set<Int>? = nil,
+        cookieJar: CookieJar? = nil, onFinish: (([ExchangeResult], Date) -> Void)? = nil,
         body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
     ) {
         file.saveNow()
@@ -513,14 +540,15 @@ final class Workspace {
         let fileURL = file.url
         startDetached(title: title, runAll: runAll, file: file.parsed, fileName: file.name,
                       baseDirectory: file.url.deletingLastPathComponent(),
-                      graphQLOperations: graphQLOperations, rows: rows,
+                      graphQLOperations: graphQLOperations, rows: rows, cookieJar: cookieJar, onFinish: onFinish,
                       item: { .request(fileURL, $0.requestIndex) }, body: body)
     }
 
     /// Runs requests of a parsed file (an `.http` document or a request generated from an operation).
     func startDetached(
         title: String, runAll: Bool = false, file: HTTPFile, fileName: String, baseDirectory: URL?,
-        graphQLOperations: [Int: String] = [:], rows: Set<Int>? = nil,
+        graphQLOperations: [Int: String] = [:], rows: Set<Int>? = nil, cookieJar: CookieJar? = nil,
+        onFinish: (([ExchangeResult], Date) -> Void)? = nil,
         item: ((ExchangeResult) -> SidebarItem)? = nil,
         body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
     ) {
@@ -553,7 +581,8 @@ final class Workspace {
             }
         }
         // Cookies, Server-Sent Events and WebSockets.
-        context.cookieJar = currentCookieJar
+        // A scenario with `fresh-cookies` brings its own empty jar.
+        context.cookieJar = cookieJar ?? currentCookieJar
         let stream = StreamControl()
         streamControl = stream
         context.streamControl = stream
@@ -577,9 +606,11 @@ final class Workspace {
         let sink: RequestRunner.ResultHandler = { [weak self] result in
             await self?.append(result, runID: id)
         }
+        let started = Date()
         runTask = Task { [weak self] in
             let final = await body(runner, context, sink)
             guard let self, !Task.isCancelled, runID == id else { return }
+            onFinish?(final, started)
             isRunning = false
             isWebSocketRunning = false
             cookieStore?.saveAll()

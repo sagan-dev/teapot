@@ -43,6 +43,9 @@ struct TeapotApp: App {
                     .keyboardShortcut("c", modifiers: [.command, .control])
                 Button("Mock Server") { openWindow(id: "mock") }
                     .keyboardShortcut("m", modifiers: [.command, .option])
+                Button("Schedules") { openWindow(id: "schedules") }
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+                    .disabled(workspace.folderURL == nil)
                 Divider()
                 Button("Move Private Values to Keychain") { workspace.moveAllPrivateValuesToKeychain() }
                     .disabled(workspace.envStore.privatePlainValues.isEmpty)
@@ -65,6 +68,9 @@ struct TeapotApp: App {
                     .keyboardShortcut(.return, modifiers: .command)
                 Button("Run All Requests in File") { workspace.runAllInFile() }
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
+                    .disabled(workspace.selectedFile == nil || workspace.isRunning)
+                Button("Run File as Scenario") { workspace.runAllInFile(asScenario: true) }
+                    .keyboardShortcut(.return, modifiers: [.command, .shift, .option])
                     .disabled(workspace.selectedFile == nil || workspace.isRunning)
                 Button("Stop") { workspace.cancelRun() }
                     .keyboardShortcut(".", modifiers: .command)
@@ -140,6 +146,11 @@ struct TeapotApp: App {
             MockServerView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 1180, height: 640)
+
+        Window("Schedules", id: "schedules") {
+            SchedulesView().environment(workspace).toolOpener()
+        }
+        .defaultSize(width: 1080, height: 760)
 
         Window("Network Settings", id: "network") {
             NetworkSettingsView().environment(workspace).toolOpener()

@@ -27,11 +27,12 @@ struct ContentView: View {
             #if DEBUG
             DebugSnapshot.scheduleIfRequested()
             await DebugDemoRepo.openIfRequested(workspace)
-            // `-TeapotImportBase64 <base64 postman json>` opens the import sheet with it (screenshots).
+            // `-TeapotImportBase64 <base64 Postman JSON or HAR>` opens the import sheet with it (screenshots).
             if let encoded = d.string(forKey: "TeapotImportBase64"), let data = Data(base64Encoded: encoded) {
                 try? await Task.sleep(for: .milliseconds(400))
-                workspace.showImport(data: data, fileName: "tea-shop.postman_collection.json")
+                workspace.showImport(data: data, fileName: HARParser.looksLikeHAR(data) ? "kettle-and-leaf.har" : "tea-shop.postman_collection.json")
             }
+            await DebugHooks.demoSchedulesIfRequested(workspace)
             #endif
             if let id = d.string(forKey: "TeapotOpenWindow") {
                 try? await Task.sleep(for: .milliseconds(600))

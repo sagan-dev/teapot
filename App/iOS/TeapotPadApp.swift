@@ -30,6 +30,8 @@ struct TeapotPadApp: App {
                 for f in workspace.files { f.saveNow() }
                 workspace.mock.stop()
             }
+            // Schedules run only in the foreground on iPad (no background execution).
+            if phase == .active { workspace.schedules.resume() } else { workspace.schedules.pause() }
         }
         .commands {
             CommandGroup(after: .newItem) {
@@ -50,6 +52,9 @@ struct TeapotPadApp: App {
                     .keyboardShortcut(.return, modifiers: .command)
                 Button("Run All Requests in File") { workspace.runAllInFile() }
                     .keyboardShortcut(.return, modifiers: [.command, .shift])
+                    .disabled(workspace.selectedFile == nil || workspace.isRunning)
+                Button("Run File as Scenario") { workspace.runAllInFile(asScenario: true) }
+                    .keyboardShortcut(.return, modifiers: [.command, .shift, .option])
                     .disabled(workspace.selectedFile == nil || workspace.isRunning)
                 Button("Stop") { workspace.cancelRun() }
                     .keyboardShortcut(".", modifiers: .command)
@@ -83,6 +88,9 @@ struct TeapotPadApp: App {
                     .keyboardShortcut("n", modifiers: [.command, .option])
                 Button("Mock Server") { workspace.presentedTool = PadTool(id: "mock") }
                     .keyboardShortcut("m", modifiers: [.command, .option])
+                Button("Schedules") { workspace.presentedTool = PadTool(id: "schedules") }
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+                    .disabled(workspace.folderURL == nil)
                 Button("Schema Explorer") {
                     workspace.prepareSchemaExplorer()
                     workspace.presentedTool = PadTool(id: "schema")
@@ -116,6 +124,7 @@ struct PadTool: Identifiable, Hashable {
         case "cookies": "Cookie Jar"
         case "network": "Network Settings"
         case "mock": "Mock Server"
+        case "schedules": "Schedules"
         case "schema": "Schema Explorer"
         case "settings": "Settings"
         default: id

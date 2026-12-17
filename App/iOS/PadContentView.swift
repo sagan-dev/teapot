@@ -136,6 +136,9 @@ struct PadContentView: View {
     /// Launch arguments for demos and screenshots: `-TeapotOpenWindow mock` opens a tool.
     private func debugHooks() async {
         let d = UserDefaults.standard
+        #if DEBUG
+        await DebugHooks.demoSchedulesIfRequested(workspace)
+        #endif
         if let id = d.string(forKey: "TeapotOpenWindow") {
             try? await Task.sleep(for: .milliseconds(600))
             if id == "schema" { workspace.prepareSchemaExplorer() }
@@ -179,6 +182,7 @@ private struct ToolSheet: View {
         case "cookies": CookieJarView()
         case "network": NetworkSettingsView()
         case "mock": MockServerView()
+        case "schedules": SchedulesView()
         case "schema": SchemaExplorerView()
         case "settings": SettingsView()
         default: ContentUnavailableView(tool.title, systemImage: "questionmark")
