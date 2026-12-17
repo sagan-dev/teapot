@@ -54,3 +54,22 @@ Content-Type: application/json
 === wait-for-server
 === wait-for-server
 { "tea": "gyokuro", "grams": 4 }
+
+### WebSocket — a binary frame (base64) and a response handler on the message log
+WEBSOCKET ws://{{essHost}}/essentials/echo
+
+=== binary
+NDE4IEknbSBhIHRlYXBvdA==
+=== wait-for-server
+=== wait-for-server
+{ "tea": "oolong" }
+=== wait-for-server
+
+> {%
+    client.test("Binary frame echoed", () => {
+        const binary = response.messages.filter((m) => m.type === "received" && m.binary);
+        client.assert(binary.length === 1 && binary[0].base64 === "NDE4IEknbSBhIHRlYXBvdA==", JSON.stringify(binary));
+    });
+    // response.body: the received messages, JSON parsed where possible.
+    client.test("Text echo", () => client.assert(response.body.some((m) => m.echo && m.echo.includes("oolong")), JSON.stringify(response.body)));
+%}

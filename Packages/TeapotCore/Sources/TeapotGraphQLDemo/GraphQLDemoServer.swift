@@ -440,7 +440,7 @@ extension GraphQLDemoServer {
     }
 }
 
-/// Plain WebSocket echo (no sub-protocol): text frames come back as `{"echo": …}`.
+/// Plain WebSocket echo (no sub-protocol): text frames come back as `{"echo": …}`, binary frames unchanged.
 private final class EchoSocket: @unchecked Sendable {
     let conn: NWConnection
     let queue: DispatchQueue
@@ -459,6 +459,7 @@ private final class EchoSocket: @unchecked Sendable {
             case 0x1:
                 let text = String(decoding: payload, as: UTF8.self)
                 sendText("{\"echo\":\(GraphQLDemoServer.quote(text)),\"length\":\(text.count)}")
+            case 0x2: frame(0x2, payload)
             case 0x8:
                 frame(0x8, payload.prefix(2))
                 closed = true

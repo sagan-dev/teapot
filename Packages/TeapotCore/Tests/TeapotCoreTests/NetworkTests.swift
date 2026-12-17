@@ -486,9 +486,9 @@ struct EssentialsSampleTests {
         var context = RunContext(file: file, baseDirectory: samples, settings: ExecutionSettings(timeout: 10))
         context.cookieJar = jar
         let results = await RequestRunner(globals: GlobalVariableStore()).runAll(context: context)
-        #expect(results.count == 7)
+        #expect(results.count == 8)
         for r in results { #expect(r.isSuccess, "\(r.requestName): \(r.error ?? "") \(r.webSocket?.error ?? "")") }
-        #expect(results.flatMap(\.tests).count == 2)
+        #expect(results.flatMap(\.tests).count == 4)
         #expect(results.flatMap(\.tests).allSatisfy { $0.passed })
         // Manual header overrides the jar's session cookie.
         #expect(results[2].response?.bodyText.contains("session=manual-override") == true)
@@ -501,5 +501,10 @@ struct EssentialsSampleTests {
         let ws = try #require(results[6].webSocket)
         #expect(ws.messages.filter { $0.direction == .received }.count == 3)
         #expect(ws.messages.contains { $0.text.contains(#""echo":"{ \"tea\": \"gyokuro\", \"grams\": 4 }""#) })
+        // Binary frame echoed and checked by the response handler.
+        let binary = try #require(results[7].webSocket)
+        #expect(binary.messages.contains { $0.direction == .received && $0.isBinary })
+        #expect(results[7].tests.map(\.name) == ["Binary frame echoed", "Text echo"])
+        for t in results[7].tests where !t.passed { Issue.record("\(t.name): \(t.message ?? "")") }
     }
 }
