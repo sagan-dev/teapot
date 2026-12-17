@@ -98,10 +98,9 @@ subscriptions over SSE, supergraph composition / query plans, completion inside 
 6. **Code export** — Copy as cURL / Swift / Python / JavaScript `fetch` / Kotlin OkHttp / Go,
    secrets masked unless *Including Secrets* is chosen.
 
-Left for later: PEM/DER client certificates (convert to PKCS#12), a public suffix list for
-cookie domains, SameSite enforcement, response handlers for `WEBSOCKET`, binary WebSocket
-frames in the send box, Digest / OAuth 1 / AWS auth in the Postman importer, HTTP/3 details
-in the timeline.
+Left for later: a public suffix list for cookie domains, SameSite enforcement, HTTP/3 details
+in the timeline (PEM/DER certificates, WebSocket handlers / binary frames and Digest / OAuth 1 /
+AWS auth: done in M9).
 
 ## M7 — Data and git (done)
 
@@ -118,8 +117,7 @@ in the timeline.
    *Stop Tracking* for them; staged lines are scanned for secrets. No push / pull.
 3. Demo server status lines use RFC 9110 reason phrases (`200 OK`).
 
-Left for later: Numbers / Excel data sources (M8: Numbers declined, see there), editing CSV cells in the app, pre-request
-scripts per row, push / pull / branches / history, hunk staging, repositories whose root is
+Left for later: Numbers / Excel data sources (M8: Numbers declined, see there), editing CSV cells in the app, push / pull / branches / history, hunk staging, repositories whose root is
 above the opened folder.
 
 ## M8 — iPad and extras (done)
@@ -139,9 +137,29 @@ above the opened folder.
    format and AppleScript would need extra entitlements; documents are detected and the Data tab
    explains the CSV export and binds the exported file.
 
-Left for later: git on iPad (a pure-Swift git or a hand-off to a git client app), editor gutter
-and completion popup on iPad, keep-alive / TLS / templated responses in the mock server,
+Left for later: git on iPad (a pure-Swift git or a hand-off to a git client app), keep-alive / TLS / templated responses in the mock server,
 recording real responses into `<>` files, Excel import.
+
+## M9 — Polish and parity (done)
+
+1. **Auth parity** — Digest (RFC 7616 / 2617, JetBrains `Authorization: Digest user pass`, one
+   challenge round-trip), OAuth 1.0a (`# @oauth1`, HMAC-SHA1 / 256 / 512, PLAINTEXT) and AWS
+   Signature V4 (`# @aws-sigv4`) in TeapotCore; Postman `digest` / `oauth1` / `awsv4` and cURL
+   `--digest` / `--aws-sigv4` mapped. The two Postman Echo auth requests pass.
+2. **Importer translations** — `replaceIn`, `responseTime`, request header edits,
+   `setNextRequest(null)` → `client.stopRun()`, `tv4` / `jsonSchema` → `jsonSchema.validate`
+   (draft-07 subset on the OpenAPI schema validator). Corpus re-run: 147/172 → 150/172 tests,
+   244 → 4 TODO lines.
+3. **Certificates** — PEM / DER certificate + key (`clientCertificateKey`) combined into an
+   in-memory PKCS#12 identity (no Keychain items, no private API).
+4. **Data loops** — `# @pre-request-per-row` (Teapot; JetBrains semantics stay the default) with a
+   toggle in the Data tab; columns sized to their content.
+5. **WebSocket** — response handlers on the message log (`response.messages`), binary frames
+   from `=== binary` (base64 or `< ./file`) and the send box.
+6. **iPad** — editor gutter with ▶ run markers, GraphQL completion panel, opaque iOS app icon.
+
+Left for later: `setNextRequest("name")`, `oauth_body_hash` / RSA-SHA1, presigned / chunked
+SigV4, Digest nonce reuse, per-message WebSocket handlers, Hawk / NTLM.
 
 ## Later / ideas
 

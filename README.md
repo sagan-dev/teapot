@@ -279,9 +279,11 @@ docs/postman-compatibility.md     Postman import results against public collecti
 | Loops over array variables (`request.variables.set("x", [...])`) | ✅ (M2) |
 | `<> previous-response` refs | ignored |
 | `GRAPHQL` (query, variables block, `< file.graphql`, `ws://` subscriptions) | ✅ (M5, see below) |
-| `WEBSOCKET` (`===`, `=== wait-for-server`) | ✅ (M6) |
+| `WEBSOCKET` (`===`, `=== wait-for-server`) | ✅ (M6); response handlers and `=== binary` (M9) |
 | `# @no-cookie-jar`, `http-client.cookies` | ✅ (M6) |
-| `SSLConfiguration` in the private env file | ✅ PKCS#12 (M6) |
+| `SSLConfiguration` in the private env file | ✅ PKCS#12 (M6), PEM / DER + `clientCertificateKey` (M9) |
+| `Authorization: Basic user pass` / `Digest user pass` | ✅ (Digest: M9) |
+| `# @oauth1 …`, `# @aws-sigv4 …`, `# @pre-request-per-row` (Teapot extensions, comments) | ✅ (M9, see below) |
 | `# @data ./file.csv` (Teapot extension, a comment) | ✅ (M7, see below) |
 | `<> ./2026-01-01T120000.200.json` response references | ✅ served by the mock server (M8) |
 | `# @mock 200` + `# \|` inline response (Teapot extension, a comment) | ✅ (M8, see below) |
@@ -294,7 +296,9 @@ IntelliJ IDEA / WebStorm etc. To run them in CI today, use JetBrains' official
 [`ijhttp`](https://www.jetbrains.com/help/idea/http-client-cli.html) CLI
 (`ijhttp --env-file http-client.env.json --env dev requests.http`). Teapot-only extensions
 are not available there: `# @apq`, `# @batch`, `# @operation`, `# @schema`,
-`# @ws-protocol`, `# @data` (sends the request once), `# @mock` (a comment, nothing is mocked), Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
+`# @ws-protocol`, `# @data` (sends the request once), `# @mock` (a comment, nothing is mocked),
+`# @oauth1` / `# @aws-sigv4` (sent unsigned), `# @pre-request-per-row`, `=== binary` WebSocket frames,
+the script extensions marked *Teapot* below, Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
 GraphQL tags are comments, so other clients ignore them and send a normal GraphQL request.
 
 ## Scripts (M2)
@@ -348,10 +352,11 @@ Content-Type: application/json
 
 | Object | Members |
 |---|---|
-| `client` | `global.set/get/clear/clearAll/isEmpty`, `global.headers.set/clear`, `variables.global`, `test(name, fn)`, `assert(cond, message)`, `log(...)`, `exit()` |
-| `request` (pre-request) | `variables.set/get`, `environment.get`, `iteration()`, `templateValue(i)`, `method`, `url.getRaw()/tryGetSubstituted()`, `body.getRaw()/tryGetSubstituted()`, `headers.all()/findByName(name)` → `name`, `getRawValue()`, `tryGetSubstitutedValue()` |
+| `client` | `global.set/get/clear/clearAll/isEmpty`, `global.headers.set/clear`, `variables.global`, `test(name, fn)`, `assert(cond, message)`, `log(...)`, `exit()`; *Teapot:* `stopRun()` (Run All stops after this request) |
+| `request` (pre-request) | `variables.set/get`, `environment.get`, `iteration()`, `templateValue(i)`, `method`, `url.getRaw()/tryGetSubstituted()`, `body.getRaw()/tryGetSubstituted()`, `headers.all()/findByName(name)` → `name`, `getRawValue()`, `tryGetSubstitutedValue()`; *Teapot:* `headers.set(name, value)/add(name, value)/remove(name)` |
 | `request` (handler) | all of the above plus `url()`, `body()`, header `value()` (values as sent) |
-| `response` | `status`, `body` (parsed for `application/json` / `+json`, string otherwise), `headers.valueOf(name)/valuesOf(name)/all()`, `contentType.mimeType/charset` |
+| `response` | `status`, `body` (parsed for `application/json` / `+json`, string otherwise), `headers.valueOf(name)/valuesOf(name)/all()`, `contentType.mimeType/charset`; *Teapot:* `responseTime` (ms), `statusText`, `messages` (WebSocket log) |
+| `jsonSchema` (*Teapot*) | `validate(data, schema)` → `{valid, errors: [{dataPath, message}], error, missing}`, `lastError` — a draft-07 subset (type, enum, const, required, properties, additionalProperties, patternProperties, items, min/max*, pattern, format, allOf / anyOf / oneOf / not, local `$ref`) |
 | `crypto` | `md5()`, `sha1()`, `sha256()`, `sha384()`, `sha512()` and `crypto.hmac.<alg>().withTextSecret/withHexSecret/withBase64Secret(...)`, with `updateWithText/updateWithHex/updateWithBase64(...).digest().toHex()/toBase64(urlSafe)` |
 | helpers | `$random.uuid/email/integer(a,b)/float(a,b)/alphabetic(n)/alphanumeric(n)/hexadecimal(n)`, `$uuid`, `$timestamp`, `$isoTimestamp`, `$randomInt`, `console.log/info/warn/error` |
 
@@ -809,8 +814,7 @@ runs unchanged (JavaScriptCore scripts, OpenAPI, GraphQL, cookies, data, mock se
   redirect `http://127.0.0.1:41800/callback` uses the same `NWListener` as on the Mac and should
   work while the sign-in sheet is shown (the app stays in the foreground), but it is not verified
   against a real identity provider on iPad; device flow and client credentials need no redirect.
-- Not on iPad yet: the editor gutter with ▶ markers (use Send / ⌘↩), GraphQL completion popup,
-  exporting the cookie jar to a file (it is copied to the pasteboard instead), Reveal in Finder /
+- Not on iPad yet: exporting the cookie jar to a file (it is copied to the pasteboard instead), Reveal in Finder /
   Open in default app, multiple windows.
 
 ### Mock server (⌥⌘M)
@@ -869,6 +873,83 @@ through AppleScript would need the Apple Events entitlement plus a sandbox excep
 not used either. Instead Teapot detects Numbers documents: they can be picked in *Bind CSV…*,
 and the Data tab then explains **File ▸ Export To ▸ CSV…**, offers *Open in Numbers* (Mac) and
 binds the exported `name.csv` with one click once it exists next to the document.
+
+## Polish and parity (M9)
+
+### Request auth
+
+```http
+### Digest (JetBrains syntax) — the first 401 challenge is answered automatically
+GET http://127.0.0.1:4000/digest
+Authorization: Digest tea earl-grey
+
+### OAuth 1.0a (Teapot extension; HMAC-SHA1 / SHA256 / SHA512 or PLAINTEXT)
+# @oauth1 consumerKey={{ck}} consumerSecret={{cs}} token={{token}} tokenSecret={{ts}}
+GET https://api.example.test/1/teas?limit=5
+
+### AWS Signature V4 (Teapot extension)
+# @aws-sigv4 accessKey={{awsKey}} secretKey={{awsSecret}} region=eu-central-1 service=execute-api
+GET https://abc123.execute-api.eu-central-1.amazonaws.com/prod/teas
+```
+
+- **Digest** (RFC 7616 / 2617): MD5, MD5-sess, SHA-256, SHA-256-sess, `qop=auth` / `auth-int`,
+  `userhash`. Teapot sends the request without credentials, answers a `401` Digest challenge once
+  and shows the final exchange; a complete `Authorization: Digest username="…", …` header is sent
+  as written. Copy as cURL gives `--digest -u`.
+- **`# @oauth1`** — `consumerKey`, `consumerSecret`, `token`, `tokenSecret`, `signatureMethod`
+  (`HMAC-SHA1` default), `realm`, `callback`, `verifier`, `version`, `in=header|query|body`,
+  fixed `nonce` / `timestamp` (for tests). Values may use `{{variables}}`; quote values with spaces.
+  Form bodies are part of the signature (RFC 5849); body hashes are not sent.
+- **`# @aws-sigv4`** — `accessKey`, `secretKey`, `region`, `service`, `sessionToken`. Adds
+  `X-Amz-Date` (an explicit one is kept), `X-Amz-Security-Token` and, for `s3`,
+  `X-Amz-Content-Sha256`; signs `host` and all other headers. Unknown keys are an error.
+- The Postman importer maps `digest` → `Authorization: Digest`, `oauth1` → `# @oauth1` and
+  `awsv4` → `# @aws-sigv4` (with warnings for what does not map, such as `includeBodyHash`);
+  cURL `--digest`, `--basic` and `--aws-sigv4 "aws:amz:region:service"` are read too.
+- Secrets in the `Authorization` value are masked in the console, history and copied code.
+
+### Client certificates: PEM and DER
+
+`SSLConfiguration.clientCertificate` may now be a PEM or DER certificate with the key in
+JetBrains' `clientCertificateKey` (or a single PEM file with both). Keys: PKCS#8 (also
+encrypted, PBES2 — the certificate passphrase is used), PKCS#1 RSA and SEC1 EC. The pair is
+combined into a PKCS#12 in memory and imported with `kSecImportToMemoryOnly`, so nothing is
+written to the Keychain (PKCS#12 files are now imported the same way). Legacy OpenSSL
+encrypted PEM keys (`Proc-Type: 4,ENCRYPTED`) are refused with the `openssl pkcs8 -topk8`
+command to convert them. Network Settings has a key file field for PEM / DER.
+
+### Scripts and Postman translation
+
+- `pm.variables.replaceIn` (and the other scopes) → a small `{{…}}` replacement over
+  `request.variables`, the environment and globals; `pm.response.responseTime` →
+  `response.responseTime`; `pm.response.status` → `response.statusText`;
+  `pm.request.headers.upsert/add/remove` → `request.headers.set/add/remove`;
+  `postman.setNextRequest(null)` / `pm.execution.setNextRequest(null)` → `client.stopRun()`
+  (a named next request stays a TODO); `tv4.validate/validateResult/validateMultiple`,
+  `tv4.error`, `pm.response.to.have.jsonSchema` and `pm.expect(x).to.have.jsonSchema` →
+  `jsonSchema.validate`. Updated corpus results: [docs/postman-compatibility.md](docs/postman-compatibility.md).
+- **`# @pre-request-per-row`** (Teapot): with a `# @data` file or array loop, the pre-request
+  script runs once per row with that row's values (`request.iteration()` is the row). Without it
+  the JetBrains semantics stay: the script runs once, before loop expansion. The Data tab has a
+  *Pre-request per row* toggle that writes the tag; its columns are sized to their content.
+
+### WebSockets
+
+- Response handlers (`> {% %}`) run on the finished log: `response.status` is `101` once
+  connected, `response.body` is the array of received messages (JSON parsed where possible), `response.messages` lists every frame
+  (`type`, `text`, `data` — parsed JSON when possible, `binary`, `base64`, `time`).
+- `=== binary` sends the following base64 text — or a `< ./file` line — as one binary frame;
+  the send box has a Text / Binary (base64) switch and *File…*; binary frames are labelled in
+  the log.
+
+### iPad
+
+![iPad editor with the run gutter](docs/m9-ipad-gutter.png)
+
+- The editor has the line-number gutter with ▶ markers on request lines (tap to run) and the
+  GraphQL completion panel under the caret (⌃Space opens it; ↑ ↓ ⏎ ⇥ Esc with a keyboard).
+- The iOS app icon is a full-bleed, opaque 1024 px rendering of the same design
+  (`swift tools/make-icon.swift ios`); the macOS sizes keep their margin.
 
 ## Done in M1
 
@@ -963,16 +1044,25 @@ binds the exported `name.csv` with one click once it exists next to the document
 - Both apps: Mock Server window / sheet and toolbar button; Numbers fallback in the Data tab
 - Samples: `mock.http` and `mock/2026-01-01T120000.404.json`
 
+## Done in M9
+
+- TeapotCore: Digest / OAuth 1.0a / AWS SigV4 request auth, PEM / DER client identities built
+  in memory, JSON Schema validation for scripts, request header edits and `client.stopRun()`,
+  per-row pre-request scripts, WebSocket response handlers and binary frames, new Postman and
+  cURL mappings; 452 Swift Testing tests
+- Both apps: certificate key field, per-row toggle and content-sized columns in the Data tab,
+  binary sends in the WebSocket send box; iPad editor gutter and completion; opaque iOS icon
+- Samples: a binary frame + handler WebSocket request in `essentials.http` (the demo echo
+  returns binary frames)
+
 ## Not done yet / known limitations
 
-- iPad: no Source Control (no git on iPadOS), no editor gutter / GraphQL completion popup, one
-  window; OAuth loopback redirects not verified on a device; built and run in the Simulator only.
+- iPad: no Source Control (no git on iPadOS), one window; OAuth loopback redirects not verified on a device; built and run in the Simulator only.
 - Mock server: HTTP/1.1 with `Connection: close` (no keep-alive, no TLS, no chunked request
   bodies, no WebSocket / SSE / GraphQL mocking); responses are static (no templating of request
   values); `# @mock` lines must stand in the comment block above the request line.
 
-- Data: pre-request scripts still run once per request, not per row (row values are visible in
-  URL / headers / body and in response handlers); CSV values are strings; no editing of CSV
+- Data: pre-request scripts run once per request unless `# @pre-request-per-row` is set; CSV values are strings; no editing of CSV
   cells in the app; the Data tab shows the first 1000 rows; `.numbers` / `.xlsx` are not read
   (export them as CSV).
 - Git: commit only (no push / pull / branches / history / amend / partial staging of hunks);
@@ -983,14 +1073,16 @@ binds the exported `name.csv` with one click once it exists next to the document
 - Cookies: no public suffix list (a `Domain` without a dot is rejected unless it is the
   host), SameSite is stored but not enforced, session cookies persist like in the JetBrains
   jar until cleared.
-- Network: client certificates must be PKCS#12 (convert PEM/DER with
-  `openssl pkcs12 -export`); certificate files outside the opened folder are not readable by
+- Network: legacy OpenSSL-encrypted PEM keys must be converted to PKCS#8 (`openssl pkcs8 -topk8`);
+  certificate files outside the opened folder are not readable by
   the sandboxed app after a restart.
-- WebSockets: text frames only in the send box; response handlers (`> {% %}`) are not run for
-  `WEBSOCKET` requests yet.
-- Postman import: Digest, OAuth 1, Hawk, AWS and NTLM auth are reported, not converted;
-  `pm.sendRequest`, `setNextRequest`, data files, `require()`, lodash, tv4 and CryptoJS become
-  TODO lines; `pm.request.headers.*` changes in pre-request scripts are not translated.
+- WebSockets: response handlers run once, after the connection closes (not per message); a
+  frame sent from the send box after the scripted steps is not seen by handlers of that run.
+- Auth: Digest answers one challenge per request (no nonce caching across requests); OAuth 1
+  `oauth_body_hash` and RSA-SHA1 are not supported; AWS SigV4 does not do chunked / unsigned
+  payload uploads or presigned URLs.
+- Postman import: Hawk and NTLM auth are reported, not converted; `pm.sendRequest`,
+  `setNextRequest("name")`, data files, `require()`, lodash and CryptoJS become TODO lines.
 
 
 - GraphQL: no multipart responses (`@defer` / `@stream`, incremental delivery) and no file
@@ -1002,7 +1094,7 @@ binds the exported `name.csv` with one click once it exists next to the document
   Schema Explorer edits nothing (read-only) and `.graphql` files open in their default editor.
 
 - Pre-request scripts run **once** per request, before loop expansion (not once per
-  iteration); `request.iteration()` is `0` there.
+  iteration; `request.iteration()` is `0` there) unless `# @pre-request-per-row` is set.
 - Script timeouts in **Release / App Store builds** use public API only: each script
   runs on its own thread; after 10 s the run is reported as timed out, its JavaScript
   context is discarded and every further call into `client` / `request` throws. A
