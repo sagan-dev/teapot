@@ -198,7 +198,7 @@ struct NetworkSettingsView: View {
                     Section("Client certificate (mTLS)") {
                         Picker("Certificate", selection: $certificateMode) {
                             Text("None").tag(0)
-                            Text("PKCS#12 file").tag(1)
+                            Text("File (P12 / PEM / DER)").tag(1)
                             Text("Keychain identity").tag(2)
                         }
                         .pickerStyle(.segmented)
@@ -207,7 +207,17 @@ struct NetworkSettingsView: View {
                                 TextField("File", text: Binding(get: { ssl.clientCertificate?.path ?? "" },
                                                                 set: { ssl.clientCertificate = $0.isEmpty ? nil : .init(path: $0) }))
                                 Button("Choose…") {
-                                    pickFile(["p12", "pfx"]) { ssl.clientCertificate = .init(path: $0) }
+                                    pickFile(["p12", "pfx", "pem", "crt", "cer", "der"]) { ssl.clientCertificate = .init(path: $0) }
+                                }
+                            }
+                            if let cert = ssl.clientCertificate, cert.effectiveFormat != .p12 {
+                                HStack {
+                                    TextField("Private key (PEM / DER; empty = inside the certificate file)", text: Binding(
+                                        get: { ssl.clientCertificateKey?.path ?? "" },
+                                        set: { ssl.clientCertificateKey = $0.isEmpty ? nil : .init(path: $0) }))
+                                    Button("Choose…") {
+                                        pickFile(["pem", "key", "der"]) { ssl.clientCertificateKey = .init(path: $0) }
+                                    }
                                 }
                             }
                             Toggle("Has passphrase", isOn: $ssl.hasCertificatePassphrase)
@@ -218,7 +228,8 @@ struct NetworkSettingsView: View {
                             TextField("Identity name (certificate common name or label)", text: Binding(
                                 get: { ssl.clientIdentity ?? "" }, set: { ssl.clientIdentity = $0.isEmpty ? nil : $0 }))
                         }
-                        Text("Paths are relative to the opened folder; keep certificates inside it. PEM/DER client certificates: convert with `openssl pkcs12 -export`.")
+                        Text("Paths are relative to the opened folder; keep certificates inside it. PEM / DER certificates take a separate key "
+                             + "(PKCS#8, RSA or EC; encrypted PKCS#8 uses the passphrase). Legacy-encrypted PEM keys: convert with `openssl pkcs8 -topk8` or `openssl pkcs12 -export`.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
 

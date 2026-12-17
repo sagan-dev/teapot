@@ -84,13 +84,13 @@ struct NetworkSettingsTests {
         #expect(socks?["HTTPProxy"] == nil)
     }
 
-    @Test func missingCertificateFilesAndPEMClientCertsReportErrors() {
+    @Test func missingCertificateFilesReportErrors() {
         var spec = SSLConfigurationSpec(clientCertificate: .init(path: "missing.p12"))
         var (_, errors) = NetworkSettingsLoader.tlsSettings(spec, baseDirectory: FileManager.default.temporaryDirectory, passphrase: nil)
         #expect(errors.first?.contains("not found") == true)
         spec = SSLConfigurationSpec(clientCertificate: .init(path: "client.pem"), clientCertificateKey: .init(path: "client.key"))
-        (_, errors) = NetworkSettingsLoader.tlsSettings(spec, baseDirectory: nil, passphrase: nil)
-        #expect(errors.first?.contains("openssl pkcs12") == true)
+        (_, errors) = NetworkSettingsLoader.tlsSettings(spec, baseDirectory: FileManager.default.temporaryDirectory, passphrase: nil)
+        #expect(errors.first?.contains("not found: client.pem") == true)
         #expect(NetworkSettingsLoader.certificates(from: Data("garbage".utf8)).isEmpty)
     }
 

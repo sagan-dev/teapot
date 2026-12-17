@@ -168,8 +168,8 @@ public enum NetworkSettingsError: Error, Equatable, CustomStringConvertible {
         case .pkcs12(let p, let status):
             status == errSecAuthFailed ? "Wrong passphrase for \(p)" : "Could not read PKCS#12 \(p) (OSStatus \(status))"
         case .unsupportedClientCertificateFormat(let p):
-            "\(p): PEM/DER client certificates with a separate key are not supported on Apple platforms — "
-                + "convert them with `openssl pkcs12 -export -in cert.pem -inkey key.pem -out client.p12`, or import the identity into the Keychain"
+            "\(p): unsupported client certificate — use PKCS#12, or PEM / DER with clientCertificateKey "
+                + "(`openssl pkcs12 -export -in cert.pem -inkey key.pem -out client.p12` converts any pair)"
         case .noCertificates(let p): "No certificates in \(p)"
         case .identityNotFound(let n): "No Keychain identity matching \"\(n)\""
         }
@@ -193,10 +193,19 @@ public enum NetworkSettingsLoader {
             }
         } else if let cert = spec.clientCertificate {
             do {
-                guard cert.effectiveFormat == .p12 else { throw NetworkSettingsError.unsupportedClientCertificateFormat(cert.path) }
                 guard let data = try? Data(contentsOf: resolve(cert.path)) else { throw NetworkSettingsError.fileNotFound(cert.path) }
                 if spec.hasCertificatePassphrase, passphrase == nil { throw NetworkSettingsError.passphraseRequired(cert.path) }
-                tls.clientIdentity = try importPKCS12(data, passphrase: passphrase ?? "", name: cert.path)
+                if cert.effectiveFormat == .p12 {
+                    tls.clientIdentity = try importPKCS12(data, passphrase: passphrase ?? "", name: cert.path)
+                } else {
+                    // PEM / DER certificate + key (JetBrains `clientCertificateKey`), combined in memory.
+                    var keyData: Data?
+                    if let key = spec.clientCertificateKey {
+                        guard let d = try? Data(contentsOf: resolve(key.path)) else { throw NetworkSettingsError.fileNotFound(key.path) }
+                        keyData = d
+                    }
+                    tls.clientIdentity = try PEMIdentity.identity(certificate: data, key: keyData, passphrase: passphrase, name: cert.path)
+                }
             } catch {
                 errors.append(String(describing: error))
             }
@@ -215,7 +224,9 @@ public enum NetworkSettingsLoader {
 
     public static func importPKCS12(_ data: Data, passphrase: String, name: String = "PKCS#12") throws -> ClientIdentity {
         var items: CFArray?
-        let status = SecPKCS12Import(data as CFData, [kSecImportExportPassphrase as String: passphrase] as CFDictionary, &items)
+        // In memory only: nothing is added to the (macOS) Keychain.
+        let options: [String: Any] = [kSecImportExportPassphrase as String: passphrase, kSecImportToMemoryOnly as String: true]
+        let status = SecPKCS12Import(data as CFData, options as CFDictionary, &items)
         guard status == errSecSuccess, let list = items as? [[String: Any]], let first = list.first,
               let identityRef = first[kSecImportItemIdentity as String] else {
             throw NetworkSettingsError.pkcs12(name, status == errSecSuccess ? errSecItemNotFound : status)
