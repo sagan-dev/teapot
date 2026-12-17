@@ -19,7 +19,7 @@ struct SidebarView: View {
 
                 Section {
                     ForEach(workspace.files) { file in
-                        fileRow(file)
+                        fileRow(file).compactSidebarRow()
                     }
                     if workspace.files.isEmpty {
                         Text("No .http files in this folder")
@@ -47,12 +47,14 @@ struct SidebarView: View {
                             }
                             .font(.callout)
                             .tag(entry.item)
+                            .compactSidebarRow()
                         }
                     }
                 }
             }
         }
         .listStyle(.sidebar)
+        .compactSidebarRows()
         // Dropping a Postman collection / environment JSON opens the import sheet.
         .dropDestination(for: URL.self) { urls, _ in
             guard workspace.folderURL != nil, let url = urls.first(where: { $0.pathExtension.lowercased() == "json" }),
@@ -110,7 +112,7 @@ struct SidebarView: View {
     private var collectionsSection: some View {
         Section {
             ForEach(workspace.collections) { collection in
-                CollectionRow(collection: collection)
+                CollectionRow(collection: collection).compactSidebarRow()
             }
             if workspace.collections.isEmpty {
                 Text("No OpenAPI specs. Name a file *.openapi.yaml or add one with +.")
@@ -169,6 +171,7 @@ struct SidebarView: View {
                     .font(.callout)
                     .tag(SidebarItem.request(file.url, req.index))
                     .help("\(req.method) \(req.url)")
+                    .compactSidebarRow()
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -205,7 +208,7 @@ private struct CollectionRow: View {
                     .lineLimit(3)
             } else if let doc = collection.document {
                 ForEach(doc.operationsByTag, id: \.tag) { group in
-                    tagGroup(group.tag, operations: group.operations)
+                    tagGroup(group.tag, operations: group.operations).compactSidebarRow()
                 }
             } else {
                 ProgressView().controlSize(.small)
@@ -257,6 +260,7 @@ private struct CollectionRow: View {
             ForEach(operations) { op in
                 OperationRow(operation: op)
                     .tag(SidebarItem.operation(collection.id, op.id))
+                    .compactSidebarRow()
             }
         } label: {
             HStack {
@@ -332,5 +336,25 @@ private struct OperationSearchSection: View {
                     .lineLimit(1)
             }
         }
+    }
+}
+
+// Figma (iPad): sidebar rows are 36 pt tall with 1 pt between them. iPadOS sidebar lists default
+// to 44 pt rows with extra vertical insets; the Mac sidebar is already compact.
+extension View {
+    func compactSidebarRows() -> some View {
+        #if os(iOS)
+        environment(\.defaultMinListRowHeight, 36)
+        #else
+        self
+        #endif
+    }
+
+    func compactSidebarRow() -> some View {
+        #if os(iOS)
+        listRowInsets(.vertical, 0.5)
+        #else
+        self
+        #endif
     }
 }
