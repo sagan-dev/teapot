@@ -289,7 +289,11 @@ The principle: **left = what we send, right = what comes back**, with the two pa
    - `< file` bodies, GraphQL and WebSocket;
    - encoded Basic, `# @oauth1` and `# @aws-sigv4`;
    - several script blocks, or one-line script blocks.
-4. **Auth**: None, Bearer, Basic, Digest, API key, or an `$auth.token` profile, written as the matching header.
+4. **Auth** (Figma "Request – Auth"):
+   - **Type**: Inherit (nothing in the request; labelled "from collection" when the request matches an OpenAPI operation, else "from folder/profile"), No auth (`# @no-auth`, a plain comment to JetBrains), Bearer, API key, Basic, Digest, or OAuth 2.0 / OpenID Connect (an `$auth.token` profile), written as the matching header.
+   - **Active scheme**: the profile, its kind ("OpenID Connect · Authorization code + PKCE"), the session (a dot: green, amber under 5 minutes, red when expired or signed out; who is signed in; how long the access and refresh tokens last), Inspect JWT, Sign in / Sign out, the granted scopes, and what is sent with the secret masked.
+   - **Operation security**: when the request's method and path match an operation of a loaded collection, its requirements (the operation's, else the spec's) as OR alternatives with AND groups on one row, each ✓ when the request satisfies it (scheme and scopes) or "Use this instead". A spec without `securitySchemes` falls back to the collection's default profile, with a note.
+   - Nothing is inherited at send time: a `.http` request sends only what it declares, as in JetBrains.
 5. **JWT** on the request side. Tokens are found in:
    - the Bearer value (resolved, so `{{accessToken}}` and `{{$auth.token(…)}}` count);
    - other headers and cookies;
