@@ -6,8 +6,9 @@ import UIKit
 /// as the macOS editor (`TeapotCore.SyntaxHighlighter`), caret-line tracking, programmatic
 /// caret moves and edits, Find (⌘F), cURL paste conversion and *Inspect JWT* in the edit menu.
 ///
-/// Same interface as the macOS `CodeEditor` so the shared views use either. Not on iPad:
-/// the line-number gutter with ▶ markers (use Send / ⌘↩) and the completion popup.
+/// Same interface as the macOS `CodeEditor` so the shared views use either: a line-number
+/// gutter with ▶ run markers on request lines (tap to run) and a GraphQL completion panel under
+/// the caret (↑ ↓ ⏎ ⇥ Esc with a hardware keyboard, ⌃Space to open it).
 struct CodeEditor: UIViewRepresentable {
     enum Mode { case http, json, plain }
 
@@ -50,6 +51,15 @@ struct CodeEditor: UIViewRepresentable {
         view.text = text
         view.delegate = context.coordinator
         view.coordinator = context.coordinator
+        if mode == .http, showsGutter {
+            let gutter = GutterView()
+            gutter.textView = view
+            gutter.requestLines = Set(requestLines)
+            gutter.onRunLine = { [weak coordinator = context.coordinator] line in coordinator?.parent.onRunLine?(line) }
+            view.gutter = gutter
+            view.addSubview(gutter)
+            view.textContainerInset.left = GutterView.width + 4
+        }
         context.coordinator.textView = view
         context.coordinator.diagnostics = diagnostics
         context.coordinator.lastCommandToken = command?.token ?? 0
@@ -61,6 +71,10 @@ struct CodeEditor: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         view.isEditable = isEditable
+        if let gutter = view.gutter, gutter.requestLines != Set(requestLines) {
+            gutter.requestLines = Set(requestLines)
+            gutter.setNeedsDisplay()
+        }
         if view.text != text {
             let selection = view.selectedRange
             view.text = text
@@ -96,11 +110,89 @@ struct CodeEditor: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
             highlight()
+            (textView as? EditorUITextView)?.gutter?.setNeedsDisplay()
+            updateCompletion(afterTyping: true)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isHighlighting else { return }
             parent.onCursorLine?(EditorText.line(at: textView.selectedRange.location, in: textView.text as NSString))
+            if let r = completionRange, !panel.isHidden {
+                let loc = textView.selectedRange.location
+                if loc < r.location || loc > NSMaxRange(r) + 1 { hideCompletion() }
+            }
+        }
+
+        // MARK: Completion
+
+        let panel = CompletionPanel()
+        var completionRange: NSRange?
+
+        /// Shows / refreshes the panel. After typing it opens only on identifier characters, `$` and `@`.
+        func updateCompletion(afterTyping: Bool, manual: Bool = false) {
+            guard let textView, let provider = parent.completion else { return }
+            let caret = textView.selectedRange
+            guard caret.length == 0 else { hideCompletion(); return }
+            let ns = textView.text as NSString
+            if afterTyping, panel.isHidden {
+                guard caret.location > 0, let c = Unicode.Scalar(ns.character(at: caret.location - 1)),
+                      CharacterSet.letters.contains(c) || c == "_" || c == "$" || c == "@" else { return }
+            }
+            guard let result = provider(textView.text, caret.location, manual), !result.items.isEmpty else {
+                hideCompletion()
+                return
+            }
+            if !manual, result.items.count == 1, NSMaxRange(result.replaceRange) <= ns.length,
+               ns.substring(with: result.replaceRange) == result.items[0].insertText {
+                hideCompletion()
+                return
+            }
+            completionRange = result.replaceRange
+            if panel.superview !== textView { textView.addSubview(panel) }
+            panel.onPick = { [weak self] item in self?.accept(item) }
+            panel.show(items: result.items)
+            if let start = textView.position(from: textView.beginningOfDocument, offset: result.replaceRange.location) {
+                let caretRect = textView.caretRect(for: start)
+                let size = panel.preferredSize
+                var x = caretRect.minX
+                x = min(x, textView.bounds.width - size.width - 8)
+                var y = caretRect.maxY + 4
+                // Above the caret when there is no room below (keyboard / bottom edge).
+                if y + size.height > textView.contentOffset.y + textView.bounds.height - textView.adjustedContentInset.bottom {
+                    y = caretRect.minY - size.height - 4
+                }
+                panel.frame = CGRect(x: max(4, x), y: y, width: size.width, height: size.height)
+            }
+        }
+
+        func hideCompletion() {
+            completionRange = nil
+            panel.isHidden = true
+        }
+
+        func accept(_ item: GQLCompletionItem) {
+            guard let textView, let range = completionRange, NSMaxRange(range) <= (textView.text as NSString).length else { return hideCompletion() }
+            hideCompletion()
+            textView.replace(range: range, with: item.insertText)
+            if item.insertText.hasSuffix(" {  }") {
+                textView.selectedRange = NSRange(location: textView.selectedRange.location - 2, length: 0)
+            }
+            parent.text = textView.text
+            highlight()
+        }
+
+        /// Hardware-keyboard keys while the panel is visible; returns true when handled.
+        func handleCompletionKey(_ input: String) -> Bool {
+            guard !panel.isHidden else { return false }
+            switch input {
+            case UIKeyCommand.inputDownArrow: panel.move(1)
+            case UIKeyCommand.inputUpArrow: panel.move(-1)
+            case "\r", "\t":
+                if let item = panel.selectedItem { accept(item) } else { hideCompletion() }
+            case UIKeyCommand.inputEscape: hideCompletion()
+            default: return false
+            }
+            return true
         }
 
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
@@ -191,9 +283,43 @@ struct CodeEditor: UIViewRepresentable {
     }
 }
 
-/// Converts pasted cURL commands to `.http` requests (like the macOS editor).
+/// Converts pasted cURL commands to `.http` requests (like the macOS editor), hosts the gutter
+/// and routes completion keys.
 final class EditorUITextView: UITextView {
     weak var coordinator: CodeEditor.Coordinator?
+    var gutter: GutterView?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The gutter covers the visible part of the left inset and scrolls with the text.
+        if let gutter {
+            let frame = CGRect(x: contentOffset.x, y: contentOffset.y, width: GutterView.width, height: bounds.height)
+            if gutter.frame != frame {
+                gutter.frame = frame
+                gutter.setNeedsDisplay()
+            }
+            if let panel = coordinator?.panel, panel.superview === self { bringSubviewToFront(panel) }
+        }
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        var commands = [UIKeyCommand(input: " ", modifierFlags: .control, action: #selector(completeManually))]
+        if coordinator?.panel.isHidden == false {
+            for input in [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow, "\r", "\t", UIKeyCommand.inputEscape] {
+                let c = UIKeyCommand(input: input, modifierFlags: [], action: #selector(completionKey(_:)))
+                c.wantsPriorityOverSystemBehavior = true
+                commands.append(c)
+            }
+        }
+        return commands
+    }
+
+    @objc private func completeManually() { coordinator?.updateCompletion(afterTyping: false, manual: true) }
+
+    @objc private func completionKey(_ command: UIKeyCommand) {
+        guard let input = command.input else { return }
+        _ = coordinator?.handleCompletionKey(input)
+    }
 
     override func paste(_ sender: Any?) {
         guard isEditable, let string = UIPasteboard.general.string, let coordinator else { return super.paste(sender) }
@@ -209,5 +335,170 @@ final class EditorUITextView: UITextView {
               let end = position(from: start, offset: range.length),
               let textRange = textRange(from: start, to: end) else { return }
         replace(textRange, withText: text)
+    }
+}
+
+/// Line numbers and ▶ markers next to request lines; tapping a marker runs the request.
+final class GutterView: UIView {
+    static let width: CGFloat = 44
+    weak var textView: UITextView?
+    var requestLines: Set<Int> = []
+    var onRunLine: ((Int) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        contentMode = .redraw
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Visible lines: (1-based line number, y of the line's first fragment in gutter coordinates, height).
+    private func visibleLines() -> [(line: Int, y: CGFloat, height: CGFloat)] {
+        guard let textView else { return [] }
+        let lm = textView.layoutManager
+        let container = textView.textContainer
+        let inset = textView.textContainerInset
+        let visible = CGRect(x: 0, y: textView.contentOffset.y - inset.top, width: container.size.width, height: textView.bounds.height)
+        let glyphs = lm.glyphRange(forBoundingRect: visible, in: container)
+        let ns = textView.text as NSString
+        var out: [(Int, CGFloat, CGFloat)] = []
+        var offset = lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil).location
+        offset = ns.lineRange(for: NSRange(location: min(offset, ns.length), length: 0)).location
+        var line = EditorText.line(at: offset, in: ns)
+        let end = NSMaxRange(lm.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+        while offset < ns.length, offset <= end {
+            let glyph = lm.glyphIndexForCharacter(at: offset)
+            let rect = lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            out.append((line, rect.minY + inset.top - textView.contentOffset.y, rect.height))
+            let next = NSMaxRange(ns.lineRange(for: NSRange(location: offset, length: 0)))
+            if next <= offset { break }
+            offset = next
+            line += 1
+        }
+        // The empty last line after a trailing newline.
+        if offset >= ns.length, ns.length == 0 || ns.character(at: ns.length - 1) == 10 {
+            let rect = lm.extraLineFragmentRect
+            if rect.height > 0 { out.append((line, rect.minY + inset.top - textView.contentOffset.y, rect.height)) }
+        }
+        return out
+    }
+
+    override func draw(_ rect: CGRect) {
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.tertiaryLabel]
+        for (line, y, height) in visibleLines() where y + height >= 0 && y <= bounds.height {
+            let number = "\(line)" as NSString
+            let size = number.size(withAttributes: attributes)
+            number.draw(at: CGPoint(x: Self.width - 6 - size.width, y: y + (height - size.height) / 2), withAttributes: attributes)
+            if requestLines.contains(line) {
+                let side: CGFloat = 9
+                let top = y + (height - side) / 2
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: 5, y: top))
+                path.addLine(to: CGPoint(x: 5 + side * 0.9, y: top + side / 2))
+                path.addLine(to: CGPoint(x: 5, y: top + side))
+                path.close()
+                Theme.gutterRun.setFill()
+                path.fill()
+            }
+        }
+    }
+
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        let y = gesture.location(in: self).y
+        for (line, top, height) in visibleLines() where y >= top - 4 && y <= top + height + 4 && requestLines.contains(line) {
+            onRunLine?(line)
+            return
+        }
+    }
+}
+
+/// GraphQL completion suggestions under the caret (tap or ↑ ↓ ⏎ to pick).
+final class CompletionPanel: UIView {
+    private(set) var items: [GQLCompletionItem] = []
+    private var selected = 0
+    private let stack = UIStackView()
+    private let scroll = UIScrollView()
+    var onPick: ((GQLCompletionItem) -> Void)?
+    static let rowHeight: CGFloat = 30
+    static let maxRows = 8
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        backgroundColor = .secondarySystemBackground
+        layer.cornerRadius = 10
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor.separator.cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.18
+        layer.shadowRadius = 8
+        layer.shadowOffset = CGSize(width: 0, height: 3)
+        stack.axis = .vertical
+        scroll.addSubview(stack)
+        scroll.layer.cornerRadius = 10
+        scroll.clipsToBounds = true
+        addSubview(scroll)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    var preferredSize: CGSize { CGSize(width: 340, height: CGFloat(min(items.count, Self.maxRows)) * Self.rowHeight) }
+    var selectedItem: GQLCompletionItem? { items.indices.contains(selected) ? items[selected] : nil }
+
+    func show(items: [GQLCompletionItem]) {
+        self.items = Array(items.prefix(200))
+        selected = 0
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (i, item) in self.items.enumerated() {
+            var config = UIButton.Configuration.plain()
+            config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10)
+            var title = AttributedString(item.label)
+            title.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+            if item.isDeprecated { title.strikethroughStyle = .single }
+            config.attributedTitle = title
+            if let detail = item.detail {
+                var sub = AttributedString(detail)
+                sub.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+                sub.foregroundColor = .secondaryLabel
+                config.attributedSubtitle = sub
+                config.titleAlignment = .leading
+            }
+            config.baseForegroundColor = .label
+            let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+                guard let self else { return }
+                self.onPick?(self.items[i])
+            })
+            button.contentHorizontalAlignment = .leading
+            button.heightAnchor.constraint(equalToConstant: Self.rowHeight).isActive = true
+            stack.addArrangedSubview(button)
+        }
+        isHidden = false
+        highlight()
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scroll.frame = bounds
+        stack.frame = CGRect(x: 0, y: 0, width: bounds.width, height: CGFloat(items.count) * Self.rowHeight)
+        scroll.contentSize = stack.frame.size
+    }
+
+    func move(_ delta: Int) {
+        guard !items.isEmpty else { return }
+        selected = max(0, min(items.count - 1, selected + delta))
+        highlight()
+        let rowRect = CGRect(x: 0, y: CGFloat(selected) * Self.rowHeight, width: 1, height: Self.rowHeight)
+        scroll.scrollRectToVisible(rowRect, animated: false)
+    }
+
+    private func highlight() {
+        for (i, view) in stack.arrangedSubviews.enumerated() {
+            view.backgroundColor = i == selected ? UIColor.tintColor.withAlphaComponent(0.18) : .clear
+        }
     }
 }
