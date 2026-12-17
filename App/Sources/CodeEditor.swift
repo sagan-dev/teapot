@@ -36,6 +36,10 @@ struct CodeEditor: NSViewRepresentable {
     var command: (command: EditorCommand, token: Int)?
     /// Completion at a caret offset (`manual`: ⌃Space / Esc).
     var completion: ((_ text: String, _ offset: Int, _ manual: Bool) -> EditorCompletion?)?
+    /// Converts pasted text (a cURL command → `.http` request); nil pastes it unchanged.
+    var onPasteText: ((String) -> String?)?
+    /// Line numbers and run markers (off for read-only previews).
+    var showsGutter = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -77,7 +81,7 @@ struct CodeEditor: NSViewRepresentable {
         textView.string = text
         scroll.documentView = textView
 
-        if mode == .http {
+        if mode == .http, showsGutter {
             let ruler = GutterRulerView(textView: textView)
             ruler.onRunLine = { line in context.coordinator.parent.onRunLine?(line) }
             ruler.requestLines = Set(requestLines)
@@ -505,6 +509,17 @@ final class EditorTextView: NSTextView {
             }
         }
         super.keyDown(with: event)
+    }
+
+    /// Pasting a cURL command into an `.http` file inserts it as a request.
+    override func paste(_ sender: Any?) {
+        if coordinator?.parent.mode == .http, isEditable,
+           let text = NSPasteboard.general.string(forType: .string),
+           let converted = coordinator?.parent.onPasteText?(text) {
+            insertText(converted, replacementRange: selectedRange())
+            return
+        }
+        super.paste(sender)
     }
 
     override func complete(_ sender: Any?) {

@@ -27,6 +27,10 @@ struct TeapotApp: App {
                     .keyboardShortcut("a", modifiers: [.command, .option, .shift])
                 Button("JWT Inspector") { openWindow(id: "jwt") }
                     .keyboardShortcut("j", modifiers: [.command, .option])
+                Button("Cookie Jar") { openWindow(id: "cookies") }
+                    .keyboardShortcut("k", modifiers: [.command, .option])
+                Button("Network Settings") { openWindow(id: "network") }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
                 Divider()
                 Button("Move Private Values to Keychain") { workspace.moveAllPrivateValuesToKeychain() }
                     .disabled(workspace.envStore.privatePlainValues.isEmpty)
@@ -35,6 +39,9 @@ struct TeapotApp: App {
                 Button("Open Folder…") { workspace.chooseFolder() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Open Samples") { workspace.openSamples() }
+                Button("Import…") { workspace.showImport() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                    .disabled(workspace.folderURL == nil)
                 Divider()
                 Button("Save") { workspace.selectedFile?.saveNow() }
                     .keyboardShortcut("s")
@@ -55,6 +62,17 @@ struct TeapotApp: App {
                     .keyboardShortcut("c", modifiers: [.command, .option])
                 Button("Copy Request as cURL (Including Secrets)") { workspace.copyCurrentRequestAsCurl(includeSecrets: true) }
                     .help("Credentials and secret variables are masked in a normal copy")
+                Menu("Copy Request As") {
+                    ForEach(CodeLanguage.allCases) { language in
+                        Button(language.rawValue) { workspace.copyCurrentRequest(as: language, includeSecrets: false) }
+                    }
+                    Divider()
+                    Menu("Including Secrets") {
+                        ForEach(CodeLanguage.allCases) { language in
+                            Button(language.rawValue) { workspace.copyCurrentRequest(as: language, includeSecrets: true) }
+                        }
+                    }
+                }
                 Divider()
                 Button("Clear Global Variables") { workspace.clearGlobals() }
                     .help("Removes all client.global values and headers of this folder")
@@ -96,6 +114,16 @@ struct TeapotApp: App {
         }
         .defaultSize(width: 900, height: 760)
 
+        Window("Cookie Jar", id: "cookies") {
+            CookieJarView().environment(workspace)
+        }
+        .defaultSize(width: 1080, height: 520)
+
+        Window("Network Settings", id: "network") {
+            NetworkSettingsView().environment(workspace)
+        }
+        .defaultSize(width: 680, height: 720)
+
         Settings {
             SettingsView()
         }
@@ -105,6 +133,7 @@ struct TeapotApp: App {
 struct SettingsView: View {
     @AppStorage("followRedirects") private var followRedirects = true
     @AppStorage("requestTimeout") private var timeout = 30.0
+    @AppStorage("maskCookieValues") private var maskCookieValues = true
 
     var body: some View {
         Form {
@@ -115,6 +144,9 @@ struct SettingsView: View {
                 Text("Timeout: \(Int(timeout)) s")
             }
             Text("A request's `# @timeout N` tag overrides this.")
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle("Mask cookie values", isOn: $maskCookieValues)
+            Text("Cookie values of the jar are masked in copied code, cURL and the console. Copy … (Including Secrets) includes them.")
                 .font(.caption).foregroundStyle(.secondary)
         }
         .formStyle(.grouped)

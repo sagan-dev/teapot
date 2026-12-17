@@ -72,19 +72,36 @@ matrix view, `aud` expectations in the JWT inspector, JWE decryption.
 Left for later: `@defer` / `@stream` (incremental delivery), GraphQL multipart uploads,
 subscriptions over SSE, supergraph composition / query plans, completion inside `.graphql` files.
 
-## M6 — Everyday essentials
+## M6 — Everyday essentials (done)
 
-1. **Cookie jar** — JetBrains-compatible (`# @no-cookie-jar`), one jar per environment, a
-   Cookies tab in the response viewer, `response.cookies` in scripts.
-2. **Import** — Postman collections v2.1 and environments (with `pm.*` → JetBrains `client.*`
-   script translation) and cURL commands. Validated against a compatibility corpus of public
-   Postman collections (Postman Echo, JSONPlaceholder, PokeAPI, Rick and Morty, Countries
-   GraphQL, Restful Booker, ReqRes), downloaded at test time and not committed, with a
-   results table in the docs.
-3. **TLS and network** — client certificates (mTLS), proxy, custom CA, ignore TLS errors.
-4. **Connection timeline** — DNS / connect / TLS / TTFB and the redirect chain.
-5. **WebSocket and SSE requests** (`WEBSOCKET`, `text/event-stream`).
-6. **Code export** — Swift, Python, JavaScript `fetch`, Kotlin, Go.
+1. **Cookie jar** — JetBrains-compatible: on by default, `# @no-cookie-jar` keeps a response's
+   cookies out, `http-client.cookies` import / export. RFC 6265 parsing, matching and eviction
+   (300 cookies), one jar per folder + environment in Application Support (not
+   `HTTPCookieStorage`); a manual `Cookie` header wins by name. Cookies tab in the response
+   viewer, Cookie Jar window (⌥⌘K), `response.cookies()` / `response.cookiesByName()` in scripts,
+   values masked in exports and the console by default.
+2. **Import** — Postman collections v2.0 / v2.1 (folders, every body mode, inherited auth,
+   OAuth 2 → `Security.Auth` profile, variables → env files with secrets in the private file,
+   descriptions) and environments; `pm.*` → `client.*` script translation with
+   `// TODO(postman):` lines and an import report; cURL (bash and cmd quoting) in File ▸
+   Import… and by pasting into the editor; drag & drop on the sidebar. Validated against a
+   live corpus of public collections — see [postman-compatibility.md](postman-compatibility.md).
+3. **TLS and network** — JetBrains `SSLConfiguration` (PKCS#12 client certificates with the
+   passphrase in the Keychain, `verifyHostCertificate`), Keychain identities and custom CAs per
+   host (Teapot extensions), HTTP / HTTPS / SOCKS proxy with a no-proxy list; Network Settings
+   window (⌥⌘N).
+4. **Connection timeline** — DNS / connect / TLS (version, cipher, certificate chain) /
+   request / TTFB / download per hop, HTTP version, connection reuse, redirect chain.
+5. **WebSocket and SSE** — `WEBSOCKET` with `===` and `=== wait-for-server`, a live message
+   log with timestamps, pretty JSON and a send box; `text/event-stream` responses stream into
+   an Events tab; Stop (⌘.) for both.
+6. **Code export** — Copy as cURL / Swift / Python / JavaScript `fetch` / Kotlin OkHttp / Go,
+   secrets masked unless *Including Secrets* is chosen.
+
+Left for later: PEM/DER client certificates (convert to PKCS#12), a public suffix list for
+cookie domains, SameSite enforcement, response handlers for `WEBSOCKET`, binary WebSocket
+frames in the send box, Digest / OAuth 1 / AWS auth in the Postman importer, HTTP/3 details
+in the timeline.
 
 ## M7 — Data and git
 

@@ -4,7 +4,7 @@ A native HTTP client for macOS (iPadOS later) that speaks the JetBrains HTTP Cli
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
-![M5: GraphQL request with schema validation and a partial-data response](docs/m5-graphql.png)
+![M6: connection timeline of a redirect](docs/m6-timeline.png)
 
 ## Requirements
 
@@ -118,6 +118,21 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
       GraphQLWebSocket.swift      graphql-transport-ws and legacy graphql-ws client
       GraphQLExecutor.swift       small executor (used by the demo server and tests)
       RequestBuilder+GraphQL.swift  GRAPHQL request → POST JSON / WebSocket subscription
+    Cookies/
+      Cookie.swift                RFC 6265 Set-Cookie parser, cookie dates, domain / path matching
+      CookieJar.swift             jar per environment (LRU, 300), JSON persistence, http-client.cookies
+    Network/
+      NetworkConfiguration.swift  proxy, TLS settings, client identities, auth challenges
+      SSLConfiguration.swift      JetBrains SSLConfiguration + Proxy in env files, PKCS#12 / CA loading
+      ConnectionTimeline.swift    task metrics → DNS / connect / TLS / TTFB / download per hop
+      ServerSentEvents.swift      incremental text/event-stream parser
+      WebSocketRequest.swift      WEBSOCKET scripts (=== / wait-for-server) and client
+    Export/CodeExport.swift       Swift / Python / JavaScript / Kotlin / Go code generation
+    Import/
+      HTTPWriter.swift            imported requests → .http text
+      CurlImporter.swift          cURL (bash / cmd quoting) → request
+      PostmanImporter.swift       Postman collections v2.0 / v2.1 and environments
+      PostmanScriptTranslator.swift  pm.* → JetBrains client.* with TODO(postman) lines
   Sources/TeapotGraphQLDemo/      fictional Tea Shop GraphQL server (HTTP + WebSocket, two subgraphs)
   Sources/teapot-graphql-demo/    `swift run teapot-graphql-demo [port]`
   Tests/TeapotCoreTests/          Swift Testing suites + local NWListener test servers
@@ -144,14 +159,20 @@ App/
     GraphQLViews.swift            operation picker, schema status, Errors tab, subscription stream
     SchemaExplorerView.swift      Schema Explorer window (types, entities, Insert field path)
     CompletionPopup.swift         completion list under the caret
+    Workspace+Essentials.swift    cookie jars, network settings, code export, import entry points
+    EssentialsViews.swift         Cookies, Timeline, Events (SSE) and WebSocket response views
+    EssentialsWindows.swift       Cookie Jar and Network Settings windows
+    ImportView.swift              File ▸ Import… sheet (Postman, cURL) with preview and report
     DebugSnapshot.swift           Debug-only window snapshots for docs
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
     Theme.swift                   colours from the Figma file, formatting helpers
   Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
 samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, auth.http, env files,
                                   teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml,
-                                  graphql.http + graphql/ (Tea Shop schema, two federation subgraphs, a query file)
+                                  graphql.http + graphql/ (Tea Shop schema, two federation subgraphs, a query file),
+                                  essentials.http (cookies, redirects, SSE, WebSocket against the demo server)
 docs/roadmap.md                   milestones
+docs/postman-compatibility.md     Postman import results against public collections
 ```
 
 ## Architecture
@@ -202,7 +223,10 @@ docs/roadmap.md                   milestones
 | Loops over array variables (`request.variables.set("x", [...])`) | ✅ (M2) |
 | `<> previous-response` refs | ignored |
 | `GRAPHQL` (query, variables block, `< file.graphql`, `ws://` subscriptions) | ✅ (M5, see below) |
-| `WEBSOCKET`, `GRPC` | parsed, not runnable |
+| `WEBSOCKET` (`===`, `=== wait-for-server`) | ✅ (M6) |
+| `# @no-cookie-jar`, `http-client.cookies` | ✅ (M6) |
+| `SSLConfiguration` in the private env file | ✅ PKCS#12 (M6) |
+| `GRPC` | parsed, not runnable |
 
 ## JetBrains compatibility
 
@@ -564,6 +588,51 @@ a subscription, a field that fails with `FORBIDDEN` for partial data, APQ, batch
 Federation 2.5 subgraphs. `samples/graphql.http` exercises all of it; the tests run the same
 server in-process.
 
+## Everyday essentials (M6)
+
+![Cookies tab and the cookie jar](docs/m6-cookies.png)
+
+- **Cookies** — every response's `Set-Cookie` headers go to the jar of the selected environment
+  (one jar per folder + environment, stored in Application Support, never in your folder) and
+  are sent with later matching requests (RFC 6265 domain / path / secure / expiry rules). A
+  manual `Cookie` header wins over jar cookies with the same name. `# @no-cookie-jar` keeps a
+  response's cookies out of the jar. The response's **Cookies** tab lists received cookies
+  (stored, deleted or rejected with a reason) and those that were sent; **Tools ▸ Cookie Jar**
+  (⌥⌘K) edits, deletes and clears them and imports / exports JetBrains `http-client.cookies`.
+  Scripts get `response.cookies()` and `response.cookiesByName(name)`. Cookie values are
+  masked in copied code and the console (Settings ▸ *Mask cookie values*).
+- **Network settings** (⌥⌘N, per environment, saved in `http-client.private.env.json`):
+  JetBrains `SSLConfiguration` — `clientCertificate` (PKCS#12; the passphrase lives in the
+  Keychain), `hasCertificatePassphrase`, `verifyHostCertificate` (ignoring TLS errors is never
+  the default and shows a warning) — plus Teapot extensions `clientIdentity` (a Keychain
+  identity) and `caCertificates` (custom CA PEM per host), and a `Proxy` entry (system by
+  default; HTTP / HTTPS / SOCKS5, no-proxy list, password in the Keychain).
+- **Timeline** tab: queue / DNS / TCP / TLS / request / TTFB / download per hop, HTTP version,
+  new or reused connection, remote address, TLS version, cipher and certificate chain, and the
+  redirect chain.
+- **WebSockets** — `WEBSOCKET ws://…` with messages separated by `===` and
+  `=== wait-for-server`; a single run stays open with a send box until Close (⌘.); Run All
+  closes after the script. **Server-Sent Events** — `text/event-stream` responses stream into
+  an Events tab; ⌘. stops them and keeps what arrived. `samples/essentials.http` covers cookies,
+  redirects, SSE and WebSockets against the local demo server.
+- **Copy as…** — Request ▸ Copy Request As and the response's Copy menu: cURL, Swift
+  (URLSession), Python (requests), JavaScript (fetch), Kotlin (OkHttp), Go (net/http). Secrets
+  are masked unless you choose *Including Secrets*.
+
+### Import (⇧⌘I)
+
+![Importing a Postman collection](docs/m6-import.png)
+
+**File ▸ Import…** previews the files before writing them: Postman collections v2.0 / v2.1
+(one `.http` file per top-level folder or a single file, into a target sub-folder), Postman
+environment / globals exports (merged into the env files; secret values go to the private
+file) and cURL commands. Dropping a Postman JSON file on the sidebar opens the same sheet, and
+pasting a `curl …` command into the editor inserts it as a request. Postman scripts are
+translated to the JetBrains API (`pm.test`, `pm.expect` chains, `pm.response.to.*`, variable
+scopes, legacy `tests[…]`); anything without an equivalent is commented out under a
+`// TODO(postman):` line and listed in the report. Results against public collections are in
+[docs/postman-compatibility.md](docs/postman-compatibility.md).
+
 ## Done in M1
 
 - TeapotCore: parser, environments, variables, execution, JSON formatter, tokenizer
@@ -620,7 +689,31 @@ server in-process.
   subscription Stop, pink `GQL` method badge
 - Samples: `graphql.http`, `graphql/teashop.graphqls`, two subgraph SDLs, a query file
 
+## Done in M6
+
+- TeapotCore: RFC 6265 cookie parser and jar (JetBrains `http-client.cookies` format), network
+  configuration (`SSLConfiguration`, client identities, custom CAs, proxies), connection
+  timeline from task metrics, SSE parser and streaming, `WEBSOCKET` requests, code export,
+  Postman collection / environment and cURL importers with script translation, a live
+  compatibility corpus (opt-in); 357 Swift Testing tests in total
+- macOS app: Cookies / Timeline / Events / Messages tabs, Cookie Jar and Network Settings
+  windows, Import sheet with preview and report, drag & drop, cURL paste, Copy Request As
+- Samples: `essentials.http`; the demo server gained cookie, SSE and WebSocket echo endpoints
+
 ## Not done yet / known limitations
+
+- Cookies: no public suffix list (a `Domain` without a dot is rejected unless it is the
+  host), SameSite is stored but not enforced, session cookies persist like in the JetBrains
+  jar until cleared.
+- Network: client certificates must be PKCS#12 (convert PEM/DER with
+  `openssl pkcs12 -export`); certificate files outside the opened folder are not readable by
+  the sandboxed app after a restart.
+- WebSockets: text frames only in the send box; response handlers (`> {% %}`) are not run for
+  `WEBSOCKET` requests yet.
+- Postman import: Digest, OAuth 1, Hawk, AWS and NTLM auth are reported, not converted;
+  `pm.sendRequest`, `setNextRequest`, data files, `require()`, lodash, tv4 and CryptoJS become
+  TODO lines; `pm.request.headers.*` changes in pre-request scripts are not translated.
+
 
 - GraphQL: no multipart responses (`@defer` / `@stream`, incremental delivery) and no file
   uploads (multipart request spec); subscriptions over SSE are not supported (WebSocket only);
@@ -670,7 +763,8 @@ server in-process.
   fail with a Keychain error (not verified with a signed build yet).
 - JWT: JWE cannot be decrypted; `crit` headers and `x5c` chains are not validated; `aud`
   is shown but not checked against an expected value.
-- Response headers come from `HTTPURLResponse` (case/order normalised, duplicates merged).
+- Response headers come from `HTTPURLResponse` (case/order normalised, duplicates merged;
+  `Set-Cookie` headers are split back for the cookie jar).
 - Binary responses are shown as text (no image/PDF preview yet).
 - Unsigned (ad-hoc) builds only; no App Store / TestFlight setup.
 

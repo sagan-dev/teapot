@@ -53,6 +53,13 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        // Dropping a Postman collection / environment JSON opens the import sheet.
+        .dropDestination(for: URL.self) { urls, _ in
+            guard workspace.folderURL != nil, let url = urls.first(where: { $0.pathExtension.lowercased() == "json" }),
+                  let data = try? Data(contentsOf: url), PostmanImporter.detect(data) != nil else { return false }
+            workspace.showImport(data: data, fileName: url.lastPathComponent)
+            return true
+        }
         .searchable(text: $filter, placement: .sidebar, prompt: workspace.collections.isEmpty ? "Filter requests" : "Search operations and requests")
         .sheet(isPresented: $addingURL) {
             VStack(alignment: .leading, spacing: 12) {

@@ -6,7 +6,8 @@ struct ResponseView: View {
     @Environment(Workspace.self) private var workspace
 
     enum Tab: String, CaseIterable, Identifiable {
-        case body = "Body", errors = "Errors", stream = "Stream", headers = "Headers", raw = "Raw", tests = "Tests", console = "Console", jwt = "JWT"
+        case body = "Body", errors = "Errors", stream = "Stream", events = "Events", messages = "Messages", headers = "Headers",
+             cookies = "Cookies", timeline = "Timeline", raw = "Raw", tests = "Tests", console = "Console", jwt = "JWT"
         var id: String { rawValue }
     }
 
@@ -24,6 +25,11 @@ struct ResponseView: View {
             }
             if workspace.isStreaming {
                 GraphQLStreamView(messages: workspace.liveStream, isLive: true, onStop: { workspace.cancelRun() })
+            } else if workspace.isRunning && workspace.isWebSocketRunning {
+                WebSocketView(messages: workspace.liveWebSocket, isLive: true,
+                              onSend: { workspace.streamControl?.send($0) }, onStop: { workspace.cancelRun() })
+            } else if workspace.isRunning && !workspace.liveEvents.isEmpty {
+                ServerEventsView(events: workspace.liveEvents, isLive: true, onStop: { workspace.cancelRun() })
             } else if let result = workspace.selectedResult {
                 header(result)
                 Divider()
@@ -58,7 +64,7 @@ struct ResponseView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let r = result.response {
                 summary(r, graphQL: result.graphQL)
-            } else if result.stream != nil {
+            } else if result.stream != nil || result.webSocket != nil {
                 EmptyView()
             } else if let error = result.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -102,11 +108,14 @@ struct ResponseView: View {
 
     private func availableTabs(_ result: ExchangeResult) -> [Tab] {
         if result.stream != nil { return [.stream, .console] }
+        if result.webSocket != nil { return [.messages, .tests, .console] }
         return Tab.allCases.filter { t in
             switch t {
             case .jwt: !(result.response?.jwtCandidates.isEmpty ?? true)
             case .errors: result.graphQL != nil
-            case .stream: false
+            case .stream, .messages: false
+            case .events: result.response?.events != nil
+            case .timeline: result.response?.timeline != nil
             default: true
             }
         }
@@ -152,6 +161,12 @@ struct ResponseView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(r.request.curlCommand, forType: .string)
                 }
+                Divider()
+                ForEach(CodeLanguage.allCases.filter { $0 != .curl }) { language in
+                    Button("Copy as \(language.rawValue)") {
+                        workspace.copy(CodeExporter.generate(r.request, language: language, redactor: workspace.redactor, includeSecrets: false))
+                    }
+                }
             } label: {
                 Text("Copy as cURL")
             } primaryAction: {
@@ -187,6 +202,13 @@ struct ResponseView: View {
             return n == 0 ? "Errors" : "Errors \(n)"
         case .stream:
             return "Stream \(result.stream?.results.count ?? 0)"
+        case .events:
+            return "Events \(result.response?.events?.count ?? 0)"
+        case .messages:
+            return "Messages \(result.webSocket?.messages.filter { $0.direction == .sent || $0.direction == .received }.count ?? 0)"
+        case .cookies:
+            let n = (result.response?.cookies.count ?? 0)
+            return n == 0 ? "Cookies" : "Cookies \(n)"
         default:
             return tab.rawValue
         }
@@ -208,6 +230,20 @@ struct ResponseView: View {
             }
         case .errors:
             GraphQLErrorsView(result: result, responses: result.graphQL ?? [])
+        case .messages:
+            if let log = result.webSocket {
+                WebSocketView(messages: log.messages, log: log)
+            }
+        case .events:
+            ServerEventsView(events: result.response?.events ?? [], stopped: result.response?.streamStopped ?? false)
+        case .cookies:
+            if let r = result.response {
+                ResponseCookiesView(response: r, redactor: workspace.redactor)
+            }
+        case .timeline:
+            if let timeline = result.response?.timeline {
+                TimelineView(timeline: timeline)
+            }
         case .body, .headers, .raw:
             if let r = result.response {
                 responseContent(r)
@@ -230,7 +266,7 @@ struct ResponseView: View {
 
     @ViewBuilder
     private func responseContent(_ r: HTTPResponseRecord) -> some View {
-        switch tab == .errors || tab == .stream ? .body : tab {
+        switch [.errors, .stream, .events, .messages, .cookies, .timeline].contains(tab) ? .body : tab {
         case .headers:
             ScrollView {
                 let columns = [ZebraColumn(title: "Name", width: 190), ZebraColumn(title: "Value")]

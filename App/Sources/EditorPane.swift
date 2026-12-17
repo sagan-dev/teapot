@@ -32,7 +32,8 @@ struct EditorPane: View {
                 command: workspace.editorCommand,
                 completion: { text, offset, manual in
                     graphQL.completion(fileText: text, offset: offset, file: file, resolver: resolver, manual: manual)
-                }
+                },
+                onPasteText: { workspace.httpTextForPaste($0) }
             )
             .id(file.url)
             Divider()

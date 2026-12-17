@@ -99,7 +99,11 @@ final class Workspace {
     var selectedEnvironment: String? {
         didSet {
             UserDefaults.standard.set(selectedEnvironment, forKey: Keys.environment)
-            if oldValue != selectedEnvironment { configureAuth() }
+            if oldValue != selectedEnvironment {
+                configureAuth()
+                refreshNetworkWarnings()
+                cookieRevision += 1
+            }
         }
     }
 
@@ -129,6 +133,23 @@ final class Workspace {
     @ObservationIgnored private var subscriptionControl: GQLSubscriptionControl?
     /// Edits for the editor (undoable): insert at caret, replace ranges, select.
     private(set) var editorCommand: (command: EditorCommand, token: Int)?
+
+    // Everyday essentials (M6)
+    /// Cookie jars of the opened folder, one per environment (Application Support).
+    @ObservationIgnored var cookieStore: CookieJarStore?
+    /// Bumped when a jar changes (jars are not observable).
+    var cookieRevision = 0
+    /// Server-Sent Events of the running request.
+    var liveEvents: [SSEEvent] = []
+    /// Messages of the running WebSocket (single runs stay open until Stop).
+    var liveWebSocket: [WebSocketMessage] = []
+    /// The running request is a `WEBSOCKET` (its log is shown live, with a send box).
+    var isWebSocketRunning = false
+    @ObservationIgnored var streamControl: StreamControl?
+    /// Problems loading certificates / proxy settings of the selected environment.
+    var networkWarnings: [String] = []
+    /// File ▸ Import… sheet (also opened by dropping a Postman file on the sidebar).
+    var importModel: ImportModel?
 
     // Editor state
     var cursorLine = 1
@@ -221,7 +242,8 @@ final class Workspace {
 
     var settings: ExecutionSettings {
         let d = UserDefaults.standard
-        return ExecutionSettings(followRedirects: d.bool(forKey: Keys.followRedirects), timeout: max(1, d.double(forKey: Keys.timeout)))
+        return ExecutionSettings(followRedirects: d.bool(forKey: Keys.followRedirects), timeout: max(1, d.double(forKey: Keys.timeout)),
+                                 network: networkConfiguration)
     }
 
     var resolver: VariableResolver {
@@ -283,6 +305,8 @@ final class Workspace {
         sessions = [:]
         lastOperationKey = nil
         runner = RequestRunner(globals: GlobalVariableStore(fileURL: Self.globalsURL(for: url)), executor: executor)
+        cookieStore = CookieJarStore(directory: Self.cookiesDirectory(for: url))
+        cookieRevision += 1
         graphQL.reset(folder: url)
         if saveBookmark {
             let data = (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
@@ -326,6 +350,7 @@ final class Workspace {
         if let sel = selectedEnvironment, !environments.names.contains(sel) { selectedEnvironment = nil }
         if selectedEnvironment == nil { selectedEnvironment = envStore.environmentNames.first }
         configureAuth()
+        refreshNetworkWarnings()
     }
 
     /// Recomputes the flat environment values (after edits or Keychain changes).
@@ -398,6 +423,7 @@ final class Workspace {
             operations[request.index] = op
         }
         let title = "\(request.method) \(request.displayName)" + (operations[request.index].map { " · \($0)" } ?? "")
+        isWebSocketRunning = request.method == "WEBSOCKET"
         start(title: title, runAll: false, file: file, graphQLOperations: operations) { runner, context, onResult in
             await runner.run(request, context: context, onResult: onResult)
         }
@@ -413,6 +439,7 @@ final class Workspace {
         for r in file.parsed.requests where r.method == "GRAPHQL" {
             if let picked = graphQL.pickedOperations[GraphQLModel.pickKey(file, r)] { operations[r.index] = picked }
         }
+        isWebSocketRunning = false
         start(title: "Run all · \(file.name)", runAll: true, file: file, graphQLOperations: operations) { runner, context, onResult in
             await runner.runAll(context: context, onResult: onResult)
         }
@@ -465,6 +492,26 @@ final class Workspace {
                 self.liveStream.append(message)
             }
         }
+        // Cookies, Server-Sent Events and WebSockets.
+        context.cookieJar = currentCookieJar
+        let stream = StreamControl()
+        streamControl = stream
+        context.streamControl = stream
+        context.keepWebSocketsOpen = !runAll
+        liveEvents = []
+        liveWebSocket = []
+        context.onServerEvent = { [weak self] event in
+            await MainActor.run {
+                guard let self, self.runID == id else { return }
+                self.liveEvents.append(event)
+            }
+        }
+        context.onWebSocketMessage = { [weak self] message in
+            await MainActor.run {
+                guard let self, self.runID == id else { return }
+                self.liveWebSocket.append(message)
+            }
+        }
         let selection = sidebarSelection
         runItem = item ?? { _ in selection ?? .collection("") }
         let sink: RequestRunner.ResultHandler = { [weak self] result in
@@ -474,6 +521,8 @@ final class Workspace {
             let final = await body(runner, context, sink)
             guard let self, !Task.isCancelled, runID == id else { return }
             isRunning = false
+            isWebSocketRunning = false
+            cookieStore?.saveAll()
             // Jump to the first failure so a red iteration is visible right away.
             if final.count > 1, let failed = final.first(where: { !$0.isSuccess }) { selectedResultID = failed.id }
             if final.isEmpty { runError = "Nothing was sent." }
@@ -506,8 +555,14 @@ final class Workspace {
             control.stop()
             return
         }
+        // An event stream or a WebSocket is closed gracefully and keeps what arrived.
+        if isLiveHTTPStream, let control = streamControl, !control.isStopped {
+            control.stop()
+            return
+        }
         runTask?.cancel()
         isRunning = false
+        isWebSocketRunning = false
     }
 
     var isStreaming: Bool { isRunning && !liveStream.isEmpty }

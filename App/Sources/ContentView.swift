@@ -16,12 +16,20 @@ struct ContentView: View {
         .navigationSubtitle(workspace.activeSession.map { "\($0.collection.name) · \($0.operation.id)" } ?? workspace.selectedFile?.relativePath ?? "")
         .toolbar { toolbar }
         .frame(minWidth: 900, minHeight: 560)
+        .sheet(item: Binding(get: { workspace.importModel }, set: { workspace.importModel = $0 })) { model in
+            ImportView(model: model).environment(workspace)
+        }
         .task {
             // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.
             let d = UserDefaults.standard
             if let token = d.string(forKey: "TeapotInspectJWT") { workspace.jwtInput = token }
             #if DEBUG
             DebugSnapshot.scheduleIfRequested()
+            // `-TeapotImportBase64 <base64 postman json>` opens the import sheet with it (screenshots).
+            if let encoded = d.string(forKey: "TeapotImportBase64"), let data = Data(base64Encoded: encoded) {
+                try? await Task.sleep(for: .milliseconds(400))
+                workspace.showImport(data: data, fileName: "tea-shop.postman_collection.json")
+            }
             #endif
             if let id = d.string(forKey: "TeapotOpenWindow") {
                 try? await Task.sleep(for: .milliseconds(600))

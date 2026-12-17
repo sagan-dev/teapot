@@ -12,7 +12,9 @@ enum DebugSnapshot {
         let delay = d.double(forKey: "TeapotSnapshotDelay") > 0 ? d.double(forKey: "TeapotSnapshotDelay") : 6
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(delay))
-            for (i, window) in NSApp.windows.enumerated() where window.isVisible && window.frame.width > 300 {
+            var written = Set<URL>()
+            let all = NSApp.windows + NSApp.windows.compactMap(\.attachedSheet)
+            for (i, window) in all.enumerated() where window.isVisible && window.frame.width > 300 {
                 guard let view = window.contentView?.superview ?? window.contentView,
                       let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
                 view.cacheDisplay(in: view.bounds, to: rep)
@@ -30,11 +32,14 @@ enum DebugSnapshot {
                 rep.draw(in: full, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
                 NSGraphicsContext.restoreGraphicsState()
                 let id = window.identifier?.rawValue.replacingOccurrences(of: "/", with: "_") ?? "\(i)"
-                let url = URL.temporaryDirectory.appendingPathComponent("\(name)-\(id).png")
+                var url = URL.temporaryDirectory.appendingPathComponent("\(name)-\(id).png")
+                if written.contains(url) { url = URL.temporaryDirectory.appendingPathComponent("\(name)-\(id)-\(i).png") }
+                written.insert(url)
                 try? flat.representation(using: .png, properties: [:])?.write(to: url)
                 NSLog("Teapot snapshot: \(url.path)")
             }
-            NSApp.terminate(nil)
+            // A presented sheet can block terminate(_:); this is a debug-only screenshot run.
+            exit(0)
         }
     }
 }

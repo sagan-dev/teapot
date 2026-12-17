@@ -11,6 +11,10 @@ extension Workspace {
     var redactor: Redactor {
         var r = Redactor(secrets: envStore.secretValues(for: selectedEnvironment, secrets: secrets))
         r.add(obtainedTokens)
+        // Cookie values of the jar are masked too (Settings ▸ "Mask cookie values").
+        if UserDefaults.standard.object(forKey: "maskCookieValues") as? Bool ?? true, let jar = currentCookieJar {
+            r.add(jar.all().map(\.value))
+        }
         return r
     }
 
@@ -40,7 +44,7 @@ extension Workspace {
 
     // MARK: Editing
 
-    private func mutateEnvironments(_ change: (inout EnvironmentStore) throws -> Void) {
+    func mutateEnvironments(_ change: (inout EnvironmentStore) throws -> Void) {
         var store = envStore
         do {
             try change(&store)
