@@ -1,8 +1,9 @@
-import AppKit
+import SwiftUI
 import CryptoKit
 import Foundation
 import Observation
 import TeapotCore
+import UniformTypeIdentifiers
 
 /// One OpenAPI spec shown in the sidebar.
 @Observable
@@ -175,14 +176,12 @@ extension Workspace {
     /// collection stays reachable (sandbox) and the config stays relative and git-friendly.
     func addSpecFile() {
         guard let folderURL else { return }
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.json, .yaml]
-        panel.message = "Choose an OpenAPI 3.0 / 3.1 file (JSON or YAML)"
-        panel.directoryURL = folderURL
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        pickFile(types: [.json, .yaml], directory: folderURL, message: "Choose an OpenAPI 3.0 / 3.1 file (JSON or YAML)") { [weak self] url in
+            self?.addSpecFile(url, folderURL: folderURL)
+        }
+    }
+
+    private func addSpecFile(_ url: URL, folderURL: URL) {
         var relative: String
         let folderPath = folderURL.standardizedFileURL.path + "/"
         if url.standardizedFileURL.path.hasPrefix(folderPath) {
@@ -302,11 +301,22 @@ extension Workspace {
 
     func saveOperationToNewFile(_ session: OperationSession) {
         guard let folderURL else { return }
+        let name = (session.operation.operationId ?? "requests") + ".http"
+        #if os(macOS)
         let panel = NSSavePanel()
         panel.directoryURL = folderURL
-        panel.nameFieldStringValue = (session.operation.operationId ?? "requests") + ".http"
+        panel.nameFieldStringValue = name
         panel.allowedContentTypes = [.init(filenameExtension: "http") ?? .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        #else
+        // iPad: a new file in the opened folder (a free name: requests.http, requests-2.http, …).
+        var url = folderURL.appendingPathComponent(name)
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = folderURL.appendingPathComponent("\((name as NSString).deletingPathExtension)-\(n).http")
+            n += 1
+        }
+        #endif
         let text = session.httpText(in: self, includeHeader: true)
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)

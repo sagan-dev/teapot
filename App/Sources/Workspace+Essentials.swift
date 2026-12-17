@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import CryptoKit
 import Foundation
 import TeapotCore
@@ -37,20 +37,25 @@ extension Workspace {
 
     func exportCookies(environment: String?) {
         guard let jar = cookieJar(for: environment) else { return }
+        #if os(macOS)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "http-client.cookies"
         panel.message = "Cookies in the JetBrains http-client.cookies format"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? jar.jetBrainsText().write(to: url, atomically: true, encoding: .utf8)
+        #else
+        // iPad: the cookies go to the pasteboard (they are secrets; never into the folder).
+        Platform.copy(jar.jetBrainsText())
+        #endif
     }
 
     func importCookies(environment: String?) {
         guard let jar = cookieJar(for: environment) else { return }
-        let panel = NSOpenPanel()
-        panel.message = "Choose an http-client.cookies file (JetBrains format)"
-        guard panel.runModal() == .OK, let url = panel.url, let text = try? String(contentsOf: url, encoding: .utf8) else { return }
-        _ = jar.importJetBrains(text)
-        cookiesChanged(jar)
+        pickFile(types: [.item], message: "Choose an http-client.cookies file (JetBrains format)") { [weak self] url in
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return }
+            _ = jar.importJetBrains(text)
+            self?.cookiesChanged(jar)
+        }
     }
 
     // MARK: Network settings
@@ -93,8 +98,7 @@ extension Workspace {
     }
 
     func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        Platform.copy(text)
     }
 
     /// Exported code sends the jar's cookies too (merged with a manual `Cookie` header).

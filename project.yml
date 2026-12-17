@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: dev.sagan
   deploymentTarget:
     macOS: "26.0"
+    iOS: "26.0"
   createIntermediateGroups: true
   generateEmptyDirectories: false
 settings:
@@ -26,6 +27,7 @@ targets:
     platform: macOS
     sources:
       - path: App/Sources
+      - path: App/macOS
       - path: App/Resources
       - path: samples
         type: folder
@@ -33,16 +35,16 @@ targets:
     dependencies:
       - package: TeapotCore
     entitlements:
-      path: App/Teapot.entitlements
+      path: App/macOS/Teapot.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
-        # Loopback listener for OAuth redirects (http://127.0.0.1:41800/callback).
+        # Loopback listeners: OAuth redirects (http://127.0.0.1:41800/callback) and the mock server.
         com.apple.security.network.server: true
         com.apple.security.files.user-selected.read-write: true
         com.apple.security.files.bookmarks.app-scope: true
     info:
-      path: App/Info.plist
+      path: App/macOS/Info.plist
       properties:
         CFBundleDisplayName: "418 Teapot"
         CFBundleName: "418 Teapot"
@@ -61,3 +63,53 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_PREVIEWS: YES
         COMBINE_HIDPI_IMAGES: YES
+
+  # iPad app (M8): same bundle id as the macOS app (universal purchase), iPad only.
+  TeapotPad:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/Sources
+      - path: App/iOS
+      - path: App/Resources
+      - path: samples
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: TeapotCore
+    info:
+      path: App/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: "418 Teapot"
+        CFBundleName: "418 Teapot"
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSHumanReadableCopyright: "© 2026 sagan.dev"
+        UILaunchScreen: {}
+        UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # The app's own Documents folder shows up in Files (a place for .http folders too).
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: "418 Teapot sends your requests to servers on the local network."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_NAME: "418 Teapot"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.sagan.teapot
+        PRODUCT_MODULE_NAME: Teapot
+        INFOPLIST_KEY_CFBundleDisplayName: "418 Teapot"
+        TARGETED_DEVICE_FAMILY: "2"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        # Ad-hoc signing ("-") is for the Simulator; devices need a development identity.
+        "CODE_SIGN_IDENTITY[sdk=iphoneos*]": "Apple Development"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: YES

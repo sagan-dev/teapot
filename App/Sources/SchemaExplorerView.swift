@@ -17,7 +17,7 @@ struct SchemaExplorerView: View {
         let _ = graphQL.schemaVersion
         Group {
             if let entry = graphQL.explorerEntry {
-                HSplitView {
+                SplitHStack {
                     VStack(spacing: 0) {
                         TextField("Search types and fields", text: $search)
                             .textFieldStyle(.roundedBorder)
@@ -331,7 +331,7 @@ private struct TypeDetail: View {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).frame(width: 140, alignment: .leading)
             ForEach(names, id: \.self) { n in
                 Button(n) { open(n, nil) }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
                     .font(.system(size: 12, design: .monospaced))
             }
         }
@@ -390,7 +390,7 @@ private struct TypeDetail: View {
                         }
                     case "Type":
                         Button(f.type.description) { open(f.type.namedType, f.name) }
-                            .buttonStyle(.link)
+                            .linkButtonStyle()
                             .disabled(schema[f.type.namedType]?.isBuiltIn == true && schema[f.type.namedType]?.kind == .scalar)
                     case "Description":
                         VStack(alignment: .leading, spacing: 2) {
@@ -421,7 +421,7 @@ private struct TypeDetail: View {
                     switch column.title {
                     case "Input field": Text(f.name).strikethrough(f.isDeprecated)
                     case "Type":
-                        Button(f.type.description + (f.defaultValue.map { " = \($0)" } ?? "")) { open(f.type.namedType, nil) }.buttonStyle(.link)
+                        Button(f.type.description + (f.defaultValue.map { " = \($0)" } ?? "")) { open(f.type.namedType, nil) }.linkButtonStyle()
                     default:
                         VStack(alignment: .leading, spacing: 2) {
                             if f.isDeprecated {

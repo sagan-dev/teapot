@@ -1,0 +1,122 @@
+import SwiftUI
+import TeapotCore
+
+struct EnvironmentPicker: View {
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.openTool) private var openWindow
+
+    var body: some View {
+        Menu {
+            Picker("Environment", selection: Binding(
+                get: { workspace.selectedEnvironment },
+                set: { workspace.selectedEnvironment = $0 }
+            )) {
+                Text("No Environment").tag(String?.none)
+                ForEach(workspace.environments.names, id: \.self) { name in
+                    Text(name).tag(String?.some(name))
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button("Reload Environments") { workspace.loadEnvironments() }
+            Button("Environments & Variables…") { openWindow(id: "variables") }
+            Button("Auth Profiles…") { openWindow(id: "auth") }
+            if let err = workspace.environmentError {
+                Text(err)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(workspace.environmentError != nil ? .orange : workspace.selectedEnvironment == nil ? .secondary : .green)
+                    .frame(width: 7, height: 7)
+                Text(workspace.selectedEnvironment ?? "No env")
+            }
+        }
+        .help(workspace.environmentError ?? "Environment from http-client.env.json (+ private overrides)")
+    }
+}
+
+struct WelcomeView: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        VStack(spacing: 18) {
+            #if os(macOS)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
+            #else
+            Image(systemName: "cup.and.saucer.fill")
+                .font(.system(size: 64))
+                .foregroundStyle(.tint)
+                .frame(width: 96, height: 96)
+            #endif
+            Text("418 Teapot").font(.largeTitle.weight(.semibold))
+            Text(Platform.isPad
+                 ? "Open a folder with JetBrains-style .http files — from iCloud Drive, On My iPad or a git client's repositories in Files.\nEnvironments are read from http-client.env.json and http-client.private.env.json."
+                 : "Open a folder with JetBrains-style .http files.\nEnvironments are read from http-client.env.json and http-client.private.env.json.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button("Open Folder…", systemImage: "folder") { workspace.chooseFolder() }
+                        .buttonStyle(.glassProminent)
+                    Button("Open Samples", systemImage: "cup.and.saucer") { workspace.openSamples() }
+                        .buttonStyle(.glass)
+                }
+                .controlSize(.large)
+            }
+        }
+        .padding(40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Mock server state in the toolbar; opens the Mock Server window / sheet.
+struct MockToolbarButton: View {
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.openTool) private var openTool
+
+    var body: some View {
+        let mock = workspace.mock
+        Button {
+            openTool(id: "mock")
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "theatermasks")
+                if let port = mock.boundPort {
+                    Circle().fill(.green).frame(width: 6, height: 6)
+                    Text(verbatim: ":\(port)").monospacedDigit()
+                }
+            }
+        }
+        .help(mock.baseURL.map { "Mock server running on \($0) (⌥⌘M)" } ?? "Mock Server (⌥⌘M)")
+    }
+}
+
+struct SettingsView: View {
+    @AppStorage("followRedirects") private var followRedirects = true
+    @AppStorage("requestTimeout") private var timeout = 30.0
+    @AppStorage("maskCookieValues") private var maskCookieValues = true
+
+    var body: some View {
+        Form {
+            Toggle("Follow redirects", isOn: $followRedirects)
+            Text("A request's `# @no-redirect` tag always disables redirects.")
+                .font(.caption).foregroundStyle(.secondary)
+            Stepper(value: $timeout, in: 1...600, step: 5) {
+                Text("Timeout: \(Int(timeout)) s")
+            }
+            Text("A request's `# @timeout N` tag overrides this.")
+                .font(.caption).foregroundStyle(.secondary)
+            Toggle("Mask cookie values", isOn: $maskCookieValues)
+            Text("Cookie values of the jar are masked in copied code, cURL and the console. Copy … (Including Secrets) includes them.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .formStyle(.grouped)
+        #if os(macOS)
+        .frame(width: 420)
+        .padding()
+        #endif
+    }
+}

@@ -16,8 +16,7 @@ struct ContentView: View {
         .navigationSubtitle(workspace.activeSession.map { "\($0.collection.name) · \($0.operation.id)" } ?? workspace.selectedFile?.relativePath ?? "")
         .toolbar { toolbar }
         .frame(minWidth: 900, minHeight: 560)
-        // Saved files change git status.
-        .onChange(of: workspace.files.filter(\.isDirty).count) { workspace.git.refreshSoon(delay: 0.6) }
+        .modifier(RefreshOnChanges())
         .sheet(item: Binding(get: { workspace.importModel }, set: { workspace.importModel = $0 })) { model in
             ImportView(model: model).environment(workspace)
         }
@@ -85,6 +84,9 @@ struct ContentView: View {
                 .help("Environments & Variables (⌥⌘E)")
         }
         ToolbarItem(placement: .primaryAction) {
+            MockToolbarButton()
+        }
+        ToolbarItem(placement: .primaryAction) {
             GitToolbarButton()
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -131,64 +133,31 @@ struct GitToolbarButton: View {
     }
 }
 
-struct EnvironmentPicker: View {
-    @Environment(Workspace.self) private var workspace
+/// Opens tools as windows on macOS (shared views call `openTool(id:)`).
+struct MacToolOpener: ViewModifier {
     @Environment(\.openWindow) private var openWindow
 
-    var body: some View {
-        Menu {
-            Picker("Environment", selection: Binding(
-                get: { workspace.selectedEnvironment },
-                set: { workspace.selectedEnvironment = $0 }
-            )) {
-                Text("No Environment").tag(String?.none)
-                ForEach(workspace.environments.names, id: \.self) { name in
-                    Text(name).tag(String?.some(name))
-                }
-            }
-            .pickerStyle(.inline)
-            Divider()
-            Button("Reload Environments") { workspace.loadEnvironments() }
-            Button("Environments & Variables…") { openWindow(id: "variables") }
-            Button("Auth Profiles…") { openWindow(id: "auth") }
-            if let err = workspace.environmentError {
-                Text(err)
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(workspace.environmentError != nil ? .orange : workspace.selectedEnvironment == nil ? .secondary : .green)
-                    .frame(width: 7, height: 7)
-                Text(workspace.selectedEnvironment ?? "No env")
-            }
-        }
-        .help(workspace.environmentError ?? "Environment from http-client.env.json (+ private overrides)")
+    func body(content: Content) -> some View {
+        content.environment(\.openTool, OpenToolAction { openWindow(id: $0) })
     }
 }
 
-struct WelcomeView: View {
+extension View {
+    func toolOpener() -> some View { modifier(MacToolOpener()) }
+}
+
+/// Saved files change git status and mock routes; loaded collections change mock routes.
+private struct RefreshOnChanges: ViewModifier {
     @Environment(Workspace.self) private var workspace
 
-    var body: some View {
-        VStack(spacing: 18) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 96, height: 96)
-            Text("418 Teapot").font(.largeTitle.weight(.semibold))
-            Text("Open a folder with JetBrains-style .http files.\nEnvironments are read from http-client.env.json and http-client.private.env.json.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
-                    Button("Open Folder…", systemImage: "folder") { workspace.chooseFolder() }
-                        .buttonStyle(.glassProminent)
-                    Button("Open Samples", systemImage: "cup.and.saucer") { workspace.openSamples() }
-                        .buttonStyle(.glass)
-                }
-                .controlSize(.large)
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: workspace.files.filter(\.isDirty).count) {
+                workspace.git.refreshSoon(delay: 0.6)
+                if workspace.mock.isRunning { workspace.mock.refreshRoutes(workspace) }
             }
-        }
-        .padding(40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: workspace.collections.filter { $0.document != nil }.count) {
+                if workspace.mock.isRunning { workspace.mock.refreshRoutes(workspace) }
+            }
     }
 }

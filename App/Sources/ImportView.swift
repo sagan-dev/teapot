@@ -1,4 +1,3 @@
-import AppKit
 import Observation
 import SwiftUI
 import TeapotCore
@@ -36,11 +35,10 @@ final class ImportModel: Identifiable {
     }
 
     func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.message = "Choose a Postman collection (v2.0 / v2.1) or environment export"
-        guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
-        load(data: data, name: url.lastPathComponent)
+        workspace?.pickFile(types: [.json], message: "Choose a Postman collection (v2.0 / v2.1) or environment export") { [weak self] url in
+            guard let data = try? Data(contentsOf: url) else { return }
+            self?.load(data: data, name: url.lastPathComponent)
+        }
     }
 
     func load(data: Data, name: String) {
@@ -155,7 +153,7 @@ struct ImportView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            HSplitView {
+            SplitHStack {
                 options
                     .frame(minWidth: 300, idealWidth: 330, maxWidth: 380)
                 preview

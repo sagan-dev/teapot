@@ -153,10 +153,9 @@ private struct DeviceCodeSheet: View {
             Text(device.verificationURI.absoluteString).font(.callout.monospaced()).textSelection(.enabled)
             HStack {
                 Button("Copy Code") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(device.userCode, forType: .string)
+                    Platform.copy(device.userCode)
                 }
-                Button("Open Page") { NSWorkspace.shared.open(device.verificationURIComplete ?? device.verificationURI) }
+                Button("Open Page") { Platform.open(device.verificationURIComplete ?? device.verificationURI) }
                     .buttonStyle(.glassProminent)
             }
             HStack(spacing: 6) {
@@ -167,7 +166,7 @@ private struct DeviceCodeSheet: View {
                 workspace.perform(.signOut, profile: profile)
                 workspace.deviceCode = nil
             }
-            .buttonStyle(.link)
+            .linkButtonStyle()
         }
         .padding(24)
         .frame(width: 380)

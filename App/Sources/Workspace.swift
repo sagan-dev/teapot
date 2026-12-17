@@ -1,5 +1,6 @@
-import AppKit
+import SwiftUI
 import CryptoKit
+import UniformTypeIdentifiers
 import Foundation
 import Observation
 import TeapotCore
@@ -158,8 +159,20 @@ final class Workspace {
     var rowResults: [RowKey: [Int: ExchangeResult]] = [:]
     /// Bumped when a data file changes (bind / unbind / refresh) so previews recompute.
     var dataRevision = 0
-    /// Source control state of the opened folder.
+    #if os(macOS)
+    /// Source control state of the opened folder (macOS only: iPadOS has no git binary).
     let git = GitModel()
+    #endif
+
+    // iPad and extras (M8)
+    /// A file the user is asked to pick (the iPad app presents the document picker for it).
+    var fileRequest: FileRequest?
+    /// The built-in mock server.
+    let mock = MockServerModel()
+    #if os(iOS)
+    /// The tool shown as a sheet (windows on macOS).
+    var presentedTool: PadTool?
+    #endif
 
     // Editor state
     var cursorLine = 1
@@ -272,22 +285,29 @@ final class Workspace {
         }
         guard let data = UserDefaults.standard.data(forKey: Keys.bookmark) else { return }
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &stale) else {
+        guard let url = try? URL(resolvingBookmarkData: data, options: Self.bookmarkOptions, relativeTo: nil, bookmarkDataIsStale: &stale) else {
             UserDefaults.standard.removeObject(forKey: Keys.bookmark)
             return
         }
         open(folder: url, saveBookmark: stale)
     }
 
+    /// Security-scoped bookmarks: explicit on macOS (App Sandbox), implicit on iPadOS (URLs
+    /// from the document picker carry their scope; the option does not exist there).
+    #if os(macOS)
+    static let bookmarkOptions: URL.BookmarkResolutionOptions = [.withSecurityScope]
+    static let bookmarkCreationOptions: URL.BookmarkCreationOptions = [.withSecurityScope]
+    #else
+    static let bookmarkOptions: URL.BookmarkResolutionOptions = []
+    static let bookmarkCreationOptions: URL.BookmarkCreationOptions = []
+    #endif
+
+    /// Open panel on macOS; on iPad the document picker (iCloud Drive, On My iPad, or a
+    /// file provider such as a git client's repositories).
     func chooseFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Open"
-        panel.message = "Choose a folder with .http files"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        open(folder: url, saveBookmark: true)
+        pickFile(types: [.folder], message: "Choose a folder with .http files") { [weak self] url in
+            self?.open(folder: url, saveBookmark: true)
+        }
     }
 
     /// Copies the bundled samples into the app container (so they are editable) and opens them.
@@ -318,10 +338,12 @@ final class Workspace {
         cookieStore = CookieJarStore(directory: Self.cookiesDirectory(for: url))
         cookieRevision += 1
         graphQL.reset(folder: url)
+        #if os(macOS)
         git.reset(folder: url)
+        #endif
         rowResults = [:]
         if saveBookmark {
-            let data = (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
+            let data = (try? url.bookmarkData(options: Self.bookmarkCreationOptions, includingResourceValuesForKeys: nil, relativeTo: nil))
                 ?? (try? url.bookmarkData())
             UserDefaults.standard.set(data, forKey: Keys.bookmark)
         }
@@ -344,6 +366,7 @@ final class Workspace {
         }
         loadEnvironments()
         reloadCollections()
+        mock.refreshRoutes(self)
         if selectedFile == nil { selectedFileURL = files.first?.url }
         expandedFiles.formUnion(files.prefix(3).map(\.url))
     }
@@ -370,14 +393,32 @@ final class Workspace {
         environments = envStore.environmentSet(secrets: secrets)
     }
 
+    #if os(macOS)
+    private static let scanOptions: FileManager.DirectoryEnumerationOptions = [.skipsHiddenFiles, .skipsPackageDescendants]
+    #else
+    /// Hidden files are skipped by hand: iCloud placeholders are hidden files too.
+    private static let scanOptions: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+    #endif
+
     static func scan(_ root: URL) -> [URL] {
         let skip: Set<String> = ["node_modules", ".git", ".build", "build", "DerivedData", "Pods"]
         guard let e = FileManager.default.enumerator(
-            at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            at: root, includingPropertiesForKeys: [.isDirectoryKey], options: scanOptions
         ) else { return [] }
         var out: [URL] = []
         for case let url as URL in e {
             if skip.contains(url.lastPathComponent) { e.skipDescendants(); continue }
+            #if os(iOS)
+            // iCloud Drive placeholders (`.name.http.icloud`) are hidden: ask for a download.
+            if url.pathExtension == "icloud", url.lastPathComponent.hasPrefix(".") {
+                let real = url.deletingLastPathComponent().appendingPathComponent(String(url.deletingPathExtension().lastPathComponent.dropFirst()))
+                if ["http", "rest"].contains(real.pathExtension.lowercased()) {
+                    try? FileManager.default.startDownloadingUbiquitousItem(at: real)
+                }
+                continue
+            }
+            if url.lastPathComponent.hasPrefix(".") { e.skipDescendants(); continue }
+            #endif
             if e.level > 6 { e.skipDescendants(); continue }
             if ["http", "rest"].contains(url.pathExtension.lowercased()) { out.append(url) }
         }

@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import Foundation
 import TeapotCore
 import UniformTypeIdentifiers
@@ -38,16 +38,13 @@ extension Workspace {
     /// Picks a CSV file and writes `# @data ./file.csv` into the request. Files outside the
     /// opened folder are copied next to the `.http` file (the folder must stay self-contained).
     func chooseDataFile(for request: HTTPRequestDefinition, in file: HTTPFileDocument) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText]
-        panel.directoryURL = file.url.deletingLastPathComponent()
-        panel.prompt = "Bind"
-        panel.message = "Choose a CSV file: the header row names the variables, every row is one iteration."
-        guard panel.runModal() == .OK, let picked = panel.url else { return }
-        bindDataFile(picked, to: request, in: file)
+        // Numbers documents can be picked so the Data tab can explain how to export them.
+        let numbers = UTType(filenameExtension: "numbers").map { [$0] } ?? []
+        pickFile(types: [.commaSeparatedText, .tabSeparatedText, .plainText] + numbers, directory: file.url.deletingLastPathComponent(),
+                 message: "Choose a CSV file: the header row names the variables, every row is one iteration.", prompt: "Bind") { [weak self] picked in
+            // A Numbers document is bound too: the Data tab then explains the CSV export.
+            self?.bindDataFile(picked, to: request, in: file)
+        }
     }
 
     func bindDataFile(_ picked: URL, to request: HTTPRequestDefinition, in file: HTTPFileDocument) {
@@ -78,14 +75,21 @@ extension Workspace {
         dataRevision += 1
     }
 
+    /// `orders.csv` next to a bound `orders.numbers` (the export the Data tab asks for), if it exists.
+    func exportedCSV(for request: HTTPRequestDefinition, in file: HTTPFileDocument) -> URL? {
+        guard let url = dataFileURL(request, in: file), DataBinding.isNumbersDocument(url) else { return nil }
+        let csv = url.deletingLastPathComponent().appendingPathComponent(DataBinding.csvExportName(for: url))
+        return FileManager.default.fileExists(atPath: csv.path) ? csv : nil
+    }
+
     func openDataFile(_ request: HTTPRequestDefinition, in file: HTTPFileDocument) {
         guard let url = dataFileURL(request, in: file) else { return }
-        NSWorkspace.shared.open(url)
+        Platform.open(url)
     }
 
     func revealDataFile(_ request: HTTPRequestDefinition, in file: HTTPFileDocument) {
         guard let url = dataFileURL(request, in: file) else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        Platform.reveal([url])
     }
 
     /// Selects the response of a row in the response panel (when it is part of the shown run).

@@ -125,7 +125,7 @@ struct JWTInspectorView: View {
                     Button(fetching ? "Fetching…" : "Fetch JWKS from issuer", systemImage: "arrow.down.circle") {
                         fetchJWKS(issuer: iss)
                     }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
                     .disabled(fetching)
                     .help("\(iss)/.well-known/openid-configuration → jwks_uri")
                 }
@@ -176,10 +176,9 @@ struct JWTInspectorView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 Button("Copy Payload") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(jwt.payloadText, forType: .string)
+                    Platform.copy(jwt.payloadText)
                 }
-                .buttonStyle(.link)
+                .linkButtonStyle()
             }
             if showJSON {
                 HStack(alignment: .top, spacing: 12) {

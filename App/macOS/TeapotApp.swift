@@ -10,12 +10,20 @@ struct TeapotApp: App {
         Window("418 Teapot", id: "main") {
             ContentView()
                 .environment(workspace)
+                .toolOpener()
                 .task {
                     workspace.restore()
+                    #if DEBUG
+                    await DebugHooks.startMockIfRequested(workspace)
+                    #endif
                     workspace.autoRunIfRequested()
+                    #if DEBUG
+                    DebugHooks.runAllIfRequested(workspace)
+                    #endif
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     for f in workspace.files { f.saveNow() }
+                    workspace.mock.stop()
                 }
         }
         .defaultSize(width: 1440, height: 900)
@@ -33,6 +41,8 @@ struct TeapotApp: App {
                     .keyboardShortcut("n", modifiers: [.command, .option])
                 Button("Source Control") { openWindow(id: "git") }
                     .keyboardShortcut("c", modifiers: [.command, .control])
+                Button("Mock Server") { openWindow(id: "mock") }
+                    .keyboardShortcut("m", modifiers: [.command, .option])
                 Divider()
                 Button("Move Private Values to Keychain") { workspace.moveAllPrivateValuesToKeychain() }
                     .disabled(workspace.envStore.privatePlainValues.isEmpty)
@@ -97,67 +107,47 @@ struct TeapotApp: App {
         }
 
         Window("Environments & Variables", id: "variables") {
-            VariablesView().environment(workspace)
+            VariablesView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 1180, height: 720)
 
         Window("Auth Profiles", id: "auth") {
-            AuthProfilesView().environment(workspace)
+            AuthProfilesView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 760, height: 520)
 
         Window("Schema Explorer", id: "schema") {
-            SchemaExplorerView().environment(workspace)
+            SchemaExplorerView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 1180, height: 760)
 
         Window("JWT Inspector", id: "jwt") {
-            JWTToolView().environment(workspace)
+            JWTToolView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 900, height: 760)
 
         Window("Cookie Jar", id: "cookies") {
-            CookieJarView().environment(workspace)
+            CookieJarView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 1080, height: 520)
 
         Window("Source Control", id: "git") {
-            GitView().environment(workspace)
+            GitView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 1180, height: 720)
 
+        Window("Mock Server", id: "mock") {
+            MockServerView().environment(workspace).toolOpener()
+        }
+        .defaultSize(width: 1180, height: 640)
+
         Window("Network Settings", id: "network") {
-            NetworkSettingsView().environment(workspace)
+            NetworkSettingsView().environment(workspace).toolOpener()
         }
         .defaultSize(width: 680, height: 720)
 
         Settings {
             SettingsView()
         }
-    }
-}
-
-struct SettingsView: View {
-    @AppStorage("followRedirects") private var followRedirects = true
-    @AppStorage("requestTimeout") private var timeout = 30.0
-    @AppStorage("maskCookieValues") private var maskCookieValues = true
-
-    var body: some View {
-        Form {
-            Toggle("Follow redirects", isOn: $followRedirects)
-            Text("A request's `# @no-redirect` tag always disables redirects.")
-                .font(.caption).foregroundStyle(.secondary)
-            Stepper(value: $timeout, in: 1...600, step: 5) {
-                Text("Timeout: \(Int(timeout)) s")
-            }
-            Text("A request's `# @timeout N` tag overrides this.")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("Mask cookie values", isOn: $maskCookieValues)
-            Text("Cookie values of the jar are masked in copied code, cURL and the console. Copy … (Including Secrets) includes them.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .formStyle(.grouped)
-        .frame(width: 420)
-        .padding()
     }
 }

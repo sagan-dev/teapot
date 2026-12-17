@@ -1,6 +1,6 @@
-import AppKit
 import SwiftUI
 import TeapotCore
+import UniformTypeIdentifiers
 
 /// Form generated from the operation's parameters and request body schema.
 struct SchemaFormView: View {
@@ -362,7 +362,7 @@ struct SchemaField: View {
             } label: {
                 Label("Add item", systemImage: "plus")
             }
-            .buttonStyle(.link)
+            .linkButtonStyle()
             .font(.caption)
             Spacer()
             if let onRemove { removeButton(onRemove) }
@@ -408,7 +408,7 @@ struct MapFields: View {
             } label: {
                 Label("Add property", systemImage: "plus")
             }
-            .buttonStyle(.link)
+            .linkButtonStyle()
             .font(.caption)
         }
         .padding(.leading, 16 + CGFloat(depth) * 16 + 28)
@@ -420,6 +420,7 @@ struct MapFields: View {
 /// Input for a primitive value: picker for enums, toggle for booleans, number field with
 /// stepper, date / UUID helpers for string formats.
 struct PrimitiveInput: View {
+    @Environment(Workspace.self) private var workspace
     let ctx: FormContext
     let schema: Schema
     let path: String
@@ -524,10 +525,9 @@ struct PrimitiveInput: View {
                 }
         case "binary":
             Button("Choose…") {
-                let panel = NSOpenPanel()
-                panel.canChooseFiles = true
-                guard panel.runModal() == .OK, let url = panel.url else { return }
-                text.wrappedValue = url.path
+                workspace.pickFile(types: [.item], message: "Choose a file to send") { url in
+                    text.wrappedValue = url.path
+                }
             }
             .controlSize(.small)
         case "email":

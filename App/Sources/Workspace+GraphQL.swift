@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import Foundation
 import TeapotCore
 
@@ -15,7 +15,7 @@ extension Workspace {
 
     func refreshSchema() {
         guard let file = selectedFile, let request = currentGraphQLRequest else {
-            NSSound.beep()
+            Platform.beep()
             return
         }
         graphQL.explorerKey = graphQLSchemaKey(for: request, in: file)
@@ -26,7 +26,7 @@ extension Workspace {
     func prettifyGraphQL() {
         guard let file = selectedFile, let request = currentGraphQLRequest,
               let analysis = graphQL.analyses(for: file, resolver: resolver)[request.index] else {
-            NSSound.beep()
+            Platform.beep()
             return
         }
         var edits: [(range: NSRange, text: String)] = []
@@ -60,7 +60,7 @@ extension Workspace {
         case .queryFile(let path, _, _):
             // `.graphql` files are not edited in Teapot: open the file in its default editor.
             guard let file = selectedFile else { return }
-            NSWorkspace.shared.open(file.url.deletingLastPathComponent().appendingPathComponent(path))
+            Platform.open(file.url.deletingLastPathComponent().appendingPathComponent(path))
         }
     }
 

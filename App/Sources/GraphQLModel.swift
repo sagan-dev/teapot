@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import Foundation
 import Observation
 import TeapotCore
@@ -132,7 +132,7 @@ final class GraphQLModel {
     func refresh(request: HTTPRequestDefinition, baseDirectory: URL?, resolver: VariableResolver, executor: HTTPExecutor,
                  silent: Bool = false) {
         guard let key = schemaKey(for: request, baseDirectory: baseDirectory, resolver: resolver) else {
-            if !silent { NSSound.beep() }
+            if !silent { Platform.beep() }
             return
         }
         if key.hasPrefix("files:") {

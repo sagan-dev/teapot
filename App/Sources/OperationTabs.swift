@@ -29,7 +29,7 @@ struct ParamsTable: View {
                 Button {
                     session.state.extraQuery.append(KeyValueRow())
                 } label: { Label("Add query parameter", systemImage: "plus") }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
                 Text("Arrays and objects are serialised with the parameter's style (form, deepObject, …); edit them in Form.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -73,7 +73,7 @@ struct HeadersTable: View {
                 Button {
                     session.state.extraHeaders.append(KeyValueRow())
                 } label: { Label("Add header", systemImage: "plus") }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
             }
             .padding(14)
         }
@@ -142,7 +142,7 @@ private struct SpecParameterRow: View {
                     }
                 ))
                 .labelsHidden()
-                .toggleStyle(.checkbox)
+                .checkboxToggleStyle()
                 .disabled(parameter.location == .path)
             }
         }
@@ -166,7 +166,7 @@ private struct CustomRow: View {
                     Button(action: onDelete) { Image(systemName: "minus.circle") }.buttonStyle(.borderless)
                 }
             default:
-                Toggle("", isOn: $row.enabled).labelsHidden().toggleStyle(.checkbox)
+                Toggle("", isOn: $row.enabled).labelsHidden().checkboxToggleStyle()
             }
         }
     }
@@ -175,7 +175,7 @@ private struct CustomRow: View {
 /// Auth tab: the scheme of this request (override) and the collection's defaults.
 struct AuthView: View {
     @Environment(Workspace.self) private var workspace
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openTool) private var openWindow
     @Bindable var session: OperationSession
 
     var body: some View {

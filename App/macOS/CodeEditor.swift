@@ -10,13 +10,6 @@ import TeapotCore
 /// we need cheap incremental re-colouring on every keystroke, a ruler/gutter with
 /// clickable markers, caret-line tracking and programmatic caret moves — all
 /// first-class in AppKit and still awkward/expensive through TextEditor.
-/// Programmatic, undoable edits (Prettify, Insert field path, `_entities` query…).
-enum EditorCommand {
-    case insertAtCaret(String)
-    /// Replacements in file offsets, applied back to front.
-    case replace([(range: NSRange, text: String)])
-    case select(NSRange)
-}
 
 struct CodeEditor: NSViewRepresentable {
     enum Mode { case http, json, plain }

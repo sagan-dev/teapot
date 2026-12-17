@@ -239,8 +239,8 @@ private struct CollectionRow: View {
                     Divider()
                 }
                 Button("Reload") { Task { await collection.load() } }
-                if case .file(let url) = collection.source {
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                if case .file(let url) = collection.source, Platform.canReveal {
+                    Button("Show in Finder") { Platform.reveal([url]) }
                 }
                 Button("Remove from Sidebar", role: .destructive) { workspace.removeCollection(collection) }
             }

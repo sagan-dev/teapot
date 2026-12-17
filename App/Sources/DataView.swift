@@ -61,9 +61,11 @@ struct DataView: View {
                         .foregroundStyle(.secondary)
                 }
                 Menu {
-                    Button("Open in Default App") { workspace.openDataFile(request, in: file) }
-                    Button("Reveal in Finder") { workspace.revealDataFile(request, in: file) }
-                    Divider()
+                    if Platform.canReveal {
+                        Button("Open in Default App") { workspace.openDataFile(request, in: file) }
+                        Button("Reveal in Finder") { workspace.revealDataFile(request, in: file) }
+                        Divider()
+                    }
                     Button("Bind Another File…") { workspace.chooseDataFile(for: request, in: file) }
                     Button("Remove Binding", role: .destructive) { workspace.setDataBinding(nil, for: request, in: file) }
                 } label: {
@@ -105,7 +107,9 @@ struct DataView: View {
 
     @ViewBuilder
     private var content: some View {
-        if let error = preview?.error {
+        if let binding = DataBinding(request), DataBinding.isNumbersDocument(URL(fileURLWithPath: binding.path)) {
+            numbersFallback(binding)
+        } else if let error = preview?.error {
             ContentUnavailableView {
                 Label("No iterations", systemImage: "exclamationmark.triangle")
             } description: {
@@ -123,6 +127,33 @@ struct DataView: View {
             }
         } else {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// Apple Numbers documents cannot be read (private IWA format): explain the CSV export.
+    private func numbersFallback(_ binding: DataBinding) -> some View {
+        let name = (binding.path as NSString).lastPathComponent
+        let csvName = DataBinding.csvExportName(for: URL(fileURLWithPath: binding.path))
+        let exported = workspace.exportedCSV(for: request, in: file)
+        return ContentUnavailableView {
+            Label("Export \(name) as CSV", systemImage: "tablecells.badge.ellipsis")
+        } description: {
+            Text("Numbers documents use a private binary format that Teapot cannot read. In Numbers choose **File ▸ Export To ▸ CSV…**, save **\(csvName)** next to this .http file, then bind it. Only the first table of the sheet is exported per file.")
+        } actions: {
+            if let exported {
+                Button("Bind \(exported.lastPathComponent)", systemImage: "link") {
+                    let directory = file.url.deletingLastPathComponent()
+                    workspace.setDataBinding(DataBinding.relativePath(of: exported, from: directory), for: request, in: file)
+                }
+                .buttonStyle(.glassProminent)
+            }
+            HStack {
+                if Platform.canReveal {
+                    Button("Open in Numbers") { workspace.openDataFile(request, in: file) }
+                }
+                Button("Bind CSV…") { workspace.chooseDataFile(for: request, in: file) }
+                Button("Remove Binding", role: .destructive) { workspace.setDataBinding(nil, for: request, in: file) }
+            }
         }
     }
 
@@ -149,7 +180,7 @@ struct DataView: View {
                 }
                 Spacer()
                 Toggle("Failed only", isOn: $failedOnly)
-                    .toggleStyle(.checkbox)
+                    .checkboxToggleStyle()
                     .disabled(failed.isEmpty && !failedOnly)
                     .onChange(of: failedOnly) { UserDefaults.standard.set(failedOnly, forKey: "TeapotDataFailedOnly") }
                 Button("Run Failed", systemImage: "arrow.counterclockwise") {

@@ -1,4 +1,3 @@
-import AppKit
 import UniformTypeIdentifiers
 import SwiftUI
 import TeapotCore
@@ -35,7 +34,7 @@ struct CookieJarView: View {
                 }
                 Menu("More", systemImage: "ellipsis.circle") {
                     Button("Import http-client.cookies…") { workspace.importCookies(environment: environment) }
-                    Button("Export http-client.cookies…") { workspace.exportCookies(environment: environment) }
+                    Button(Platform.isPad ? "Copy as http-client.cookies" : "Export http-client.cookies…") { workspace.exportCookies(environment: environment) }
                     Divider()
                     Button("Remove Session Cookies") {
                         jar?.clearSessionCookies()
@@ -192,7 +191,7 @@ struct NetworkSettingsView: View {
                             }
                         }
                         Button("Add Custom CA…") {
-                            if let path = pickFile(["pem", "crt", "cer", "der"]) { ssl.caCertificates.append(.init(path: path)) }
+                            pickFile(["pem", "crt", "cer", "der"]) { ssl.caCertificates.append(.init(path: $0)) }
                         }
                     }
 
@@ -208,7 +207,7 @@ struct NetworkSettingsView: View {
                                 TextField("File", text: Binding(get: { ssl.clientCertificate?.path ?? "" },
                                                                 set: { ssl.clientCertificate = $0.isEmpty ? nil : .init(path: $0) }))
                                 Button("Choose…") {
-                                    if let path = pickFile(["p12", "pfx"]) { ssl.clientCertificate = .init(path: path) }
+                                    pickFile(["p12", "pfx"]) { ssl.clientCertificate = .init(path: $0) }
                                 }
                             }
                             Toggle("Has passphrase", isOn: $ssl.hasCertificatePassphrase)
@@ -293,14 +292,15 @@ struct NetworkSettingsView: View {
     }
 
     /// A file inside the opened folder, as a path relative to it.
-    private func pickFile(_ extensions: [String]) -> String? {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = extensions.compactMap { UTType(filenameExtension: $0) }
-        panel.directoryURL = workspace.folderURL
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        if let folder = workspace.folderURL?.standardizedFileURL.path, url.standardizedFileURL.path.hasPrefix(folder + "/") {
-            return String(url.standardizedFileURL.path.dropFirst(folder.count + 1))
+    private func pickFile(_ extensions: [String], use: @escaping @MainActor (String) -> Void) {
+        let folderURL = workspace.folderURL
+        workspace.pickFile(types: extensions.compactMap { UTType(filenameExtension: $0) }, directory: folderURL,
+                           message: "Choose a certificate file inside the opened folder") { url in
+            if let folder = folderURL?.standardizedFileURL.path, url.standardizedFileURL.path.hasPrefix(folder + "/") {
+                use(String(url.standardizedFileURL.path.dropFirst(folder.count + 1)))
+            } else {
+                use(url.path)
+            }
         }
-        return url.path
     }
 }

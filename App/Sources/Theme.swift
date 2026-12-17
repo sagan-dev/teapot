@@ -1,16 +1,27 @@
-import AppKit
 import SwiftUI
 import TeapotCore
 
 /// Colours taken from the Figma mock-ups (light / dark).
 enum Theme {
-    static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
-        NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(hex: dark) : NSColor(hex: light)
+    static func dynamic(light: UInt32, dark: UInt32) -> PlatformColor {
+        #if os(macOS)
+        PlatformColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? PlatformColor(hex: dark) : PlatformColor(hex: light)
         }
+        #else
+        PlatformColor { traits in
+            traits.userInterfaceStyle == .dark ? PlatformColor(hex: dark) : PlatformColor(hex: light)
+        }
+        #endif
     }
 
-    static func methodColor(_ method: String) -> NSColor {
+    #if os(macOS)
+    static let label = PlatformColor.labelColor
+    #else
+    static let label = PlatformColor.label
+    #endif
+
+    static func methodColor(_ method: String) -> PlatformColor {
         switch method.uppercased() {
         case "GET": dynamic(light: 0x2F9E44, dark: 0x51CF66)
         case "POST": dynamic(light: 0xE8590C, dark: 0xFF922B)
@@ -26,8 +37,8 @@ enum Theme {
     static let comment = dynamic(light: 0x8A8F98, dark: 0x7D828A)
     static let tag = dynamic(light: 0x6E7781, dark: 0x9198A1)
     static let headerName = dynamic(light: 0xB02A5B, dark: 0xF06595)
-    static let headerValue = NSColor.labelColor
-    static let url = NSColor.labelColor
+    static let headerValue = label
+    static let url = label
     static let jsonKey = dynamic(light: 0x9C36B5, dark: 0xDA77F2)
     static let jsonString = dynamic(light: 0x2F9E44, dark: 0x8CE99A)
     static let jsonNumber = dynamic(light: 0xD9480F, dark: 0xFFA94D)
@@ -41,10 +52,15 @@ enum Theme {
     static let diagnosticError = dynamic(light: 0xE03131, dark: 0xFF6B6B)
     static let diagnosticWarning = dynamic(light: 0xE8A10C, dark: 0xFFC94D)
 
-    nonisolated(unsafe) static let editorFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-    nonisolated(unsafe) static let editorBoldFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
+    #if os(macOS)
+    nonisolated(unsafe) static let editorFont = PlatformFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
+    nonisolated(unsafe) static let editorBoldFont = PlatformFont.monospacedSystemFont(ofSize: 12.5, weight: .semibold)
+    #else
+    static let editorFont = PlatformFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+    static let editorBoldFont = PlatformFont.monospacedSystemFont(ofSize: 15, weight: .semibold)
+    #endif
 
-    static func color(for kind: SyntaxToken.Kind) -> NSColor {
+    static func color(for kind: SyntaxToken.Kind) -> PlatformColor {
         switch kind {
         case .separator: separator
         case .comment: comment
@@ -64,7 +80,7 @@ enum Theme {
         case .filePath: filePath
         case .gqlKeyword: dynamic(light: 0xC2255C, dark: 0xF783AC)
         case .gqlType: dynamic(light: 0x1971C2, dark: 0x74C0FC)
-        case .gqlField: NSColor.labelColor
+        case .gqlField: label
         case .gqlArgument: dynamic(light: 0x9C36B5, dark: 0xDA77F2)
         case .gqlVariable: dynamic(light: 0xE8590C, dark: 0xFFA94D)
         case .gqlDirective: dynamic(light: 0x0C8599, dark: 0x66D9E8)
@@ -86,10 +102,15 @@ enum Theme {
     }
 }
 
-extension NSColor {
+extension PlatformColor {
     convenience init(hex: UInt32, alpha: CGFloat = 1) {
+        #if os(macOS)
         self.init(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
                   blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+        #else
+        self.init(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
+        #endif
     }
 }
 

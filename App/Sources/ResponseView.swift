@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import TeapotCore
 
@@ -11,7 +10,7 @@ struct ResponseView: View {
         var id: String { rawValue }
     }
 
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openTool) private var openWindow
 
     // `-TeapotResponseTab Tests` preselects a tab (used for screenshots).
     @State private var tab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "TeapotResponseTab") ?? "") ?? .body
@@ -158,8 +157,7 @@ struct ResponseView: View {
             Spacer()
             Menu {
                 Button("Copy as cURL (Including Secrets)") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(r.request.curlCommand, forType: .string)
+                    Platform.copy(r.request.curlCommand)
                 }
                 Divider()
                 ForEach(CodeLanguage.allCases.filter { $0 != .curl }) { language in
@@ -170,8 +168,7 @@ struct ResponseView: View {
             } label: {
                 Text("Copy as cURL")
             } primaryAction: {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(r.request.curlCommand(redactor: workspace.redactor), forType: .string)
+                Platform.copy(r.request.curlCommand(redactor: workspace.redactor))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -353,7 +350,7 @@ private struct IterationsList: View {
                     ProgressView().controlSize(.mini)
                 }
                 Toggle("Failed only", isOn: $failedOnly)
-                    .toggleStyle(.checkbox)
+                    .checkboxToggleStyle()
                     .controlSize(.small)
                     .disabled(workspace.failedCount == 0 && !failedOnly)
             }

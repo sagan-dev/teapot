@@ -1,4 +1,4 @@
-import AppKit
+import SwiftUI
 import AuthenticationServices
 import Foundation
 import TeapotCore
@@ -22,8 +22,7 @@ extension Workspace {
         guard let req = currentRequest, let file = selectedFile else { return }
         let builder = RequestBuilder(resolver: resolver, baseDirectory: file.url.deletingLastPathComponent())
         guard let prepared = try? builder.build(req) else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(prepared.curlCommand(redactor: redactor, includeSecrets: includeSecrets), forType: .string)
+        Platform.copy(prepared.curlCommand(redactor: redactor, includeSecrets: includeSecrets))
     }
 
     // MARK: Catalog
@@ -228,7 +227,14 @@ final class WebAuthAgent: NSObject, ASWebAuthenticationPresentationContextProvid
     private var session: ASWebAuthenticationSession?
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? NSWindow() }
+        MainActor.assumeIsolated {
+            #if os(macOS)
+            NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible } ?? NSWindow()
+            #else
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            return scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first.map { UIWindow(windowScene: $0) } ?? UIWindow()
+            #endif
+        }
     }
 
     /// Custom-scheme redirects complete the session; loopback redirects never match the
@@ -286,7 +292,7 @@ struct AppAuthUserAgent: AuthUserAgent {
             workspace?.deviceCode = (profile, device)
             let config = workspace?.authStatuses.first { $0.id == profile }?.config
             if config?.openCompleteURI == true, let complete = device.verificationURIComplete {
-                NSWorkspace.shared.open(complete)
+                Platform.open(complete)
             }
         }
     }

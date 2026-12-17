@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import TeapotCore
 
@@ -120,7 +119,7 @@ struct OperationView: View {
                 session.httpOverride = nil
                 session.savedNote = nil
             }
-            .buttonStyle(.link)
+            .linkButtonStyle()
             .help("Reset the form to the defaults of the spec")
         }
         .font(.caption)
@@ -217,7 +216,7 @@ private struct ServerPicker: View {
                     Text(server.description.map { "\($0) — \(server.url)" } ?? server.url).tag(i)
                 }
             }
-            .pickerStyle(.radioGroup)
+            .radioPickerStyle()
             .labelsHidden()
             let index = settings.server ?? (envBase == nil ? 0 : -1)
             if servers.indices.contains(index), !servers[index].variables.isEmpty {

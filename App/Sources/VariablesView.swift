@@ -393,7 +393,7 @@ private struct UnresolvedSection: View {
                 FlowChips(items: names) { name in
                     HStack(spacing: 6) {
                         Text("{{\(name)}}").font(.system(size: 12, design: .monospaced))
-                        Button("Create") { create(name) }.buttonStyle(.link).font(.caption)
+                        Button("Create") { create(name) }.linkButtonStyle().font(.caption)
                     }
                 }
             }
@@ -417,7 +417,7 @@ private struct GlobalsSection: View {
                         workspace.clearGlobals()
                         workspace.obtainedTokens = workspace.obtainedTokens
                     }
-                    .buttonStyle(.link)
+                    .linkButtonStyle()
                 }
             }
             if globals.isEmpty {

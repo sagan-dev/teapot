@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import TeapotCore
 
@@ -91,7 +90,7 @@ struct GraphQLDiagnosticsSummary: View {
 /// Schema source of the current GRAPHQL request with Refresh.
 struct GraphQLSchemaStatus: View {
     @Environment(Workspace.self) private var workspace
-    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openTool) private var openWindow
     let file: HTTPFileDocument
     let request: HTTPRequestDefinition
 
@@ -256,7 +255,7 @@ struct GraphQLStreamView: View {
             if messages.isEmpty {
                 ProgressView("Connecting…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                VSplitView {
+                SplitVStack {
                     ScrollViewReader { proxy in
                         List(selection: $selection) {
                             ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
@@ -347,13 +346,18 @@ struct GraphQLStreamView: View {
 
 extension Color {
     /// A translucent tint carried by the colour itself (not layer opacity).
-    static func tint(_ color: Color, alpha: CGFloat = 0.14) -> Color {
+    @MainActor static func tint(_ color: Color, alpha: CGFloat = 0.14) -> Color {
         // Resolved to plain sRGB first: alpha on a dynamic (appearance-based) colour is not
         // honoured everywhere.
+        #if os(macOS)
         var resolved = NSColor(color)
         NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
             resolved = NSColor(color).usingColorSpace(.sRGB) ?? resolved
         }
         return Color(nsColor: resolved.withAlphaComponent(alpha))
+        #else
+        // UIKit resolves dynamic colours per trait collection; opacity is honoured.
+        return color.opacity(alpha)
+        #endif
     }
 }
