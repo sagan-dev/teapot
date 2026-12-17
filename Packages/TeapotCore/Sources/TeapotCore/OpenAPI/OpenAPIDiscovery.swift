@@ -198,6 +198,9 @@ public struct OpenAPIDiscovery: Sendable {
         var visited = Set<String>()
         var steps: [DiscoveryStep] = []
         var specs: [DiscoveredSpec] = []
+        // Launch order of the step that found each spec: results are reported in that order,
+        // not in the order the concurrent fetches finished.
+        var specOrder: [Int] = []
         var hashes: [String: Int] = [:]
         var requestCount = 0
         var budgetExhausted = false
@@ -319,6 +322,7 @@ public struct OpenAPIDiscovery: Sendable {
                         } else {
                             hashes[spec.contentHash] = specs.count
                             specs.append(spec)
+                            specOrder.append(id)
                             record(DiscoveryStep(id: id, url: job.url, purpose: job.via, outcome: .spec(spec.title), label: stepLabel))
                         }
                         if job.kind == .entry { entryWasSpec = true; queue.removeAll() }
@@ -357,7 +361,8 @@ public struct OpenAPIDiscovery: Sendable {
                 }
             }
         }
-        return DiscoveryResult(specs: specs, steps: steps, requestCount: requestCount, budgetExhausted: budgetExhausted,
+        let ordered = zip(specOrder, specs).sorted { $0.0 < $1.0 }.map(\.1)
+        return DiscoveryResult(specs: ordered, steps: steps, requestCount: requestCount, budgetExhausted: budgetExhausted,
                                cancelled: Task.isCancelled)
     }
 

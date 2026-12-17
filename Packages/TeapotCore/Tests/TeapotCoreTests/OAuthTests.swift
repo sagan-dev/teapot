@@ -345,7 +345,8 @@ struct OAuthTests {
         let port = try #require(URL(string: redirect)?.port)
         #expect(port > 0)
         #expect(redirect == "http://127.0.0.1:\(port)/callback")
-        #expect(browser.openedURL?.query?.contains("127.0.0.1%3A\(port)") == true)
+        let opened = try #require(browser.openedURL)
+        #expect(URLComponents(url: opened, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "redirect_uri" }?.value == redirect)
     }
 
     @Test func proactiveRefreshAndEndSession() async throws {
