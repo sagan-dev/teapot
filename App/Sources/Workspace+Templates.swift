@@ -37,7 +37,7 @@ extension Workspace {
         do {
             try fm.copyItem(at: bundled, to: target)
         } catch {
-            folderError = "Could not prepare the templates: \(error.localizedDescription)"
+            runError = "Could not prepare the templates: \(error.localizedDescription)"
             return
         }
         open(folder: target, saveBookmark: true)
@@ -151,6 +151,10 @@ extension Workspace {
     func checkSamplesMigration() {
         let defaults = UserDefaults.standard
         guard !defaults.bool(forKey: Self.samplesMigrationKey), let bundled = Self.bundledTemplates else { return }
+        #if DEBUG
+        // Screenshot / regression runs share the container with an installed app: never touch it.
+        if defaults.string(forKey: "TeapotRegression") != nil { return }
+        #endif
         let legacy = Self.legacySamplesFolder
         guard FileManager.default.fileExists(atPath: legacy.path) else {
             defaults.set(true, forKey: Self.samplesMigrationKey)
@@ -225,25 +229,23 @@ struct TemplatePreviewSheet: View {
             Divider()
             CodeEditor(text: .constant(model.text), mode: .http, isEditable: false)
                 .frame(minHeight: 280)
-        }
-        .onMac { $0.frame(width: 640, height: 520) }
-        .navigationTitle("Template")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.keyboardShortcut(.cancelAction) }
-            ToolbarItem(placement: .primaryAction) {
+            Divider()
+            HStack {
                 Button("Run in Templates") { dismiss(); workspace.openTemplates(select: model.info.relativePath) }
-            }
-            ToolbarItem(placement: .primaryAction) {
                 Button("Copy to Folder…") { dismiss(); workspace.copyTemplateToFolder(model.info) }
-            }
-            ToolbarItem(placement: .confirmationAction) {
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(workspace.templateDestination == nil ? "Use Template…" : "Use in This Folder") {
                     dismiss()
                     workspace.useTemplate(model.info)
                 }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
             }
+            .padding(12)
         }
+        .onMac { $0.frame(width: 640, height: 540) }
+        .navigationTitle("Template")
     }
 }
 
@@ -266,8 +268,11 @@ struct SamplesMigrationBanner: View {
                 Button("Not Now") { workspace.dismissSamplesMigration() }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Color.accentColor.opacity(0.08))
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: .rect(cornerRadius: 14))
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+            .frame(maxWidth: 640)
+            .padding(.bottom, 70)
         }
     }
 }

@@ -52,6 +52,9 @@ struct AuthProfilesView: View {
                 try? await Task.sleep(for: .seconds(15))
             }
         }
+        #if DEBUG
+        .task { if UserDefaults.standard.string(forKey: "TeapotOIDCIssuer") != nil { addingOIDC = true } }
+        #endif
         .dialog(isPresented: $addingOIDC) {
             OIDCSetupSheet()
         }

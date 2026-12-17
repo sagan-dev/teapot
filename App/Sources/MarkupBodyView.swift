@@ -11,7 +11,13 @@ struct MarkupBodyView: View {
     let scrollKey: String
 
     enum Mode: String { case source = "Source", preview = "Preview" }
-    @State private var mode: Mode = .source
+    @State private var mode: Mode = {
+        #if DEBUG
+        // `-TeapotMarkupPreview YES` (screenshots).
+        if UserDefaults.standard.bool(forKey: "TeapotMarkupPreview") { return .preview }
+        #endif
+        return .source
+    }()
     @State private var formatted: String?
     @State private var formatAnyway = false
     @AppStorage("TeapotPreviewLoadImages") private var loadImages = false
@@ -95,6 +101,7 @@ struct FormBodyTable: View {
 }
 
 /// A WKWebView without JavaScript, network (unless images are allowed), cookies or navigation.
+@MainActor
 struct MarkupPreview {
     let markup: String
     let isSVG: Bool
@@ -155,6 +162,40 @@ struct MarkupPreview {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             initialLoad = false
+            #if DEBUG
+            NSLog("TPREG preview loaded \(webView.frame.debugDescription)")
+            #if os(macOS)
+            // Window captures leave out web content (another process): `-TeapotMarkupPreview YES`
+            // lays a snapshot over the view for screenshots.
+            if UserDefaults.standard.bool(forKey: "TeapotMarkupPreview") {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(500))
+                    guard let image = try? await webView.takeSnapshot(configuration: nil) else { return }
+                    let overlay = NSImageView(image: image)
+                    overlay.imageScaling = .scaleAxesIndependently
+                    overlay.frame = webView.bounds
+                    overlay.autoresizingMask = [.width, .height]
+                    webView.addSubview(overlay)
+                    NSLog("TPREG preview snapshot")
+                }
+            }
+            #endif
+            #endif
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            initialLoad = false
+            NSLog("Teapot: preview failed: \(error)")
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            initialLoad = false
+            NSLog("Teapot: preview failed: \(error)")
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            NSLog("Teapot: preview content process ended")
+            loaded = nil
         }
 
         #if os(iOS)

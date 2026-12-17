@@ -60,7 +60,7 @@ struct AdaptiveRootView: View {
         }
         .startSheets(workspace)
         .overlay(alignment: .bottom) { UndoToastView().environment(workspace).animation(.snappy, value: workspace.undoToast?.id) }
-        .safeAreaInset(edge: .top, spacing: 0) { SamplesMigrationBanner().environment(workspace) }
+        .overlay(alignment: .bottom) { SamplesMigrationBanner().environment(workspace) }
         .overlay(alignment: .top) { SessionExpiredBanner().environment(workspace).animation(.snappy, value: workspace.expiredSession) }
         .sheet(item: Binding(get: { workspace.importModel }, set: { workspace.importModel = $0 })) { model in
             NavigationStack {

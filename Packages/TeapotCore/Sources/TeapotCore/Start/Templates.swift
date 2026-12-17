@@ -47,7 +47,7 @@ public enum TemplateCatalog {
         for r in parsed.requests where !methods.contains(r.method) { methods.append(r.method) }
         return TemplateInfo(relativePath: relativePath,
                             title: stem.prefix(1).uppercased() + stem.dropFirst(),
-                            summary: comments.isEmpty ? nil : comments.prefix(3).joined(separator: " "),
+                            summary: comments.isEmpty ? nil : comments.prefix(6).joined(separator: " "),
                             requestCount: parsed.requests.count, methods: methods)
     }
 

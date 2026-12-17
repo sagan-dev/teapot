@@ -25,7 +25,7 @@ struct ContentView: View {
         }
         .startSheets(workspace)
         .overlay(alignment: .bottom) { UndoToastView().animation(.snappy, value: workspace.undoToast?.id) }
-        .safeAreaInset(edge: .top, spacing: 0) { SamplesMigrationBanner() }
+        .overlay(alignment: .bottom) { SamplesMigrationBanner() }
         .overlay(alignment: .top) { SessionExpiredBanner().animation(.snappy, value: workspace.expiredSession) }
         .task {
             // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.

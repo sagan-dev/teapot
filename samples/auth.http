@@ -18,3 +18,18 @@ Authorization: Bearer {{$auth.token("kettle-service")}}
 ### ID token of the same profile
 GET {{localUrl}}/me
 Authorization: Bearer {{$auth.idToken("tea-shop")}}
+
+### OpenID Connect discovery (mock server)
+# Start the mock server (⌥⌘M), then Auth Profiles ▸ Add OpenID Connect… with the issuer
+# http://127.0.0.1:4180/realms/kettle finds sign-in, token and sign-out here (fictional realm).
+# @mock 200
+# | Content-Type: application/json
+# |
+# | {"issuer": "http://127.0.0.1:4180/realms/kettle",
+# |  "authorization_endpoint": "http://127.0.0.1:4180/realms/kettle/protocol/openid-connect/auth",
+# |  "token_endpoint": "http://127.0.0.1:4180/realms/kettle/protocol/openid-connect/token",
+# |  "end_session_endpoint": "http://127.0.0.1:4180/realms/kettle/protocol/openid-connect/logout",
+# |  "scopes_supported": ["openid", "profile", "email", "offline_access"],
+# |  "code_challenge_methods_supported": ["S256"],
+# |  "grant_types_supported": ["authorization_code", "refresh_token"]}
+GET http://127.0.0.1:4180/realms/kettle/.well-known/openid-configuration

@@ -117,7 +117,10 @@ enum DebugHooks {
             let path = UserDefaults.standard.string(forKey: "TeapotOpenPath") ?? "mock.http"
             workspace.mock.start(workspace)
             for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
-            if let f = workspace.files.first(where: { $0.relativePath == path }), let r = f.parsed.requests.first {
+            // `-TeapotOpenRequest 5`: another request of the file than the first.
+            let index = UserDefaults.standard.integer(forKey: "TeapotOpenRequest")
+            if let f = workspace.files.first(where: { $0.relativePath == path }),
+               let r = f.parsed.requests[safeIndex: index] ?? f.parsed.requests.first {
                 workspace.expandedFiles.insert(f.url)
                 workspace.select(.request(f.url, r.index))
                 workspace.selectedEnvironment = UserDefaults.standard.string(forKey: "TeapotOpenEnv") ?? "mock"
@@ -135,6 +138,30 @@ enum DebugHooks {
                 for _ in 0..<100 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
             }
             try? await Task.sleep(for: .milliseconds(600))
+            log("done")
+            return
+        }
+        // `templates`: the Templates section expanded and one template shown (screenshots).
+        if mode == "templates" {
+            workspace.collapsedSections = ["history"]
+            workspace.expandedCollections = []
+            workspace.expandedFiles = []
+            if let info = workspace.templates.first(where: { $0.relativePath == "mock.http" }) ?? workspace.templates.first {
+                workspace.showTemplatePreview(info)
+            }
+            log("templates=\(workspace.templates.count)")
+            try? await Task.sleep(for: .seconds(1))
+            log("done")
+            return
+        }
+        // `oidc`: the mock server answers discovery; Auth Profiles ▸ Add OpenID Connect… filled in
+        // (`-TeapotOIDCIssuer`, read by the sheet) (screenshots).
+        if mode == "oidc" {
+            workspace.mock.start(workspace)
+            for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+            workspace.selectedEnvironment = "mock"
+            openWindow("auth")
+            try? await Task.sleep(for: .seconds(3))
             log("done")
             return
         }

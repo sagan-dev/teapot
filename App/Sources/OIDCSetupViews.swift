@@ -156,6 +156,19 @@ struct OIDCSetupSheet: View {
             }
         }
         .task(id: resolvedIssuer) { await discover() }
+        #if DEBUG
+        .onAppear {
+            if let i = UserDefaults.standard.string(forKey: "TeapotOIDCIssuer") {
+                provider = .keycloak
+                baseURL = i
+                realm = "kettle"
+                profileID = "kettle"
+                clientID = "kettle-desktop"
+                audience = "fleet-api"
+                forceLogin = true
+            }
+        }
+        #endif
     }
 
     @ViewBuilder
