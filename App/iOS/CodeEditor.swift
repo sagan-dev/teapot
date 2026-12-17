@@ -464,7 +464,11 @@ final class CompletionPanel: UIView {
         backgroundColor = .secondarySystemBackground
         layer.cornerRadius = 10
         layer.borderWidth = 0.5
-        layer.borderColor = UIColor.separator.cgColor
+        layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        // A CGColor does not follow Light / Dark by itself (Settings ▸ Appearance can switch live).
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.layer.borderColor = UIColor.separator.resolvedColor(with: self.traitCollection).cgColor
+        }
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.18
         layer.shadowRadius = 8

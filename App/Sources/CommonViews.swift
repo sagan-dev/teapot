@@ -100,24 +100,47 @@ struct SettingsView: View {
     @AppStorage("maskCookieValues") private var maskCookieValues = true
 
     var body: some View {
-        Form {
-            Toggle("Follow redirects", isOn: $followRedirects)
-            Text("A request's `# @no-redirect` tag always disables redirects.")
-                .font(.caption).foregroundStyle(.secondary)
-            Stepper(value: $timeout, in: 1...600, step: 5) {
-                Text("Timeout: \(Int(timeout)) s")
+        #if os(macOS)
+        TabView {
+            Tab("General", systemImage: "gearshape") {
+                Form { appearance }
+                    .formStyle(.grouped)
             }
-            Text("A request's `# @timeout N` tag overrides this.")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("Mask cookie values", isOn: $maskCookieValues)
-            Text("Cookie values of the jar are masked in copied code, cURL and the console. Copy … (Including Secrets) includes them.")
-                .font(.caption).foregroundStyle(.secondary)
+            Tab("Requests", systemImage: "paperplane") {
+                Form { requests }
+                    .formStyle(.grouped)
+            }
+        }
+        .frame(width: 460, height: 340)
+        #else
+        Form {
+            Section("Appearance") { appearance }
+            Section("Requests") { requests }
         }
         .formStyle(.grouped)
-        #if os(macOS)
-        .frame(width: 420)
-        .padding()
         #endif
+    }
+
+    @ViewBuilder
+    private var appearance: some View {
+        AppearancePicker()
+        Text("System follows the device. Light and Dark apply to every window of 418 Teapot on this device only.")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private var requests: some View {
+        Toggle("Follow redirects", isOn: $followRedirects)
+        Text("A request's `# @no-redirect` tag always disables redirects.")
+            .font(.caption).foregroundStyle(.secondary)
+        Stepper(value: $timeout, in: 1...600, step: 5) {
+            Text("Timeout: \(Int(timeout)) s")
+        }
+        Text("A request's `# @timeout N` tag overrides this.")
+            .font(.caption).foregroundStyle(.secondary)
+        Toggle("Mask cookie values", isOn: $maskCookieValues)
+        Text("Cookie values of the jar are masked in copied code, cURL and the console. Copy … (Including Secrets) includes them.")
+            .font(.caption).foregroundStyle(.secondary)
     }
 }
 

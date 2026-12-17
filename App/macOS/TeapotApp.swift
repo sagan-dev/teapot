@@ -12,6 +12,7 @@ struct TeapotApp: App {
                 .environment(workspace)
                 .toolOpener()
                 .task {
+                    Appearance.apply()
                     workspace.restore()
                     #if DEBUG
                     await DebugHooks.startMockIfRequested(workspace)

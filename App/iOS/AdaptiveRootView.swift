@@ -19,6 +19,7 @@ struct AdaptiveRootView: View {
     @State private var forcedLayout: AdaptiveLayout?
     /// Debug builds: the landscape mirror window of `-TeapotSceneStyle` (runs no launch hooks).
     var isMirror = false
+    @AppStorage(AppearanceSetting.defaultsKey) private var appearance = AppearanceSetting.system.rawValue
 
     private var layout: AdaptiveLayout {
         forcedLayout ?? AdaptiveLayout.resolve(horizontalCompact: horizontalSizeClass == .compact,
@@ -34,7 +35,12 @@ struct AdaptiveRootView: View {
             }
         }
         .environment(\.compactLayout, layout == .compact)
-        .onAppear { workspace.isCompactLayout = layout == .compact }
+        .preferredColorScheme(Appearance.colorScheme(AppearanceSetting(stored: appearance)))
+        .onAppear {
+            workspace.isCompactLayout = layout == .compact
+            // Every scene (new windows too) gets the app's appearance on its UIKit window.
+            if !isMirror { Appearance.apply() }
+        }
         .onChange(of: layout) { _, new in
             workspace.isCompactLayout = new == .compact
             switch new {

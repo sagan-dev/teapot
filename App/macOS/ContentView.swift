@@ -4,6 +4,9 @@ import TeapotCore
 struct ContentView: View {
     @Environment(Workspace.self) private var workspace
     @Environment(\.openWindow) private var openWindow
+    #if DEBUG
+    @Environment(\.openSettings) private var openSettings
+    #endif
 
     var body: some View {
         NavigationSplitView {
@@ -35,6 +38,8 @@ struct ContentView: View {
             await DebugHooks.demoSchedulesIfRequested(workspace)
             await DebugHooks.sidebarDemoIfRequested(workspace)
             await DebugHooks.regressionIfRequested(workspace) { openWindow(id: $0) }
+            // `-TeapotShowSettings YES` opens Settings (appearance screenshots).
+            if d.bool(forKey: "TeapotShowSettings") { openSettings() }
             #endif
             if let id = d.string(forKey: "TeapotOpenWindow") {
                 try? await Task.sleep(for: .milliseconds(600))

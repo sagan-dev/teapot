@@ -110,6 +110,21 @@ enum DebugHooks {
         guard let mode = UserDefaults.standard.string(forKey: "TeapotRegression"),
               await openFreshSamples(workspace, name: "regression", keep: mode != "fresh") else { return }
         func log(_ s: String) { NSLog("TPREG %@", s) }
+        // `response`: mock.http's first request answered by the mock server (screenshots).
+        if mode == "response" {
+            workspace.mock.start(workspace)
+            for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+            workspace.selectedEnvironment = "mock"
+            if let f = workspace.files.first(where: { $0.relativePath == "mock.http" }), let r = f.parsed.requests.first {
+                workspace.expandedFiles.insert(f.url)
+                workspace.select(.request(f.url, r.index))
+                workspace.run(r, in: f)
+                for _ in 0..<100 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+            log("done")
+            return
+        }
         // `open`: only the fresh samples with auth.http selected (screenshots).
         if mode == "open" {
             if let f = workspace.files.first(where: { $0.relativePath == "auth.http" }) {
@@ -210,7 +225,7 @@ enum DebugHooks {
         }
         #endif
         // Tool windows and Import.
-        for id in ["variables", "schedules", "cookies", "network", "git"] {
+        for id in ["variables", "schedules", "cookies", "network", "mock", "git"] {
             openWindow(id)
             try? await Task.sleep(for: .milliseconds(700))
             log("opened \(id)")
