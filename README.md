@@ -4,7 +4,7 @@ A native HTTP client for macOS (iPadOS later) that speaks the JetBrains HTTP Cli
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
-![M6: connection timeline of a redirect](docs/m6-timeline.png)
+![M7: a request driven by a CSV file, one row per iteration](docs/m7-data.png)
 
 ## Requirements
 
@@ -53,9 +53,14 @@ request with that `###` title or `# @name`, `-TeapotResponseTab Tests` preselect
 a response tab, `-TeapotOpenOperation placeOrder` opens an OpenAPI operation by
 operationId (with `-TeapotOperationTab Form|.http|…`, `-TeapotFillExample YES`,
 `-TeapotSendOperation YES`), `-TeapotSearch "post"` prefills the sidebar search,
-`-TeapotOpenWindow schema` opens the Schema Explorer (with `-TeapotExplorerType Tea`).
+`-TeapotOpenWindow schema` opens the Schema Explorer (with `-TeapotExplorerType Tea`),
+`-TeapotEditorTab Data` opens the Data tab.
 Debug builds only: `-TeapotSnapshot <name>` writes PNGs of the open windows to the app
-container's `tmp` folder and quits (`-TeapotSnapshotDelay <s>`).
+container's `tmp` folder and quits (`-TeapotSnapshotDelay <s>`); `-TeapotDemoRepo YES` builds a
+fictional git repository in the container's `tmp` folder and opens it.
+The snapshots are drawn with `cacheDisplay` inside the app (no screen-recording permission), which
+cannot draw Liquid Glass surfaces and the main window's list rows: the sidebar, the iterations list
+and the status pill come out empty although they render normally on screen.
 
 ## Layout
 
@@ -71,7 +76,7 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
     HTTPExecutor.swift            URLSession execution, timing, size, redirects, timeout
     ScriptEngine.swift            JavaScriptCore: client / request / response / crypto / $random
     RequestRunner.swift           pre-request scripts → loop iterations → send → handlers; Run All
-    LoopPlanner.swift             array variables → iterations (zipped by index)
+    LoopPlanner.swift             array variables and data columns → iterations (zipped by index)
     JSONValue.swift               structured script values, {{users[*].id}} paths
     GlobalVariableStore.swift     client.global (persisted per folder)
     JSONFormatter.swift           order-preserving JSON pretty printer
@@ -128,6 +133,14 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
       ServerSentEvents.swift      incremental text/event-stream parser
       WebSocketRequest.swift      WEBSOCKET scripts (=== / wait-for-server) and client
     Export/CodeExport.swift       Swift / Python / JavaScript / Kotlin / Go code generation
+    Data/
+      CSV.swift                   RFC 4180 reader / writer (BOM, encodings, `,` `;` tab detection, header row)
+      DataBinding.swift           `# @data ./file.csv`, loading, editing the directive in the .http text
+    Git/
+      GitStatus.swift             `git status --porcelain=v2 -z` parser, identity
+      GitDiff.swift               unified diff parser, untracked files as additions
+      GitSafety.swift             secret files (private env, cookies, keys), secret patterns, .gitignore edits
+      GitClient.swift             runs the system git (macOS): status, diff, stage / unstage, commit
     Import/
       HTTPWriter.swift            imported requests → .http text
       CurlImporter.swift          cURL (bash / cmd quoting) → request
@@ -163,6 +176,11 @@ App/
     EssentialsViews.swift         Cookies, Timeline, Events (SSE) and WebSocket response views
     EssentialsWindows.swift       Cookie Jar and Network Settings windows
     ImportView.swift              File ▸ Import… sheet (Postman, cURL) with preview and report
+    Workspace+Data.swift          iteration previews, CSV binding, row runs and row results
+    DataView.swift                Data tab: iteration table, pass / fail per row, Run Failed / Run Row
+    GitModel.swift                status, diffs, staging, commit with secret checks
+    GitView.swift                 Source Control window (changes, diff, commit box)
+    DebugDemoRepo.swift           Debug-only fictional git repository for screenshots
     DebugSnapshot.swift           Debug-only window snapshots for docs
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
     Theme.swift                   colours from the Figma file, formatting helpers
@@ -170,7 +188,8 @@ App/
 samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, auth.http, env files,
                                   teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml,
                                   graphql.http + graphql/ (Tea Shop schema, two federation subgraphs, a query file),
-                                  essentials.http (cookies, redirects, SSE, WebSocket against the demo server)
+                                  essentials.http (cookies, redirects, SSE, WebSocket against the demo server),
+                                  data.http + data/orders.csv (data-driven orders against the demo server)
 docs/roadmap.md                   milestones
 docs/postman-compatibility.md     Postman import results against public collections
 ```
@@ -226,6 +245,7 @@ docs/postman-compatibility.md     Postman import results against public collecti
 | `WEBSOCKET` (`===`, `=== wait-for-server`) | ✅ (M6) |
 | `# @no-cookie-jar`, `http-client.cookies` | ✅ (M6) |
 | `SSLConfiguration` in the private env file | ✅ PKCS#12 (M6) |
+| `# @data ./file.csv` (Teapot extension, a comment) | ✅ (M7, see below) |
 | `GRPC` | parsed, not runnable |
 
 ## JetBrains compatibility
@@ -235,7 +255,7 @@ IntelliJ IDEA / WebStorm etc. To run them in CI today, use JetBrains' official
 [`ijhttp`](https://www.jetbrains.com/help/idea/http-client-cli.html) CLI
 (`ijhttp --env-file http-client.env.json --env dev requests.http`). Teapot-only extensions
 are not available there: `# @apq`, `# @batch`, `# @operation`, `# @schema`,
-`# @ws-protocol`, Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
+`# @ws-protocol`, `# @data` (sends the request once), Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
 GraphQL tags are comments, so other clients ignore them and send a normal GraphQL request.
 
 ## Scripts (M2)
@@ -281,7 +301,9 @@ Content-Type: application/json
 - Only arrays from `request.variables` loop; arrays in globals or environments are
   substituted as JSON. There is no `request.run` / `client.exchange`.
 - The response panel lists iterations (`#3 · 409 Conflict`) with a summary
-  (`12 ok · 2 failed`); after the run the first failure is selected.
+  (`12 ok · 2 failed`) and a *Failed only* filter; after the run the first failure is selected.
+- An exchange is a success when nothing failed and either all its tests pass (so a test that
+  expects `422` turns a `422` green) or, without tests, the status is below 400.
 
 ### Supported JavaScript API
 
@@ -633,6 +655,88 @@ scopes, legacy `tests[…]`); anything without an equivalent is commented out un
 `// TODO(postman):` line and listed in the report. Results against public collections are in
 [docs/postman-compatibility.md](docs/postman-compatibility.md).
 
+## Data and git (M7)
+
+### Data tab and CSV files
+
+Every request has a **Data** tab next to *Request* (above the editor). It shows the iteration
+table of the request under the caret — computed without sending anything: the pre-request script
+runs against a copy of the globals, the data file is read, and the loop is planned exactly as a
+run would plan it.
+
+- **Inline arrays** (JetBrains loops): `request.variables.set("tea", ["Sencha", "Matcha"])` arrays
+  that the request uses become columns, zipped by index; `request.iteration()` and
+  `request.templateValue(i)` work as before. There is no `request.run`.
+- **CSV files** (Teapot extension) are bound with a comment directive, so the `.http` file stays
+  readable and the JetBrains client simply ignores it (and sends the request once):
+
+  ```http
+  ### Place orders from a CSV file
+  # @data ./data/orders.csv
+  POST http://{{shopHost}}/essentials/orders
+  Content-Type: application/json
+
+  { "tea": "{{tea}}", "quantity": {{quantity}}, "email": "{{email}}" }
+
+  > {%
+    const expected = request.variables.get("expected");
+    client.test("row " + (request.iteration() + 1), () => {
+      client.assert(String(response.status) === expected, "got " + response.status);
+    });
+  %}
+  ```
+
+  The header row names the variables, every row is one iteration. Columns the request does not
+  use are still variables of the row: response handlers read them with
+  `request.variables.get("expected")`. Data values beat file `@vars` and the environment; a
+  `request.variables.set` of the same name beats the column (with a warning). Inline arrays and
+  CSV rows can be combined (zipped, shortest wins). The path is relative to the `.http` file
+  (quote it when it has spaces). **Bind CSV…** in the Data tab writes the line for you (files
+  picked outside the folder are copied next to the `.http` file); the ⋯ menu opens the file,
+  reveals it or removes the binding.
+- **CSV dialect**: RFC 4180 (quoted fields with `""`, delimiters and line breaks inside quotes,
+  CRLF / LF / CR), UTF-8 with or without BOM, UTF-16 with BOM, Windows-1252 as a fallback;
+  the delimiter is detected from the header row (`,`, `;` as exported by Excel / Numbers in many
+  locales, tab, `|`), `.tsv` is always tab-separated. Empty lines are skipped; short rows are
+  padded and long rows cut, with a warning; empty or duplicate header names are renamed.
+  Values are strings. Apple Numbers documents are not read yet (export as CSV; `.numbers` is M8).
+- **Per-row results**: the table shows ✓ / ✗, status, tests passed and time per row and keeps the
+  latest result of every row across runs. *Failed only* filters, **Run Failed** resends only the
+  failed rows, the ▶ in a row (or its context menu) runs that single row, *Run All Rows* (⌘↩)
+  runs everything; clicking a row shows its response.
+
+### Source Control (⌃⌘C)
+
+![M7: Source Control window with a staged diff and an excluded private env file](docs/m7-git.png)
+
+The toolbar shows the branch and the number of changed files of the opened folder; the
+**Source Control** window lists *Staged Changes*, *Changes* and *Excluded — Secrets*
+(requests first, then environment files, Teapot files, data, the rest), shows the diff of the
+selected file (staged or working tree, untracked files as additions), stages / unstages single
+files or all, and commits with a message. **Commit only** — no push, pull, branches or history.
+
+- **Secrets are never committed by Teapot**: `http-client.private.env.json` (and
+  `*.private.env.json`), `.env` / `.env.*`, `http-client.cookies`, `*.p12` / `*.pfx` / `*.pem` /
+  `*.key` and SSH keys are listed as excluded, never staged by *Stage All*, and a commit with one
+  of them in the index is refused (even if it was staged in Terminal). Untracked ones get
+  **Ignore** / *Add All to .gitignore* (writes the file name under a comment into the folder's
+  `.gitignore`); a secret file that is already tracked gets **Stop Tracking**
+  (`git rm --cached`, the file stays on disk). Before committing, the staged lines are scanned
+  for things that look like real secrets (JWTs, private keys, AWS / GitHub / Slack / Stripe /
+  Google keys); findings are shown masked and need *Commit Anyway*.
+- **How git runs**: the app calls the system `git` with `Process` (no libgit2). Inside the App
+  Sandbox `/usr/bin/git` is an `xcrun` shim that refuses to run (“xcrun: error: cannot be used
+  within an App Sandbox”), so Teapot falls back to the real binary of Xcode
+  (`/Applications/Xcode.app/Contents/Developer/usr/bin/git`), the Command Line Tools
+  (`/Library/Developer/CommandLineTools/usr/bin/git`) or Homebrew. Git then inherits the sandbox:
+  it works when the **repository root is the opened folder or inside it** (verified); opening a
+  sub-folder of a repository is expected to fail because the `.git` directory above it is outside
+  the sandbox grant (not verified — open the repository root instead), it cannot read `~/.gitconfig`, and
+  hooks run sandboxed. The author comes from the repository's `user.name` / `user.email`; when
+  that is missing the commit box asks for it (optionally saved with `git config` in the
+  repository) — git is never allowed to guess an identity from the host name. Commit signing
+  configured only in `~/.gitconfig` does not apply.
+
 ## Done in M1
 
 - TeapotCore: parser, environments, variables, execution, JSON formatter, tokenizer
@@ -700,7 +804,29 @@ scopes, legacy `tests[…]`); anything without an equivalent is commented out un
   windows, Import sheet with preview and report, drag & drop, cURL paste, Copy Request As
 - Samples: `essentials.http`; the demo server gained cookie, SSE and WebSocket echo endpoints
 
+## Done in M7
+
+- TeapotCore: RFC 4180 CSV reader / writer with encoding and delimiter detection, `# @data`
+  binding and editing, data columns as loop axes, single-row / selected-row runs, iteration
+  preview without sending; git status / diff parsers, secret file and content checks,
+  `.gitignore` edits and a `git` process client (stage, unstage, stop tracking, commit with
+  identity checks); 400 Swift Testing tests in total (including runs against real temporary
+  repositories and data-driven runs against a local server)
+- macOS app: Data tab (iteration table, Bind CSV, per-row pass / fail, Failed only, Run Failed,
+  Run Row), *Failed only* in the iterations list, Source Control window (status, diff, stage,
+  commit, secrets excluded, .gitignore / stop tracking) and a branch button in the toolbar
+- Samples: `data.http` with `data/orders.csv`; the demo server gained `/essentials/orders` and
+  sends real reason phrases (`200 OK` instead of `200 No Error`)
+
 ## Not done yet / known limitations
+
+- Data: pre-request scripts still run once per request, not per row (row values are visible in
+  URL / headers / body and in response handlers); CSV values are strings; no editing of CSV
+  cells in the app; the Data tab shows the first 1000 rows; `.numbers` / `.xlsx` are not read.
+- Git: commit only (no push / pull / branches / history / amend / partial staging of hunks);
+  open the repository root (a sub-folder of a repository is expected to fail in the sandbox); `~/.gitconfig`,
+  credential helpers and global hooks are not visible to the sandboxed git; the secret scan is a
+  heuristic and only warns.
 
 - Cookies: no public suffix list (a `Domain` without a dot is rejected unless it is the
   host), SameSite is stored but not enforced, session cookies persist like in the JetBrains

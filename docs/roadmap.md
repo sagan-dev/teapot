@@ -103,16 +103,30 @@ cookie domains, SameSite enforcement, response handlers for `WEBSOCKET`, binary 
 frames in the send box, Digest / OAuth 1 / AWS auth in the Postman importer, HTTP/3 details
 in the timeline.
 
-## M7 — Data and git
+## M7 — Data and git (done)
 
-- Data tab: inline arrays for loops, CSV / Numbers as data sources.
-- Commit `.http` / env changes to git from the app.
+1. **Data tab** per request: the resolved iteration table (inline `request.variables.set` arrays,
+   zipped by index, JetBrains-compatible; `request.iteration()` / `request.templateValue(i)`),
+   CSV files as data sources (RFC 4180, BOM, encodings, `,` / `;` / tab detection, header row →
+   variable names) bound with the Teapot comment directive `# @data ./file.csv` (ignored by
+   JetBrains), per-row pass / fail kept across runs, *Failed only*, Run All Rows, Run Failed and
+   Run Row. A test that expects an error status now makes that exchange a success.
+2. **Commit to git** from the app: Source Control window with status, diff, stage / unstage and
+   commit through the system `git` (Xcode / Command Line Tools binary inside the sandbox, since
+   the `/usr/bin/git` shim refuses to run there). Private env files, cookies and keys are
+   excluded, never staged by Stage All and refused at commit time; `.gitignore` entries and
+   *Stop Tracking* for them; staged lines are scanned for secrets. No push / pull.
+3. Demo server status lines use RFC 9110 reason phrases (`200 OK`).
+
+Left for later: Numbers / Excel data sources (M8), editing CSV cells in the app, pre-request
+scripts per row, push / pull / branches / history, hunk staging, repositories whose root is
+above the opened folder.
 
 ## M8 — iPad and extras
 
 - iPadOS app reusing TeapotCore, with a git repository as the source of files.
 - Built-in mock server from `.http` examples / OpenAPI.
-- `.numbers` data sources.
+- `.numbers` data sources (Apple Numbers documents for the Data tab).
 
 ## Later / ideas
 

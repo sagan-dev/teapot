@@ -1,0 +1,40 @@
+# Data-driven requests (Teapot extension): every row of a CSV file is one iteration,
+# every column a variable. `# @data ./file.csv` is a comment, so the JetBrains HTTP Client
+# ignores it and sends the request once. Open the Data tab above the editor to see the rows,
+# run single rows and filter the failed ones.
+#
+# Start the fictional Tea Shop demo server first:
+#   cd Packages/TeapotCore && swift run teapot-graphql-demo
+
+@shopHost = 127.0.0.1:4000
+
+### Place orders from a CSV file
+# @data ./data/orders.csv
+POST http://{{shopHost}}/essentials/orders
+Content-Type: application/json
+
+{ "tea": "{{tea}}", "quantity": {{quantity}}, "email": "{{email}}" }
+
+> {%
+  // Columns the request does not use are still variables of the row.
+  const expected = request.variables.get("expected");
+  client.test("row " + (request.iteration() + 1) + " " + request.templateValue(0) + " → " + expected, () => {
+    client.assert(String(response.status) === expected, "expected " + expected + ", got " + response.status);
+  });
+%}
+
+### The same with inline arrays (JetBrains loop, zipped by index)
+< {%
+  request.variables.set("tea", ["Sencha", "Gyokuro", "Rooibos"]);
+  request.variables.set("quantity", [1, 2, 3]);
+%}
+POST http://{{shopHost}}/essentials/orders
+Content-Type: application/json
+
+{ "tea": "{{tea}}", "quantity": {{quantity}}, "email": "demo@example.com" }
+
+> {%
+  client.test(request.templateValue(0) + " accepted", () => {
+    client.assert(response.status === 201, "got " + response.status);
+  });
+%}

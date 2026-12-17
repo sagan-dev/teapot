@@ -1,0 +1,8 @@
+tea;quantity;email;expected;note
+Sencha;2;ann@example.com;201;regular order
+Earl Grey;1;ben@example.com;201;"gift; wrapped"
+Gyokuro;0;cid@example.com;422;quantity must be at least 1
+Darjeeling;60;dee@example.com;422;more than 50
+Rooibos;3;eve@example.com;201;caffeine-free
+Matcha;4;not-an-email;201;fails: the email is invalid
+Oolong;1;fay@example.com;201;
