@@ -39,7 +39,7 @@ struct CodeEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = EditorScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
@@ -371,6 +371,50 @@ struct CodeEditor: NSViewRepresentable {
 }
 
 /// Line numbers + clickable ▶ markers next to request lines.
+/// The editor's scroll view. With a vertical ruler, the clip view spans the full width and AppKit
+/// keeps the text clear of the ruler with the clip view's left content inset. That inset is
+/// sometimes missing when the view is created during a SwiftUI update (a file switch, an
+/// appearance change), and the text then runs beneath the line numbers. `tile()` restores it.
+final class EditorScrollView: NSScrollView {
+    private var lastLeftInset: CGFloat = 0
+
+    override func tile() {
+        super.tile()
+        defer { keepTextInPlaceWhenInsetChanges() }
+        guard rulersVisible, hasVerticalRuler, let ruler = verticalRulerView, !ruler.isHidden else { return }
+        let textStart = contentView.frame.minX + contentView.contentInsets.left
+        let edge = ruler.frame.maxX
+        if textStart < edge - 0.5 {
+            var insets = contentView.contentInsets
+            insets.left = edge - contentView.frame.minX
+            contentView.contentInsets = insets
+        }
+    }
+
+    /// When the left inset arrives late (after a reveal scrolled to the then-leftmost x = 0), the
+    /// text would stay shifted under the ruler. Move the origin with the inset instead.
+    private func keepTextInPlaceWhenInsetChanges() {
+        let inset = contentView.contentInsets.left
+        defer { lastLeftInset = inset }
+        guard inset != lastLeftInset else { return }
+        let clip = contentView
+        var leftmost = clip.bounds
+        leftmost.origin.x = -100_000
+        let minX = clip.constrainBoundsRect(leftmost).origin.x
+        // Only when the view sits at the old left edge: a user's horizontal scroll is kept.
+        if abs(clip.bounds.origin.x - (-lastLeftInset)) < 0.5 || clip.bounds.origin.x < minX {
+            clip.scroll(to: NSPoint(x: minX, y: clip.bounds.origin.y))
+            reflectScrolledClipView(clip)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        if let ruler = verticalRulerView, rulersVisible,
+           contentView.frame.minX + contentView.contentInsets.left < ruler.frame.maxX - 0.5 { tile() }
+    }
+}
+
 final class GutterRulerView: NSRulerView, NSViewToolTipOwner {
     var requestLines: Set<Int> = []
     /// Line → has an error (else only warnings).
