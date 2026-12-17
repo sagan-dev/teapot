@@ -95,6 +95,12 @@ struct AdaptiveRootView: View {
         }
         await DebugHooks.demoSchedulesIfRequested(workspace)
         await DebugHooks.sidebarDemoIfRequested(workspace)
+        await DebugHooks.regressionIfRequested(workspace) { id in
+            // The iPhone layout has no git; tools are sheets, one at a time.
+            guard id != "git" else { return }
+            workspace.presentedTool = PadTool(id: id)
+            Task { try? await Task.sleep(for: .milliseconds(600)); workspace.presentedTool = nil }
+        }
         await foldDemo()
         #endif
         if let id = d.string(forKey: "TeapotOpenWindow") {

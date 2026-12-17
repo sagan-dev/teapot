@@ -75,7 +75,10 @@ fictional git repository in the container's `tmp` folder and opens it; `-TeapotS
 the mock server before `-TeapotAutoRun`, and `-TeapotRunAll YES` then runs the whole file (both
 apps); `-TeapotImportBase64 <base64>` opens Import with a Postman file or a HAR; `-TeapotDemoSchedules YES`
 opens a fresh copy of the samples in the container's `tmp` folder, adds two `shop.http` schedules and
-runs them against the demo server (both apps). The iPad screenshots are taken with `xcrun simctl io <udid> screenshot`.
+runs them against the demo server (both apps); `-TeapotSidebarDemo YES` expands, collapses and selects
+sidebar rows in a fresh copy of the samples; `-TeapotRegression fresh|keep` runs the regression pass of
+[docs/release-checklist.md](docs/release-checklist.md) and logs `TPREG` lines (`keep` reuses the previous
+copy, for the relaunch check; all three platforms). The iPad screenshots are taken with `xcrun simctl io <udid> screenshot`.
 The snapshots are drawn with `cacheDisplay` inside the app (no screen-recording permission), which
 cannot draw Liquid Glass surfaces and the main window's list rows: the sidebar, the iterations list
 and the status pill come out empty although they render normally on screen.

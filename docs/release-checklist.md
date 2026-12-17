@@ -1,0 +1,79 @@
+# Release checklist
+
+Repeat this for every TestFlight build, before uploading. It takes about 20 minutes.
+
+## 1. Tests and builds
+
+- [ ] `swift test` in `Packages/TeapotCore` is green.
+- [ ] `xcodegen generate` before each build. Run one `xcodebuild` at a time.
+- [ ] Build macOS Debug and Release.
+- [ ] Build iOS Simulator Debug, then run it on an iPhone and an iPad simulator.
+- [ ] Build generic iOS Release with `CODE_SIGNING_ALLOWED=NO`.
+- [ ] Release binaries contain no debug hooks. `strings` finds none of these:
+  - `TeapotSnapshot`, `DebugSnapshot`, `TeapotImportBase64`, `JSContextGroupSetExecutionTimeLimit`;
+  - `DebugDemoRepo`, `TeapotStartMock`, `TeapotRunAll`, `TeapotDemoSchedules`;
+  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`;
+  - `DebugMirror`, `TeapotSidebarDemo`, `TeapotRegression`.
+- [ ] `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` are the ones you mean to ship.
+
+## 2. Automated regression pass (Debug builds)
+
+`-TeapotRegression fresh` opens a fresh copy of the samples in the app container's tmp folder. Your own folders and bookmarks are not touched. It then drives the app from inside and logs `TPREG` lines:
+
+1. Collections load. There must be no load errors and no hidden specs.
+2. Every file, collection and tag is expanded and collapsed, twice.
+3. Every request and every operation is selected.
+4. The mock server starts and a few requests are sent to it.
+5. The window is resized small, then large (macOS).
+6. Variables, Schedules, Cookie Jar, Network Settings and Source Control open (Source Control is macOS only).
+7. A cURL command is pasted into Import.
+
+`-TeapotRegression keep` reuses the copy from the previous launch. Use it for the relaunch check.
+
+```sh
+# macOS (Debug build)
+"…/Debug/418 Teapot.app/Contents/MacOS/418 Teapot" -TeapotRegression fresh -TeapotDemoSecrets YES 2>&1 | grep TPREG
+# then twice:  -TeapotRegression keep
+# iOS Simulator
+xcrun simctl launch --console <udid> dev.sagan.teapot -TeapotRegression fresh -TeapotDemoSecrets YES | grep TPREG
+```
+
+Pass when:
+
+- [ ] There are no `FAIL` lines.
+- [ ] `collections=2 loaded=2 hidden=0`, on the first launch and on both relaunches.
+- [ ] `GET /kettles → 200`, `GET /teas → 200` and the `mock.http` request answer.
+- [ ] The run ends with `done`.
+
+## 3. Look at it (each platform)
+
+### macOS
+
+- [ ] The sidebar outline after the pass:
+  - every chevron sits on its own file, collection or tag;
+  - tags are indented under their collection;
+  - no rows overlap.
+- [ ] The editor and response fill the window at any size, with no centred band.
+- [ ] Import (⇧⌘I):
+  - the content starts at the top and cURL is selected;
+  - ⌘V with a Postman, HAR, cURL or OpenAPI text shows a "Detected: …" line.
+- [ ] Relaunch: collections are back.
+  - If a spec was removed from the sidebar, the "N specs removed from the sidebar – Show" row brings it back.
+
+### iPad (regular width)
+
+- [ ] Sidebar, editor and response. Tools open as sheets.
+
+### iPhone (compact)
+
+- [ ] Files → request card → Send.
+- [ ] The collections list.
+- [ ] Paste cURL.
+
+## 4. Known, not blocking
+
+- macOS logs "Application performed a reentrant operation in its NSTableView delegate" while sidebar rows are expanded.
+  - The backtrace is entirely inside SwiftUI's `OutlineListCoordinator.diffRows` and AppKit's row-height cache; none of our code is on the stack.
+  - It happens with rows of equal height too.
+  - It is not known to cause the 1.0 (2) scrambling. That was fixed by giving every outline row a unique id and drawing the chevrons ourselves.
+  - Still look at the outline (section 3), and re-check the warning on every new macOS SDK.

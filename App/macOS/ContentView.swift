@@ -34,6 +34,7 @@ struct ContentView: View {
             }
             await DebugHooks.demoSchedulesIfRequested(workspace)
             await DebugHooks.sidebarDemoIfRequested(workspace)
+            await DebugHooks.regressionIfRequested(workspace) { openWindow(id: $0) }
             #endif
             if let id = d.string(forKey: "TeapotOpenWindow") {
                 try? await Task.sleep(for: .milliseconds(600))

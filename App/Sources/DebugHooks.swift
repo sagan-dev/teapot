@@ -1,5 +1,8 @@
 #if DEBUG
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 
 /// Debug builds only: launch arguments for screenshots and demos that are not in Release.
 @MainActor
@@ -52,16 +55,18 @@ enum DebugHooks {
 
     /// A fresh copy of the bundled samples in the container's tmp folder, opened without saving a
     /// bookmark (the user's own Samples folder is not touched).
-    static func openFreshSamples(_ workspace: Workspace, name: String) async -> Bool {
+    static func openFreshSamples(_ workspace: Workspace, name: String, keep: Bool = false) async -> Bool {
         guard let bundled = Bundle.main.url(forResource: "samples", withExtension: nil) else { return false }
         for _ in 0..<30 where workspace.folderURL == nil { try? await Task.sleep(for: .milliseconds(100)) }
         try? await Task.sleep(for: .milliseconds(300))
         let fm = FileManager.default
         let parent = URL.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
         let folder = parent.appendingPathComponent("Samples", isDirectory: true)
-        try? fm.removeItem(at: parent)
-        try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
-        guard (try? fm.copyItem(at: bundled, to: folder)) != nil else { return false }
+        if !(keep && fm.fileExists(atPath: folder.path)) {
+            try? fm.removeItem(at: parent)
+            try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
+            guard (try? fm.copyItem(at: bundled, to: folder)) != nil else { return false }
+        }
         workspace.open(folder: folder, saveBookmark: false)
         return true
     }
@@ -93,6 +98,110 @@ enum DebugHooks {
         workspace.expandedCollections = Set(workspace.collections.prefix(1).map(\.id))
         workspace.expandedFiles = Set(workspace.files.prefix(2).map(\.url))
         if let file = workspace.files.first { workspace.select(.request(file.url, max(0, file.parsed.requests.count - 1))) }
+    }
+
+    /// `-TeapotRegression fresh|keep`: the release checklist's regression pass, driven from
+    /// inside the app (no accessibility access needed). Opens a copy of the samples in the
+    /// container's tmp folder (`keep` reuses the copy of an earlier launch: the relaunch check),
+    /// expands / collapses everything, selects every operation and request, sends operations to
+    /// the mock server, resizes the window and opens the tool windows. Results are logged as
+    /// `TPREG` lines.
+    static func regressionIfRequested(_ workspace: Workspace, openWindow: @escaping (String) -> Void) async {
+        guard let mode = UserDefaults.standard.string(forKey: "TeapotRegression"),
+              await openFreshSamples(workspace, name: "regression", keep: mode == "keep") else { return }
+        func log(_ s: String) { NSLog("TPREG %@", s) }
+        let pause = Duration.milliseconds(350)
+        for _ in 0..<80 where workspace.collections.contains(where: { $0.document == nil && $0.error == nil }) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        log("files=\(workspace.files.count) collections=\(workspace.collections.count) loaded=\(workspace.collections.filter { $0.document != nil }.count) hidden=\(workspace.hiddenCollectionPaths.count)")
+        for c in workspace.collections where c.error != nil { log("FAIL collection \(c.id): \(c.error ?? "")") }
+        if let e = workspace.collectionsError { log("FAIL collectionsError \(e)") }
+        if workspace.collections.isEmpty { log("FAIL no collections") }
+        // Expand / collapse everything twice.
+        for round in 1...2 {
+            workspace.expandedFiles = Set(workspace.files.map(\.url))
+            workspace.expandedCollections = Set(workspace.collections.map(\.id))
+            for c in workspace.collections {
+                for g in c.document?.operationsByTag ?? [] { workspace.expandedTags.insert(Workspace.tagKey(c.id, g.tag)) }
+            }
+            try? await Task.sleep(for: pause)
+            for f in workspace.files { workspace.expandedFiles.remove(f.url); try? await Task.sleep(for: .milliseconds(60)) }
+            for c in workspace.collections {
+                for g in c.document?.operationsByTag ?? [] { workspace.toggleTag(c.id, g.tag); try? await Task.sleep(for: .milliseconds(60)) }
+                workspace.expandedCollections.remove(c.id)
+            }
+            try? await Task.sleep(for: pause)
+            log("expand/collapse round \(round) ok")
+        }
+        // Select every request and operation.
+        var selected = 0
+        for f in workspace.files {
+            workspace.expandedFiles.insert(f.url)
+            for r in f.parsed.requests {
+                workspace.select(.request(f.url, r.index))
+                if workspace.selectedFileURL != f.url || workspace.cursorLine != r.requestLineRange.startLine { log("FAIL select \(f.relativePath)#\(r.index)") }
+                selected += 1
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        for c in workspace.collections {
+            for op in c.document?.operations ?? [] {
+                workspace.select(.operation(c.id, op.id))
+                if workspace.activeSession == nil { log("FAIL operation \(c.id) \(op.id)") }
+                selected += 1
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        log("selected \(selected) rows")
+        // Send a few operations to the mock server.
+        workspace.mock.start(workspace)
+        for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+        workspace.selectedEnvironment = "mock"
+        log("mock running=\(workspace.mock.isRunning) port=\(workspace.mock.port)")
+        var sent = 0
+        for c in workspace.collections {
+            for op in (c.document?.operations ?? []).filter({ $0.method == "GET" && !$0.path.contains("{") }).prefix(2) {
+                workspace.select(.operation(c.id, op.id))
+                guard let s = workspace.activeSession else { continue }
+                workspace.runOperation(s)
+                for _ in 0..<100 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+                let status = workspace.results.first?.response?.statusCode
+                log("sent \(op.method) \(op.path) → \(status.map(String.init) ?? "no response: \(workspace.results.first?.error ?? workspace.runError ?? "?")")")
+                sent += 1
+            }
+        }
+        // A request of an .http file without auth, sent to the mock server.
+        if let f = workspace.files.first(where: { $0.relativePath == "mock.http" }) ?? workspace.files.first,
+           let r = f.parsed.requests.first(where: { !$0.headers.contains { $0.name == "Authorization" } }) {
+            workspace.select(.request(f.url, r.index))
+            workspace.run(r, in: f)
+            for _ in 0..<200 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+            log("sent \(f.relativePath) \(r.method) \(r.url) → \(workspace.results.first?.response.map { String($0.statusCode) } ?? "no response: \(workspace.results.first?.error ?? workspace.runError ?? "?")")")
+        }
+        #if os(macOS)
+        // Window sizes.
+        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true || $0.title.contains("Samples") }) {
+            for size in [CGSize(width: 900, height: 560), CGSize(width: 1800, height: 1100), CGSize(width: 1200, height: 760)] {
+                window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true, animate: false)
+                try? await Task.sleep(for: pause)
+                log("window \(Int(window.frame.width))x\(Int(window.frame.height))")
+            }
+        } else {
+            log("FAIL main window not found")
+        }
+        #endif
+        // Tool windows and Import.
+        for id in ["variables", "schedules", "cookies", "network", "git"] {
+            openWindow(id)
+            try? await Task.sleep(for: .milliseconds(700))
+            log("opened \(id)")
+        }
+        workspace.showImport()
+        try? await Task.sleep(for: pause)
+        workspace.importModel?.ingest(text: "$ curl -X POST https://127.0.0.1:4180/kettles -H 'Content-Type: application/json' -d '{\"name\":\"K1\"}'")
+        log("import detection: \(workspace.importModel?.detection?.summary ?? "none") source=\(workspace.importModel?.source.rawValue ?? "-")")
+        log("done")
     }
 
     /// `-TeapotRunAll YES` runs every request of the file selected by `-TeapotAutoRun`.
