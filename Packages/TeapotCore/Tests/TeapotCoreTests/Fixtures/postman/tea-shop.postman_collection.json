@@ -1,0 +1,130 @@
+{
+  "info": {
+    "_postman_id": "00000000-0000-4000-8000-000000000001",
+    "name": "Tea Shop",
+    "description": "Fictional Tea Shop API used by the importer tests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": { "type": "bearer", "bearer": [ { "key": "token", "value": "{{accessToken}}", "type": "string" } ] },
+  "event": [
+    { "listen": "prerequest", "script": { "type": "text/javascript", "exec": [ "pm.variables.set(\"requestId\", pm.variables.replaceIn('{{$guid}}'));" ] } }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "https://tea.example.test" },
+    { "key": "accessToken", "value": "", "type": "string" },
+    { "key": "apiSecret", "value": "s3cr3t-value", "type": "secret" },
+    { "key": "orderId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "List teas",
+      "request": {
+        "method": "GET",
+        "header": [ { "key": "Accept", "value": "application/json" }, { "key": "X-Debug", "value": "1", "disabled": true } ],
+        "url": {
+          "raw": "{{baseUrl}}/teas?kind=green&limit=10",
+          "host": [ "{{baseUrl}}" ],
+          "path": [ "teas" ],
+          "query": [ { "key": "kind", "value": "green" }, { "key": "limit", "value": "10" } ]
+        },
+        "description": "Returns green teas."
+      },
+      "event": [
+        { "listen": "test", "script": { "exec": [
+          "pm.test(\"Status code is 200\", function () {",
+          "    pm.response.to.have.status(200);",
+          "});",
+          "const teas = pm.response.json();",
+          "pm.test(\"Has teas\", () => {",
+          "    pm.expect(teas).to.be.an('array').that.is.not.empty;",
+          "    pm.expect(teas[0]).to.have.property('id');",
+          "    pm.expect(teas.length).to.be.above(0);",
+          "});",
+          "pm.collectionVariables.set(\"orderId\", teas[0].id);"
+        ] } }
+      ]
+    },
+    {
+      "name": "Orders",
+      "description": "Order management.",
+      "auth": { "type": "basic", "basic": [ { "key": "username", "value": "{{user}}" }, { "key": "password", "value": "{{password}}" } ] },
+      "item": [
+        {
+          "name": "Create order",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": { "mode": "raw", "raw": "{\n  \"tea\": \"sencha\",\n  \"grams\": {{$randomInt}}\n}", "options": { "raw": { "language": "json" } } },
+            "url": "{{baseUrl}}/orders"
+          },
+          "event": [
+            { "listen": "test", "script": { "exec": [
+              "var json = JSON.parse(responseBody);",
+              "tests[\"Created\"] = responseCode.code === 201;",
+              "postman.setEnvironmentVariable(\"orderId\", json.id);",
+              "pm.sendRequest(pm.variables.get('baseUrl') + '/audit', function (err, res) {",
+              "    console.log(res.code);",
+              "});"
+            ] } }
+          ]
+        },
+        {
+          "name": "Get order",
+          "request": {
+            "method": "GET",
+            "url": { "raw": "{{baseUrl}}/orders/:orderId", "host": ["{{baseUrl}}"], "path": ["orders", ":orderId"],
+                     "variable": [ { "key": "orderId", "value": "" } ] }
+          }
+        },
+        {
+          "name": "Archive",
+          "item": [
+            {
+              "name": "Archive order (no auth)",
+              "request": {
+                "auth": { "type": "noauth" },
+                "method": "POST",
+                "body": { "mode": "urlencoded", "urlencoded": [ { "key": "reason", "value": "too much tea & cake" }, { "key": "skip", "value": "x", "disabled": true } ] },
+                "url": { "raw": "{{baseUrl}}/orders/:id/archive", "variable": [ { "key": "id", "value": "42" } ] }
+              },
+              "protocolProfileBehavior": { "followRedirects": false }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Uploads",
+      "item": [
+        {
+          "name": "Upload label",
+          "request": {
+            "method": "POST",
+            "auth": { "type": "apikey", "apikey": [ { "key": "key", "value": "api_key" }, { "key": "value", "value": "{{apiSecret}}" }, { "key": "in", "value": "query" } ] },
+            "body": { "mode": "formdata", "formdata": [
+              { "key": "title", "value": "Sencha", "type": "text" },
+              { "key": "file", "type": "file", "src": "/Users/someone/labels/sencha.png" }
+            ] },
+            "url": "{{baseUrl}}/labels"
+          }
+        },
+        {
+          "name": "Search (GraphQL)",
+          "request": {
+            "method": "POST",
+            "body": { "mode": "graphql", "graphql": { "query": "query Teas($kind: String) { teas(kind: $kind) { id name } }", "variables": "{\"kind\": \"GREEN\"}" } },
+            "url": "{{baseUrl}}/graphql"
+          }
+        },
+        {
+          "name": "Signed request",
+          "request": {
+            "method": "GET",
+            "auth": { "type": "awsv4", "awsv4": [] },
+            "url": "{{baseUrl}}/signed"
+          }
+        }
+      ]
+    }
+  ]
+}

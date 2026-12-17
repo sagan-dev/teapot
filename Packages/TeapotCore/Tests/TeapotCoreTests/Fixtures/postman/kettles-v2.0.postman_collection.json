@@ -1,0 +1,26 @@
+{
+  "info": { "name": "Kettles v2.0", "schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json" },
+  "item": [
+    {
+      "name": "Boil",
+      "request": {
+        "url": "http://localhost:8080/kettles/1/boil",
+        "method": "PUT",
+        "header": "Content-Type: application/json\nX-Kettle: blue",
+        "body": { "mode": "raw", "raw": "{\"temp\": 95}" },
+        "auth": { "type": "bearer", "bearer": { "token": "{{kettleToken}}" } }
+      }
+    },
+    {
+      "name": "OAuth kettle",
+      "request": {
+        "url": "http://localhost:8080/kettles",
+        "method": "GET",
+        "auth": { "type": "oauth2", "oauth2": {
+          "grant_type": "client_credentials", "accessTokenUrl": "https://id.kettle.example.test/token",
+          "clientId": "kettle-cli", "clientSecret": "kettle-secret", "scope": "kettles:read"
+        } }
+      }
+    }
+  ]
+}
