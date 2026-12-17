@@ -151,6 +151,7 @@ extension Workspace {
         Task {
             await manager.configure(configs, cache: cache)
             await refreshAuthStatuses()
+            scheduleProactiveRefresh()
         }
     }
 
@@ -169,7 +170,11 @@ extension Workspace {
                 switch action {
                 case .signIn: try await manager.signIn(profile)
                 case .refresh: try await manager.refresh(profile)
-                case .signOut: try await manager.signOut(profile)
+                case .signOut:
+                    // OpenID Connect: end the IdP session too (end_session_endpoint), then forget the token.
+                    let endSession = await manager.endSessionURL(profile)
+                    try await manager.signOut(profile)
+                    if let endSession { await endIdentityProviderSession(endSession, profile: profile) }
                 }
             } catch OAuthError.cancelled {
                 // The user closed the sign-in sheet.
@@ -184,58 +189,59 @@ extension Workspace {
 
     var authProfileIDs: [String] { envStore.authConfigurations(for: selectedEnvironment).map(\.id) }
 
-    /// Creates a `Security.Auth` profile in `http-client.env.json` from an OpenAPI
-    /// `oauth2` / `openIdConnect` scheme and returns its id.
+    /// Writes a `Security.Auth` profile into the public env file of the selected environment's
+    /// scope (minimal diff; nothing secret: secrets stay `{{variables}}`).
+    func writeAuthProfile(_ entry: OrderedJSON, id: String, env: String) {
+        mutateEnvironments(env: env) { store in
+            var doc = store.publicDocument ?? EnvironmentDocument(kind: .publicFile)
+            doc.setAuthEntry(entry, id: id, in: env)
+            store.publicDocument = doc
+        }
+    }
+
+    /// Creates a `Security.Auth` profile from an OpenAPI `oauth2` / `openIdConnect` scheme (named
+    /// after the scheme key) and makes it the collection's profile. Discovery narrows the scopes to
+    /// what the provider supports. Returns the profile id.
     @discardableResult
-    func createAuthProfile(from scheme: OpenAPISecurityScheme, collection: APICollection) -> String? {
+    func createAuthProfile(from scheme: OpenAPISecurityScheme, collection: APICollection, clientID: String? = nil) -> String? {
         guard let env = selectedEnvironment else {
             variablesError = "Select an environment first — auth profiles live in an environment."
             return nil
         }
-        let id = scheme.name
-        var pairs: [(String, OrderedJSON)] = [("Type", .string("OAuth2"))]
-        switch scheme.kind {
-        case .oauth2(let flows):
-            let flow = flows.first { $0.kind == "authorizationCode" } ?? flows.first { $0.kind == "clientCredentials" }
-                ?? flows.first { $0.kind == "password" } ?? flows.first
-            let grant: String = switch flow?.kind {
-            case "clientCredentials": "Client Credentials"
-            case "password": "Password"
-            default: "Authorization Code"
-            }
-            pairs.append(("Grant Type", .string(grant)))
-            if let a = flow?.authorizationURL { pairs.append(("Auth URL", .string(a))) }
-            if let t = flow?.tokenURL { pairs.append(("Token URL", .string(t))) }
-            if let scopes = flow?.scopes.map(\.key), !scopes.isEmpty { pairs.append(("Scope", .string(scopes.joined(separator: " ")))) }
-            if grant == "Authorization Code" {
-                pairs.append(("Redirect URL", .string(AuthConfig.defaultRedirectURL.absoluteString)))
-                pairs.append(("PKCE", .bool(true)))
-            }
-            if grant == "Password" {
-                pairs.append(("Username", .string("{{username}}")))
-                pairs.append(("Password", .string("{{password}}")))
-            }
-            pairs.append(("Client ID", .string("{{clientId}}")))
-            if grant == "Client Credentials" { pairs.append(("Client Secret", .string("{{clientSecret}}"))) }
-        case .openIdConnect(let url):
-            pairs += [
-                ("Grant Type", .string("Authorization Code")),
-                ("Discovery URL", .string(url)),
-                ("Client ID", .string("{{clientId}}")),
-                ("Scope", .string("openid profile")),
-                ("Redirect URL", .string(AuthConfig.defaultRedirectURL.absoluteString)),
-                ("PKCE", .bool(true)),
-            ]
-        default:
+        let document = collection.document
+        let required = document.map { AuthProfileDerivation.requiredScopes(of: scheme.name, in: $0) } ?? []
+        let suggestion = AuthProfileDerivation.suggestion(for: scheme, requiredScopes: required)
+        guard var entry = suggestion.entry else {
+            variablesError = suggestion.note ?? "\(scheme.summary) needs no auth profile"
             return nil
         }
-        mutateEnvironments(env: env) { store in
-            var doc = store.publicDocument ?? EnvironmentDocument(kind: .publicFile)
-            doc.setAuthEntry(.object(pairs), id: id, in: env)
-            store.publicDocument = doc
+        if let clientID, !clientID.isEmpty, case .object(var pairs) = entry,
+           let i = pairs.firstIndex(where: { $0.0 == "Client ID" }) {
+            pairs[i].1 = .string(clientID)
+            entry = .object(pairs)
         }
+        let id = suggestion.id
+        writeAuthProfile(entry, id: id, env: env)
         updateSettings(for: collection) { $0.authProfile = id }
+        if case .openIDConnect(let url) = suggestion.kind, let discoveryURL = URL(string: url) {
+            narrowScopes(of: id, env: env, discoveryURL: discoveryURL)
+        }
         return id
+    }
+
+    /// `openIdConnect`: keep only scopes listed in `scopes_supported` (when discovery lists any).
+    private func narrowScopes(of id: String, env: String, discoveryURL: URL) {
+        Task {
+            guard let discovery = try? await OAuthClient().discover(discoveryURL),
+                  let entry = envStore.authConfigurations(for: env).first(where: { $0.id == id })?.json,
+                  case .object(var pairs) = entry, let i = pairs.firstIndex(where: { $0.0 == "Scope" }),
+                  let scope = pairs[i].1.stringValue else { return }
+            let wanted = scope.split(separator: " ").map(String.init)
+            let kept = OIDCProfileDraft.supportedScopes(wanted, discovery: discovery)
+            guard kept != wanted, !kept.isEmpty else { return }
+            pairs[i].1 = .string(kept.joined(separator: " "))
+            writeAuthProfile(.object(pairs), id: id, env: env)
+        }
     }
 }
 
@@ -259,7 +265,7 @@ final class WebAuthAgent: NSObject, ASWebAuthenticationPresentationContextProvid
 
     /// Custom-scheme redirects complete the session; loopback redirects never match the
     /// placeholder scheme, so the session stays open until `cancel()`.
-    func start(url: URL, redirectURL: URL) async throws -> URL? {
+    func start(url: URL, redirectURL: URL, ephemeral: Bool = false) async throws -> URL? {
         let scheme = redirectURL.scheme?.lowercased() ?? ""
         let callback: ASWebAuthenticationSession.Callback = ["http", "https"].contains(scheme)
             ? .customScheme("dev.sagan.teapot.loopback")
@@ -275,8 +281,9 @@ final class WebAuthAgent: NSObject, ASWebAuthenticationPresentationContextProvid
                 }
             }
             s.presentationContextProvider = self
-            // Share cookies with Safari so an existing IdP session can be reused.
-            s.prefersEphemeralWebBrowserSession = false
+            // Shared cookies by default so an existing IdP session is reused; a profile can ask
+            // for a private session ("Ephemeral Session": true).
+            s.prefersEphemeralWebBrowserSession = ephemeral
             session = s
             if !s.start() {
                 cont.resume(throwing: OAuthError.unsupported("Could not start the sign-in session"))
@@ -296,8 +303,12 @@ struct AppAuthUserAgent: AuthUserAgent {
     weak var workspace: Workspace?
 
     func authorize(url: URL, redirectURL: URL) async throws -> URL? {
+        try await authorize(url: url, redirectURL: redirectURL, ephemeral: false)
+    }
+
+    func authorize(url: URL, redirectURL: URL, ephemeral: Bool) async throws -> URL? {
         try await withTaskCancellationHandler {
-            try await agent.start(url: url, redirectURL: redirectURL)
+            try await agent.start(url: url, redirectURL: redirectURL, ephemeral: ephemeral)
         } onCancel: {
             Task { @MainActor in agent.cancel() }
         }

@@ -192,6 +192,13 @@ struct AuthView: View {
                         Text("\(s.name) — \(s.summary)").tag(AuthSelection.scheme(s.name))
                     }
                 }
+                let alternatives = AuthProfileDerivation.alternatives(for: session.operation, in: session.document)
+                if alternatives.count > 1 || alternatives.contains(where: { $0.count > 1 }) {
+                    LabeledContent("The spec accepts") {
+                        Text(alternatives.map { $0.joined(separator: " + ") }.joined(separator: "  or  "))
+                            .font(.callout.monospaced())
+                    }
+                }
                 if let effective {
                     LabeledContent("Uses", value: "\(effective.name) (\(effective.summary))")
                     if Self.isOAuth(effective), let profile = settings.authProfile {

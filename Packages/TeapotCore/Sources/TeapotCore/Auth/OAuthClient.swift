@@ -122,6 +122,10 @@ public struct OIDCDiscovery: Hashable, Sendable {
     public var jwksURI: URL?
     public var userinfoEndpoint: URL?
     public var scopesSupported: [String] = []
+    public var endSessionEndpoint: URL?
+    public var revocationEndpoint: URL?
+    public var codeChallengeMethodsSupported: [String] = []
+    public var grantTypesSupported: [String] = []
 
     public init(json: OrderedJSON) {
         func url(_ k: String) -> URL? { json[k]?.stringValue.flatMap(URL.init(string:)) }
@@ -132,6 +136,10 @@ public struct OIDCDiscovery: Hashable, Sendable {
         jwksURI = url("jwks_uri")
         userinfoEndpoint = url("userinfo_endpoint")
         if case .array(let a)? = json["scopes_supported"] { scopesSupported = a.compactMap(\.stringValue) }
+        endSessionEndpoint = url("end_session_endpoint")
+        revocationEndpoint = url("revocation_endpoint")
+        if case .array(let a)? = json["code_challenge_methods_supported"] { codeChallengeMethodsSupported = a.compactMap(\.stringValue) }
+        if case .array(let a)? = json["grant_types_supported"] { grantTypesSupported = a.compactMap(\.stringValue) }
     }
 
     /// `https://id.example/realms/x` → `https://id.example/realms/x/.well-known/openid-configuration`.

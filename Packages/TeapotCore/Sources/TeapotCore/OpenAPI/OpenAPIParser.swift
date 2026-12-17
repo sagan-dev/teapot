@@ -468,6 +468,11 @@ private final class Context {
         default:
             kind = .unknown(type)
         }
-        return OpenAPISecurityScheme(name: name, kind: kind, description: v["description"]?.string)
+        var extensions: [String: String] = [:]
+        for m in v.members ?? [] where m.key.hasPrefix("x-") {
+            if let s = m.value.string { extensions[m.key] = s } else if let b = m.value.bool { extensions[m.key] = b ? "true" : "false" }
+            else if let list = m.value.array { extensions[m.key] = list.compactMap(\.string).joined(separator: " ") }
+        }
+        return OpenAPISecurityScheme(name: name, kind: kind, description: v["description"]?.string, extensions: extensions)
     }
 }

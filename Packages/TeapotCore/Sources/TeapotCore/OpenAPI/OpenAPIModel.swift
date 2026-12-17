@@ -316,11 +316,14 @@ public struct OpenAPISecurityScheme: Hashable, Sendable, Identifiable {
     public var name: String
     public var kind: Kind
     public var description: String?
+    /// `x-…` vendor extensions with scalar values (`x-client-id`, `x-audience`, `x-usePkce`, …).
+    public var extensions: [String: String] = [:]
 
-    public init(name: String, kind: Kind, description: String? = nil) {
+    public init(name: String, kind: Kind, description: String? = nil, extensions: [String: String] = [:]) {
         self.name = name
         self.kind = kind
         self.description = description
+        self.extensions = extensions
     }
 
     /// "Bearer (JWT)", "Basic", "API key (header X-Api-Key)", "OAuth 2 (clientCredentials)".

@@ -17,6 +17,7 @@ struct OperationView: View {
         VStack(spacing: 0) {
             OperationRequestBar(session: session)
             Divider()
+            AuthSetupBanner(session: session)
             header
             Divider()
             content

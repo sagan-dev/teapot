@@ -329,6 +329,52 @@ struct OAuthTests {
         #expect(browser.openedURL?.query?.contains("code_challenge_method=S256") == true)
     }
 
+    @Test func loopbackWithoutPortUsesAnyFreePort() async throws {
+        let idp = try await MockIdP.start()
+        defer { idp.stop() }
+        let browser = ScriptedBrowser()
+        let c = config("web", [("Grant Type", .string("Authorization Code")), ("Issuer", .string(idp.base)),
+                               ("Client ID", .string("teapot-cli")), ("PKCE", .bool(true)), ("Scope", .string("openid")),
+                               ("Redirect URL", .string("http://127.0.0.1/callback"))])
+        let cache = TokenCache(store: InMemorySecretStore(), prefix: "ws/dev")
+        let manager = AuthManager(cache: cache, userAgent: browser)
+        await manager.configure([c], cache: cache)
+        let token = try await manager.signIn("web")
+        #expect(token.accessToken.hasPrefix("at-"))
+        let redirect = try #require(idp.tokenRequests.last?["redirect_uri"])
+        let port = try #require(URL(string: redirect)?.port)
+        #expect(port > 0)
+        #expect(redirect == "http://127.0.0.1:\(port)/callback")
+        #expect(browser.openedURL?.query?.contains("127.0.0.1%3A\(port)") == true)
+    }
+
+    @Test func proactiveRefreshAndEndSession() async throws {
+        let idp = try await MockIdP.start()
+        defer { idp.stop() }
+        idp.expiresIn = 300
+        let clock = Clock()
+        let client = OAuthClient(now: { clock.now })
+        let cache = TokenCache(store: InMemorySecretStore(), prefix: "ws/dev")
+        let c = config("user", [("Grant Type", .string("Password")), ("Token URL", .string(idp.base + "/token")),
+                                ("Client ID", .string("teapot-cli")), ("Username", .string("earl.grey")), ("Password", .string("fictional-pass")),
+                                ("End Session URL", .string(idp.base + "/logout")),
+                                ("Post Logout Redirect URL", .string("dev.sagan.teapot:/oauth/logout"))])
+        let manager = AuthManager(client: client, cache: cache)
+        await manager.configure([c], cache: cache)
+        _ = try await manager.signIn("user")
+        #expect(await manager.nextRefreshDate() == clock.now.addingTimeInterval(270))
+        #expect(await manager.expiring(within: 60).isEmpty)
+        clock.advance(250)
+        #expect(await manager.expiring(within: 60) == ["user"])
+        let failures = await manager.refreshExpiring(within: 60)
+        #expect(failures.isEmpty)
+        #expect(idp.tokenRequests.last?["grant_type"] == "refresh_token")
+        #expect(await manager.expiring(within: 60).isEmpty)
+        let logout = try #require(await manager.endSessionURL("user"))
+        #expect(logout.query?.contains("post_logout_redirect_uri=dev.sagan.teapot:/oauth/logout") == true)
+        #expect(logout.query?.contains("id_token_hint=") == true)
+    }
+
     @Test func authorizationCodeWithCustomSchemeRedirect() async throws {
         let idp = try await MockIdP.start()
         defer { idp.stop() }

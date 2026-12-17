@@ -4,6 +4,7 @@ import TeapotCore
 /// `Security.Auth` profiles of the selected environment with token status and actions.
 struct AuthProfilesView: View {
     @Environment(Workspace.self) private var workspace
+    @State private var addingOIDC = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,6 +15,9 @@ struct AuthProfilesView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button("Add OpenID Connect…", systemImage: "plus") { addingOIDC = true }
+                    .disabled(workspace.selectedEnvironment == nil)
+                    .help(workspace.selectedEnvironment == nil ? "Select an environment first" : "Keycloak or any OpenID Connect provider")
                 EnvironmentPicker()
             }
             .padding(16)
@@ -33,7 +37,9 @@ struct AuthProfilesView: View {
                 .listStyle(.inset)
             }
             Divider()
-            Text("Authorization Code sign-in opens a secure browser sheet. Register the redirect URL \(AuthConfig.defaultRedirectURL.absoluteString) (default) or a custom scheme such as dev.sagan.teapot:/oauth/callback with your identity provider. Tokens are cached in the Keychain.")
+            Text(Platform.isPad
+                 ? "Sign-in opens a secure browser sheet and returns to \(RedirectURIChoice.customScheme.absoluteString); register that redirect URI (and \(RedirectURIChoice.postLogout.absoluteString) for sign-out) with your identity provider. Tokens are cached in the Keychain and refreshed before they expire."
+                 : "Sign-in opens a secure browser sheet. On the Mac the redirect goes to http://127.0.0.1 on a free port (RFC 8252; register http://127.0.0.1/callback, never localhost) unless a profile uses \(RedirectURIChoice.customScheme.absoluteString). Tokens are cached in the Keychain and refreshed before they expire.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(12)
@@ -45,6 +51,9 @@ struct AuthProfilesView: View {
                 await workspace.refreshAuthStatuses()
                 try? await Task.sleep(for: .seconds(15))
             }
+        }
+        .dialog(isPresented: $addingOIDC) {
+            OIDCSetupSheet()
         }
         .dialog(isPresented: Binding(get: { workspace.deviceCode != nil }, set: { if !$0 { workspace.deviceCode = nil } })) {
             if let dc = workspace.deviceCode { DeviceCodeSheet(profile: dc.profile, device: dc.device) }
@@ -71,6 +80,9 @@ private struct AuthProfileRow: View {
                 }
                 Text(status.config.summary).font(.callout).foregroundStyle(.secondary)
                 if let t = status.token {
+                    if let who = workspace.accountName(status) {
+                        Text("Signed in as \(who)").font(.callout.weight(.medium))
+                    }
                     if let exp = t.expiresAt {
                         Text("Valid until \(exp.formatted(date: .omitted, time: .standard)) · \(JWT.relative(exp))")
                             .font(.caption).foregroundStyle(.secondary)

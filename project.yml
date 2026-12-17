@@ -59,6 +59,10 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.developer-tools
         NSHumanReadableCopyright: "© 2026 sagan.dev"
+        # OAuth / OpenID Connect redirects (dev.sagan.teapot:/oauth/callback, …/oauth/logout).
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.sagan.teapot.oauth
+            CFBundleURLSchemes: [dev.sagan.teapot]
         # An HTTP client must be able to reach plain-http and local servers.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
@@ -97,6 +101,10 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.developer-tools
         NSHumanReadableCopyright: "© 2026 sagan.dev"
+        # OAuth / OpenID Connect redirects (dev.sagan.teapot:/oauth/callback, …/oauth/logout).
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.sagan.teapot.oauth
+            CFBundleURLSchemes: [dev.sagan.teapot]
         UILaunchScreen: {}
         # Several windows on iPad and on iPhone Duo (Split View); each scene has its own workspace.
         UIApplicationSceneManifest:

@@ -25,6 +25,7 @@ struct ContentView: View {
         }
         .startSheets(workspace)
         .overlay(alignment: .bottom) { UndoToastView().animation(.snappy, value: workspace.undoToast?.id) }
+        .overlay(alignment: .top) { SessionExpiredBanner().animation(.snappy, value: workspace.expiredSession) }
         .task {
             // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.
             let d = UserDefaults.standard

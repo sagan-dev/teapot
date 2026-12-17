@@ -77,13 +77,26 @@ public struct AuthConfig: Hashable, Sendable, Identifiable {
     public var customParameters: [CustomValue] = []
     public var customHeaders: [CustomValue] = []
     /// `"Type": "Mock"` tokens.
+    /// OpenID Connect sign-out (`end_session_endpoint`; from discovery when not set).
+    public var endSessionURL: URL?
+    /// Where the IdP returns after sign-out (`dev.sagan.teapot:/oauth/logout`).
+    public var postLogoutRedirectURL: URL?
+    /// A private browser session for sign-in (no shared cookies; Teapot extension).
+    public var ephemeralSession = false
+
     public var mockToken: String?
     public var mockIDToken: String?
     /// Problems found while reading the config (shown in the Auth profiles UI).
     public var issues: [String] = []
 
     /// Default when no `Redirect URL` is configured: a loopback listener (RFC 8252 §7.3).
+    /// Without a Redirect URL: the Mac listens on a fixed loopback port (older profiles were
+    /// registered with it); iOS cannot receive loopback redirects, so it uses the app's scheme.
+    #if os(iOS)
+    public static let defaultRedirectURL = RedirectURIChoice.customScheme
+    #else
     public static let defaultRedirectURL = URL(string: "http://127.0.0.1:41800/callback")!
+    #endif
 
     public init(id: String, kind: Kind = .oauth2) {
         self.id = id
@@ -149,6 +162,9 @@ public struct AuthConfig: Hashable, Sendable, Identifiable {
         c.openCompleteURI = bool("Open Complete URI") ?? false
         c.customParameters = customValues(json["Custom Request Parameters"], resolve: resolve)
         c.customHeaders = customValues(json["Custom Request Headers"], resolve: resolve)
+        c.endSessionURL = url("End Session URL")
+        c.postLogoutRedirectURL = url("Post Logout Redirect URL")
+        c.ephemeralSession = bool("Ephemeral Session") ?? false
         c.mockToken = str("Token")
         c.mockIDToken = str("ID Token")
 

@@ -23,6 +23,7 @@ struct EnvironmentPicker: View {
             Button("Reload Environments") { workspace.loadEnvironments() }
             Button("Environments & Variables…") { openWindow(id: "variables") }
             Button("Auth Profiles…") { openWindow(id: "auth") }
+            AccountMenuItems()
             if let err = workspace.environmentError {
                 Text(err)
             }

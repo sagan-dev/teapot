@@ -19,7 +19,9 @@ public final class LoopbackRedirectServer: @unchecked Sendable {
         path = redirectURL.path.isEmpty ? "/" : redirectURL.path
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        let port = NWEndpoint.Port(rawValue: UInt16(redirectURL.port ?? 80)) ?? .any
+        // No port (`http://127.0.0.1/callback`): any free port (RFC 8252 §7.3; the request then
+        // names the bound port).
+        let port = redirectURL.port.flatMap { NWEndpoint.Port(rawValue: UInt16($0)) } ?? .any
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
         listener = try NWListener(using: params)
     }

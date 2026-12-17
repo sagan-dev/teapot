@@ -577,6 +577,29 @@ Authorization: Bearer {{$auth.token("tea-shop")}}
   Keys of the same profile in the private env file are merged over the public ones.
 - Teapot extension: `"Issuer"` (or `"Discovery URL"`) fills missing endpoints from
   `/.well-known/openid-configuration`. JetBrains ignores it.
+- **Redirect URIs.** On the Mac the default is the loopback redirect `http://127.0.0.1/callback`
+  on a free port picked at sign-in (RFC 8252 §7.3; register `http://127.0.0.1/callback`, never
+  `localhost`). Older profiles with a fixed port (`http://127.0.0.1:41800/callback`) keep it. On
+  iPad and iPhone loopback redirects are not possible: register the app's custom scheme
+  `dev.sagan.teapot:/oauth/callback` (the Mac uses it too when a profile names it).
+- **Keycloak / OpenID Connect.** Auth Profiles ▸ Add OpenID Connect… takes a Keycloak server and
+  realm (issuer `…/realms/<realm>`) or any issuer, reads discovery, and writes a profile with
+  PKCE, the supported scopes, optional `audience`, `kc_idp_hint` and `prompt=login`. Nothing secret
+  is written. Teapot extensions: `"End Session URL"` (else from discovery),
+  `"Post Logout Redirect URL"` (`dev.sagan.teapot:/oauth/logout`) and `"Ephemeral Session": true`
+  (a private browser session without shared cookies).
+- **Session.** The profile list, the toolbar's environment menu and the Auth tab show
+  "Signed in as …" and the expiry. Tokens with a refresh token are refreshed ~30 s before they
+  expire, and before a Run All that would cross the expiry. If a silent refresh fails, the banner
+  "Session expired – Sign In Again" appears; requests are not blocked. Sign Out forgets the token
+  and ends the identity provider session (`end_session_endpoint`).
+- **From OpenAPI.** `components.securitySchemes` become profiles named after the scheme key:
+  `openIdConnect` → Authorization Code + PKCE through discovery, with the scopes the spec
+  requires that the provider supports; `oauth2` → Authorization Code, Client Credentials or
+  Password (implicit is not supported). `x-client-id`, `x-usePkce` / `x-pkce`, `x-audience`,
+  `x-scopes-default` and `x-tokenName` are honoured; without `x-client-id` Teapot asks once. An
+  operation needing such a scheme shows "This API uses OpenID Connect – Set Up Sign-In" and then
+  sends `Authorization: Bearer {{$auth.token("<scheme>")}}`.
 - Tokens are fetched before the request is built, cached in the Keychain
   (`<workspace>/<env>/$auth/<id>`) with their expiry, refreshed with the refresh token
   when expired (30 s leeway), and re-acquired when the refresh fails. Changing the
@@ -852,11 +875,9 @@ runs unchanged (JavaScriptCore scripts, OpenAPI, GraphQL, cookies, data, mock se
 - **No Source Control on iPad**: there is no `git` executable on iPadOS (and no `Process`), so
   the Source Control window and the branch button exist only on the Mac. On iPad, open the
   repository folder that a git client app exposes in Files and commit / push there.
-- **OAuth sign-in** uses `ASWebAuthenticationSession` on both platforms. Custom-scheme redirects
-  (e.g. `dev.sagan.teapot.auth:/callback`) are the recommended choice on iPad. The loopback
-  redirect `http://127.0.0.1:41800/callback` uses the same `NWListener` as on the Mac and should
-  work while the sign-in sheet is shown (the app stays in the foreground), but it is not verified
-  against a real identity provider on iPad; device flow and client credentials need no redirect.
+- **OAuth sign-in** uses `ASWebAuthenticationSession` on both platforms. On iPad and iPhone the
+  redirect must be the custom scheme `dev.sagan.teapot:/oauth/callback` (registered by the app);
+  loopback redirects are refused there. Device flow and client credentials need no redirect.
 - Not on iPad yet: exporting the cookie jar to a file (it is copied to the pasteboard instead), Reveal in Finder /
   Open in default app, multiple windows.
 

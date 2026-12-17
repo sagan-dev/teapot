@@ -7,10 +7,18 @@ public protocol AuthUserAgent: Sendable {
     /// for a loopback redirect it may return `nil` (the local listener receives the redirect)
     /// and is dismissed with `dismiss()`.
     func authorize(url: URL, redirectURL: URL) async throws -> URL?
+    /// `ephemeral`: a private browser session (no shared cookies), per profile.
+    func authorize(url: URL, redirectURL: URL, ephemeral: Bool) async throws -> URL?
     func dismiss() async
     /// Device flow: show the user code and the verification page.
     func showDeviceCode(_ device: DeviceAuthorization, profile: String) async
     func deviceFlowFinished(profile: String) async
+}
+
+extension AuthUserAgent {
+    public func authorize(url: URL, redirectURL: URL, ephemeral: Bool) async throws -> URL? {
+        try await authorize(url: url, redirectURL: redirectURL)
+    }
 }
 
 /// Resolves `{{$auth.token("id")}}` / `{{$auth.idToken("id")}}` before a request is built.
@@ -184,6 +192,52 @@ public actor AuthManager: AuthTokenProviding {
         return try await run(id) { try await self.client.refresh(t, config: self.client.resolvingEndpoints(c)) }
     }
 
+    // MARK: Proactive refresh and sign-out
+
+    /// Profiles whose cached token expires within `seconds` and can be refreshed silently.
+    public func expiring(within seconds: TimeInterval, ids: [String]? = nil) -> [String] {
+        let now = client.now()
+        return (ids ?? Array(configs.keys)).sorted().filter { id in
+            guard let c = configs[id], let t = cache.load(id, fingerprint: c.fingerprint), t.refreshToken != nil,
+                  let exp = t.expiresAt else { return false }
+            return exp.timeIntervalSince(now) <= seconds
+        }
+    }
+
+    /// Refreshes tokens that expire within `seconds` (before a Run All that would cross the expiry,
+    /// and ~30 s ahead for short-lived tokens). Never interactive; returns the failures.
+    public func refreshExpiring(within seconds: TimeInterval, ids: [String]? = nil) async -> [String: String] {
+        var failures: [String: String] = [:]
+        for id in expiring(within: seconds, ids: ids) {
+            guard let c = configs[id], let t = cache.load(id, fingerprint: c.fingerprint) else { continue }
+            do {
+                _ = try await run(id) { try await self.client.refresh(t, config: self.client.resolvingEndpoints(c)) }
+            } catch {
+                failures[id] = String(describing: error)
+            }
+        }
+        return failures
+    }
+
+    /// When the next silent refresh is due (`lead` seconds before the earliest expiry).
+    public func nextRefreshDate(lead: TimeInterval = 30) -> Date? {
+        configs.values.compactMap { c -> Date? in
+            guard let t = cache.load(c.id, fingerprint: c.fingerprint), t.refreshToken != nil, let exp = t.expiresAt else { return nil }
+            return exp.addingTimeInterval(-lead)
+        }.min()
+    }
+
+    /// The OpenID Connect end-session URL for the cached token (configured or from discovery);
+    /// nil when the provider has none. Call before `signOut` (it needs the ID token).
+    public func endSessionURL(_ id: String) async -> URL? {
+        guard let c = configs[id] else { return nil }
+        var endpoint = c.endSessionURL
+        if endpoint == nil, let d = c.discoveryURL { endpoint = try? await client.discover(d).endSessionEndpoint }
+        guard let endpoint else { return nil }
+        let token = cache.load(id, fingerprint: c.fingerprint)
+        return EndSession.url(endpoint: endpoint, idToken: token?.idToken, clientID: c.clientID, postLogoutRedirect: c.postLogoutRedirectURL)
+    }
+
     public func signOut(_ id: String) throws {
         inflight[id]?.cancel()
         inflight[id] = nil
@@ -227,17 +281,24 @@ public actor AuthManager: AuthTokenProviding {
 
     private func authorizationCode(_ c: AuthConfig) async throws -> OAuthToken {
         guard let agent = userAgent else { throw OAuthError.unsupported("Interactive sign-in is not available here") }
-        let request = try OAuthClient.authorizationRequest(c)
+        var request = try OAuthClient.authorizationRequest(c)
         let callback: URL
         if LoopbackRedirectServer.isLoopback(request.redirectURL) {
             let server = try LoopbackRedirectServer(redirectURL: request.redirectURL)
-            _ = try await server.start()
+            let port = try await server.start()
             defer { server.stop() }
+            if (request.redirectURL.port ?? 0) == 0 {
+                // `http://127.0.0.1/callback`: the request names the port the listener got.
+                var bound = c
+                bound.redirectURL = RedirectURIChoice.withPort(request.redirectURL, port: Int(port))
+                request = try OAuthClient.authorizationRequest(bound)
+            }
+            let started = request
             callback = try await withThrowingTaskGroup(of: URL?.self) { group in
                 group.addTask { try await server.waitForRedirect() }
                 group.addTask {
                     // Returns early only if the user closed the sheet.
-                    let r = try await agent.authorize(url: request.url, redirectURL: request.redirectURL)
+                    let r = try await agent.authorize(url: started.url, redirectURL: started.redirectURL, ephemeral: c.ephemeralSession)
                     if r == nil { throw OAuthError.cancelled }
                     return r
                 }
@@ -248,7 +309,7 @@ public actor AuthManager: AuthTokenProviding {
             }
             await agent.dismiss()
         } else {
-            guard let url = try await agent.authorize(url: request.url, redirectURL: request.redirectURL) else {
+            guard let url = try await agent.authorize(url: request.url, redirectURL: request.redirectURL, ephemeral: c.ephemeralSession) else {
                 throw OAuthError.cancelled
             }
             callback = url

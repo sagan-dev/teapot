@@ -181,6 +181,11 @@ final class Workspace {
     var authBusy: Set<String> = []
     var authErrors: [String: String] = [:]
     var deviceCode: (profile: String, device: DeviceAuthorization)?
+    /// A silent refresh failed: "Session expired – Sign in again".
+    var expiredSession: String?
+    /// Collections whose "Set up sign-in" banner was dismissed (this run).
+    var dismissedAuthBanners: Set<String> = []
+    @ObservationIgnored var proactiveRefreshTask: Task<Void, Never>?
 
     // JWT inspector (M4)
     var jwtInput = ""
@@ -769,9 +774,11 @@ final class Workspace {
                                                   redactor: redactor))
             }
         }
+        let text = file.text, requestCount = file.parsed.requests.count
         start(title: title, runAll: true, file: file, graphQLOperations: operations,
-              cookieJar: directive?.freshCookies == true ? CookieJar() : nil, onFinish: finish) { runner, context, onResult in
-            await runner.runAll(context: context, stopOnFailure: stop, onResult: onResult)
+              cookieJar: directive?.freshCookies == true ? CookieJar() : nil, onFinish: finish) { [weak self] runner, context, onResult in
+            await self?.refreshTokensBeforeRun(text: text, requestCount: requestCount)
+            return await runner.runAll(context: context, stopOnFailure: stop, onResult: onResult)
         }
     }
 
