@@ -41,7 +41,7 @@ public struct Redactor: Sendable, Hashable {
     public func redactHeader(name: String, value: String) -> String {
         guard Self.sensitiveHeaders.contains(name.lowercased()) else { return redact(value) }
         let parts = value.split(separator: " ", maxSplits: 1)
-        if parts.count == 2, ["bearer", "basic", "digest", "token", "dpop", "negotiate"].contains(parts[0].lowercased()) {
+        if parts.count == 2, ["bearer", "basic", "digest", "token", "dpop", "negotiate", "oauth", "aws4-hmac-sha256"].contains(parts[0].lowercased()) {
             return "\(parts[0]) \(Self.mask)"
         }
         return Self.mask
@@ -49,6 +49,7 @@ public struct Redactor: Sendable, Hashable {
 
     public func redact(_ request: PreparedRequest) -> PreparedRequest {
         var r = request
+        if r.digest != nil { r.digest?.password = Self.mask }
         r.headers = request.headers.map { HTTPHeader(name: $0.name, value: redactHeader(name: $0.name, value: $0.value), line: $0.line) }
         if let body = request.body, let text = String(data: body, encoding: .utf8) {
             let masked = redact(text)

@@ -39,6 +39,8 @@ public struct HTTPResponseRecord: Sendable, Identifiable {
     public var events: [SSEEvent]?
     /// The stream was stopped by the user (the body is what arrived until then).
     public var streamStopped = false
+    /// `Authorization: Digest …`: the request was repeated after a `401` challenge.
+    public var digestChallenged = false
 
     public init(request: PreparedRequest, statusCode: Int, protocolName: String? = nil, headers: [HTTPHeader], body: Data,
                 duration: TimeInterval, finalURL: URL? = nil, redirects: [URL] = [], startedAt: Date = Date()) {
@@ -221,6 +223,32 @@ public final class HTTPExecutor: @unchecked Sendable { // sessions guarded by `l
 
     public func execute(_ request: PreparedRequest, settings: ExecutionSettings = .init(),
                         cookies: CookieOptions = .none, stream: StreamSink? = nil) async throws -> HTTPResponseRecord {
+        guard let credentials = request.digest else {
+            return try await executeOnce(request, settings: settings, cookies: cookies, stream: stream)
+        }
+        // HTTP Digest: an unauthenticated request first, then the answer to its challenge.
+        var first = request
+        first.digest = nil
+        let challengeResponse = try await executeOnce(first, settings: settings, cookies: cookies, stream: nil)
+        guard challengeResponse.statusCode == 401,
+              let challenge = DigestChallenge.parse(challengeResponse.headers
+                  .filter { $0.name.caseInsensitiveCompare("WWW-Authenticate") == .orderedSame }.map(\.value)) else {
+            return challengeResponse
+        }
+        guard let value = DigestAuth.authorization(challenge: challenge, credentials: credentials, method: request.method,
+                                                   uri: DigestAuth.requestURI(request.url), body: request.body) else {
+            throw HTTPExecutionError.transport("Digest algorithm \(challenge.algorithm) is not supported (MD5, SHA-256 and their -sess variants are)")
+        }
+        var second = first
+        second.headers.removeAll { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }
+        second.headers.append(HTTPHeader(name: "Authorization", value: value))
+        var record = try await executeOnce(second, settings: settings, cookies: cookies, stream: stream)
+        record.digestChallenged = true
+        return record
+    }
+
+    private func executeOnce(_ request: PreparedRequest, settings: ExecutionSettings,
+                             cookies: CookieOptions, stream: StreamSink?) async throws -> HTTPResponseRecord {
         var urlRequest = request.urlRequest
         urlRequest.timeoutInterval = request.timeout ?? settings.timeout
         let follow = settings.followRedirects && request.followRedirects

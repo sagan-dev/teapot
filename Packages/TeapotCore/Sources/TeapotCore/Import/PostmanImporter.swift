@@ -454,7 +454,7 @@ private struct Context {
         }
 
         // Auth (request → folders → collection).
-        applyAuth(effectiveAuth(req: req, parents: parents), headers: &headers, url: &url, label: label)
+        applyAuth(effectiveAuth(req: req, parents: parents), headers: &headers, url: &url, tags: &out.tags, method: method, label: label)
 
         // Settings.
         if let ppb = item["protocolProfileBehavior"] as? [String: Any] {
@@ -585,7 +585,8 @@ private struct Context {
         return out
     }
 
-    mutating func applyAuth(_ auth: [String: Any]?, headers: inout [ImportedRequest.Header], url: inout String, label: String) {
+    mutating func applyAuth(_ auth: [String: Any]?, headers: inout [ImportedRequest.Header], url: inout String, tags: inout [String],
+                            method requestMethod: String = "GET", label: String) {
         guard let auth, let type = auth["type"] as? String, type != "noauth" else { return }
         let hasAuthorization = headers.contains { !$0.disabled && $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }
         let p = authParams(auth, type).mapValues { convert($0, label: label) }
@@ -619,6 +620,47 @@ private struct Context {
             } else {
                 report.warn("OAuth 2.0 auth without token URL could not be converted", request: label)
             }
+        case "digest":
+            // JetBrains syntax; realm / nonce / qop come from the server's challenge at run time.
+            guard !hasAuthorization else { return }
+            let user = p["username"] ?? "", pass = p["password"] ?? ""
+            if user.isEmpty || user.contains(" ") || pass.contains(" ") {
+                report.warn("Digest auth: user names or passwords with spaces cannot be written as `Authorization: Digest user password`", request: label)
+            } else {
+                headers.append(.init(name: "Authorization", value: "Digest \(user) \(pass)"))
+            }
+            let algorithm = (p["algorithm"] ?? "MD5").uppercased()
+            if !DigestAuth.supportedAlgorithms.contains(algorithm) {
+                report.warn("Digest algorithm \(algorithm) is not supported (MD5 and SHA-256 are)", request: label)
+            }
+        case "oauth1":
+            guard !hasAuthorization else { return }
+            var pairs: [(String, String)] = [("consumerKey", p["consumerKey"] ?? ""), ("consumerSecret", p["consumerSecret"] ?? "")]
+            if let t = p["token"], !t.isEmpty { pairs.append(("token", t)) }
+            if let t = p["tokenSecret"], !t.isEmpty { pairs.append(("tokenSecret", t)) }
+            let signature = (p["signatureMethod"] ?? "HMAC-SHA1").uppercased()
+            if signature != "HMAC-SHA1" { pairs.append(("signatureMethod", signature)) }
+            if !OAuth1Signer.supportedMethods.contains(signature) {
+                report.warn("OAuth 1.0 signature method \(signature) is not supported (HMAC-SHA1/256/512 and PLAINTEXT are)", request: label)
+            }
+            if let r = p["realm"], !r.isEmpty { pairs.append(("realm", r)) }
+            if let c = p["callback"], !c.isEmpty { pairs.append(("callback", c)) }
+            if let v = p["verifier"], !v.isEmpty { pairs.append(("verifier", v)) }
+            if let v = p["version"], v.isEmpty { pairs.append(("version", "")) }
+            if (p["addParamsToHeader"] ?? "true") == "false" {
+                pairs.append(("in", ["GET", "HEAD", "DELETE"].contains(requestMethod.uppercased()) ? "query" : "body"))
+            }
+            if (p["includeBodyHash"] ?? "false") == "true" {
+                report.warn("OAuth 1.0 oauth_body_hash is not supported — the request is signed without it", request: label)
+            }
+            tags.append("oauth1 " + AuthTagParser.format(pairs))
+        case "awsv4":
+            var pairs: [(String, String)] = [("accessKey", p["accessKey"] ?? ""), ("secretKey", p["secretKey"] ?? ""),
+                                             ("region", (p["region"] ?? "").isEmpty ? "us-east-1" : p["region"]!),
+                                             ("service", p["service"] ?? "")]
+            if let t = p["sessionToken"], !t.isEmpty { pairs.append(("sessionToken", t)) }
+            if (p["service"] ?? "").isEmpty { report.warn("AWS Signature: the service name is empty — set it in the @aws-sigv4 line", request: label) }
+            tags.append("aws-sigv4 " + AuthTagParser.format(pairs))
         default:
             report.warn("Auth type \"\(type)\" is not supported — the request is sent without it", request: label)
         }

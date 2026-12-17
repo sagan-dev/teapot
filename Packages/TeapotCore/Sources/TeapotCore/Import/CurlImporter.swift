@@ -244,6 +244,8 @@ public enum CurlImporter {
         var insecure = false
         var bearer: String?
         var timeoutTag: Int?
+        var digest = false
+        var awsSigV4: String?
 
         var i = 0
         func next() -> String? {
@@ -322,6 +324,9 @@ public enum CurlImporter {
             case "-e", "--referer": if let v = next() { headers.append(.init(name: "Referer", value: v)) }
             case "--url": url = next()
             case "--oauth2-bearer": bearer = next()
+            case "--digest": digest = true
+            case "--basic": digest = false
+            case "--aws-sigv4": awsSigV4 = next()
             case "-G", "--get": getMode = true
             case "-I", "--head": head = true
             case "-k", "--insecure": insecure = true
@@ -386,7 +391,26 @@ public enum CurlImporter {
         if dataIsJSON, !headers.contains(where: { $0.name.caseInsensitiveCompare("Accept") == .orderedSame }) {
             headers.append(.init(name: "Accept", value: "application/json"))
         }
-        if let user {
+        var awsTag: String?
+        if let provider = awsSigV4 {
+            // `--aws-sigv4 "aws:amz:region:service"` with `-u accessKey:secretKey`.
+            let fields = provider.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            let keys = (user ?? "").split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            var pairs = [("accessKey", keys.first ?? ""), ("secretKey", keys.count > 1 ? keys[1] : "")]
+            pairs.append(("region", fields.count > 2 && !fields[2].isEmpty ? fields[2] : "us-east-1"))
+            pairs.append(("service", fields.count > 3 ? fields[3] : ""))
+            if fields.count < 4 { warnings.append("--aws-sigv4 \(provider): region / service not given — fill them in the @aws-sigv4 line") }
+            awsTag = "aws-sigv4 " + AuthTagParser.format(pairs)
+            user = nil
+        }
+        if let user, digest {
+            let parts = user.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            if parts.count == 2, !parts[0].contains(" "), !parts[1].contains(" ") {
+                headers.append(.init(name: "Authorization", value: "Digest \(parts[0]) \(parts[1])"))
+            } else {
+                warnings.append("--digest with a user name or password containing spaces is not imported")
+            }
+        } else if let user {
             let parts = user.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             if parts.count == 2, !parts[0].contains(" "), !parts[1].contains(" ") {
                 headers.append(.init(name: "Authorization", value: "Basic \(parts[0]) \(parts[1])"))
@@ -405,6 +429,7 @@ public enum CurlImporter {
             warnings.append("-k / --insecure is not per request in .http files: use verifyHostCertificate=false for the environment")
         }
         if let t = timeoutTag { request.tags.append("timeout \(t)") }
+        if let awsTag { request.tags.append(awsTag) }
         return Result(request: request, warnings: warnings)
     }
 

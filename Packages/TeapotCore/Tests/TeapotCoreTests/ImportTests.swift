@@ -6,6 +6,15 @@ import Testing
 struct CurlImportTests {
     func http(_ cmd: String) throws -> String { try CurlImporter.parse(cmd).httpText }
 
+    @Test func digestAndAWSOptions() throws {
+        let d = try CurlImporter.parse("curl --digest -u tea:pot https://tea.example.test/d").request
+        #expect(d.header("Authorization") == "Digest tea pot")
+        let a = try CurlImporter.parse(#"curl --aws-sigv4 "aws:amz:eu-west-1:execute-api" -u AK:SK https://tea.example.test/a"#)
+        #expect(a.request.header("Authorization") == nil)
+        #expect(a.request.tags == ["aws-sigv4 accessKey=AK secretKey=SK region=eu-west-1 service=execute-api"])
+        #expect(a.warnings.isEmpty)
+    }
+
     @Test func simpleGetAndDetection() throws {
         #expect(CurlImporter.looksLikeCurl("  curl https://tea.example.test"))
         #expect(CurlImporter.looksLikeCurl("$ curl -s x"))
@@ -259,6 +268,29 @@ struct PostmanImportTests {
 
     func load(_ name: String) throws -> Data { try Data(contentsOf: fixtures.appendingPathComponent(name)) }
 
+    @Test func digestOAuth1AndAWSAuth() throws {
+        let json = #"""
+        {"info": {"name": "Signed", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+         "item": [
+          {"name": "Digest", "request": {"method": "GET", "url": "https://tea.example.test/digest",
+            "auth": {"type": "digest", "digest": [{"key": "username", "value": "tea"}, {"key": "password", "value": "{{pw}}"},
+                                                  {"key": "realm", "value": "{{realm}}"}, {"key": "algorithm", "value": "MD5"}]}}},
+          {"name": "OAuth1", "request": {"method": "POST", "url": "https://tea.example.test/oauth1",
+            "auth": {"type": "oauth1", "oauth1": [{"key": "consumerKey", "value": "ck"}, {"key": "consumerSecret", "value": "D+E $-%@"},
+                                                  {"key": "signatureMethod", "value": "HMAC-SHA256"},
+                                                  {"key": "addParamsToHeader", "value": false}]}}},
+          {"name": "AWS", "request": {"method": "GET", "url": "https://tea.example.test/aws",
+            "auth": {"type": "awsv4", "awsv4": {"accessKey": "{{ak}}", "secretKey": "{{sk}}", "region": "eu-west-1", "service": "execute-api"}}}}
+         ]}
+        """#
+        let result = try PostmanImporter.importCollection(Data(json.utf8))
+        let file = HTTPFileParser().parse(result.files[0].contents)
+        #expect(file.requests[0].headers.first { $0.name == "Authorization" }?.value == "Digest tea {{pw}}")
+        #expect(file.requests[1].tags["oauth1"] == #"consumerKey=ck consumerSecret="D+E $-%@" signatureMethod=HMAC-SHA256 in=body"#)
+        #expect(file.requests[2].tags["aws-sigv4"] == "accessKey={{ak}} secretKey={{sk}} region=eu-west-1 service=execute-api")
+        #expect(!result.report.warnings.contains { $0.message.contains("not supported") })
+    }
+
     @Test func detectsKinds() throws {
         #expect(PostmanImporter.detect(try load("tea-shop.postman_collection.json")) == .collection)
         #expect(PostmanImporter.detect(try load("staging.postman_environment.json")) == .environment)
@@ -276,7 +308,7 @@ struct PostmanImportTests {
         #expect(r.variables == 3) // accessToken is empty and not set by scripts → kept; orderId set by scripts → skipped
         #expect(r.secretVariables == 1)
         #expect(r.scripts == 9)
-        #expect(r.warnings.contains { $0.message.contains("awsv4") })
+        #expect(r.warnings.contains { $0.message.contains("AWS Signature: the service name is empty") })
         #expect(r.warnings.contains { $0.message.contains("sendRequest") })
         #expect(r.warnings.contains { $0.message.contains("sencha.png") })
 

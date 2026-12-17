@@ -12,10 +12,13 @@ public struct PreparedRequest: Hashable, Sendable {
     public var unresolvedVariables: [String]
     /// Set for `GRAPHQL` requests: the operation that is sent and how to map error locations.
     public var graphQL: GQLPreparedOperation?
+    /// `Authorization: Digest user password`: sent without credentials first, then answered
+    /// to the server's challenge by `HTTPExecutor`.
+    public var digest: DigestCredentials?
 
     public init(method: String, url: URL, headers: [HTTPHeader] = [], body: Data? = nil,
                 followRedirects: Bool = true, timeout: TimeInterval? = nil, unresolvedVariables: [String] = [],
-                graphQL: GQLPreparedOperation? = nil) {
+                graphQL: GQLPreparedOperation? = nil, digest: DigestCredentials? = nil) {
         self.method = method
         self.url = url
         self.headers = headers
@@ -24,6 +27,7 @@ public struct PreparedRequest: Hashable, Sendable {
         self.timeout = timeout
         self.unresolvedVariables = unresolvedVariables
         self.graphQL = graphQL
+        self.digest = digest
     }
 
     public var urlRequest: URLRequest {
@@ -46,6 +50,7 @@ public struct PreparedRequest: Hashable, Sendable {
         if method != "GET" || body != nil { parts += ["-X", method] }
         parts.append(q(url.absoluteString))
         for h in headers { parts += ["-H", q("\(h.name): \(h.value)")] }
+        if let digest { parts += ["--digest", "-u", q("\(digest.username):\(digest.password)")] }
         if let body {
             if let s = String(data: body, encoding: .utf8) { parts += ["--data-raw", q(s)] } else { parts += ["--data-binary", "@-"] }
         }
@@ -62,6 +67,7 @@ public enum RequestBuildError: Error, Equatable, CustomStringConvertible {
     case invalidGraphQLVariables(String)
     case graphQLQueryFileNotFound(String)
     case graphQLOperationNotFound(String)
+    case auth(String)
 
     public var description: String {
         switch self {
@@ -72,6 +78,7 @@ public enum RequestBuildError: Error, Equatable, CustomStringConvertible {
         case .invalidGraphQLVariables(let m): "GraphQL variables are not valid JSON: \(m)"
         case .graphQLQueryFileNotFound(let p): "GraphQL query file not found: \(p)"
         case .graphQLOperationNotFound(let n): "Operation \"\(n)\" is not defined in the document"
+        case .auth(let m): m
         }
     }
 }
@@ -105,10 +112,15 @@ public struct RequestBuilder: Sendable {
         if def.method == "GRAPHQL" { return try buildGraphQL(def, url: url, unresolved: unresolved) }
 
         var headers: [HTTPHeader] = []
+        var digest: DigestCredentials?
         for h in def.headers {
             let name = resolver.resolve(h.name)
             let value = resolver.resolve(h.value)
             unresolved += name.unresolved + value.unresolved
+            if let credentials = Self.digestCredentials(name: name.text, value: value.text) {
+                digest = credentials
+                continue
+            }
             headers.append(HTTPHeader(name: name.text, value: Self.expandBasicAuth(name: name.text, value: value.text), line: h.line))
         }
         // Multipart bodies need CRLF line breaks (as the JetBrains client sends them).
@@ -142,12 +154,59 @@ public struct RequestBuilder: Sendable {
             body = data
         }
         let method = def.method
+        var finalURL = url
+        try sign(def, method: method, url: &finalURL, headers: &headers, body: &body, unresolved: &unresolved)
         var seen = Set<String>()
         return PreparedRequest(
-            method: method, url: url, headers: headers, body: body,
+            method: method, url: finalURL, headers: headers, body: body,
             followRedirects: def.followRedirects, timeout: def.timeout,
-            unresolvedVariables: unresolved.filter { seen.insert($0).inserted }
+            unresolvedVariables: unresolved.filter { seen.insert($0).inserted },
+            digest: digest
         )
+    }
+
+    /// Teapot auth tags: `# @oauth1 …` and `# @aws-sigv4 …` sign the built request.
+    func sign(_ def: HTTPRequestDefinition, method: String, url: inout URL, headers: inout [HTTPHeader], body: inout Data?,
+              unresolved: inout [String]) throws {
+        func pairs(_ tag: String) -> [(key: String, value: String)] {
+            AuthTagParser.pairs(tag).map { pair in
+                let r = resolver.resolve(pair.value)
+                unresolved += r.unresolved
+                return (pair.key, r.text)
+            }
+        }
+        if let tag = def.tags["oauth1"] {
+            var unknown: [String] = []
+            let p = OAuth1Parameters(pairs: pairs(tag), unknown: &unknown)
+            guard unknown.isEmpty else { throw RequestBuildError.auth("@oauth1: unknown parameter \(unknown.joined(separator: ", "))") }
+            do {
+                let signed = try OAuth1Signer.sign(method: method, url: url, headers: headers, body: body, parameters: p)
+                url = signed.url
+                headers = signed.headers
+                body = signed.body
+            } catch {
+                throw RequestBuildError.auth(String(describing: error))
+            }
+        }
+        if let tag = def.tags["aws-sigv4"] {
+            var unknown: [String] = []
+            let p = AWSSigV4Parameters(pairs: pairs(tag), unknown: &unknown)
+            guard unknown.isEmpty else { throw RequestBuildError.auth("@aws-sigv4: unknown parameter \(unknown.joined(separator: ", "))") }
+            do {
+                headers = try AWSSigV4Signer.sign(method: method, url: url, headers: headers, body: body, parameters: p).headers
+            } catch {
+                throw RequestBuildError.auth(String(describing: error))
+            }
+        }
+    }
+
+    /// `Authorization: Digest user password` (JetBrains syntax) → credentials for the challenge.
+    static func digestCredentials(name: String, value: String) -> DigestCredentials? {
+        guard name.caseInsensitiveCompare("Authorization") == .orderedSame else { return nil }
+        let parts = value.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count == 3, parts[0].caseInsensitiveCompare("Digest") == .orderedSame,
+              !parts[1].contains("=") else { return nil }
+        return DigestCredentials(username: String(parts[1]), password: String(parts[2]))
     }
 
     /// A `WEBSOCKET` request: resolved URL (`ws://` added when missing), headers and scripted steps.
