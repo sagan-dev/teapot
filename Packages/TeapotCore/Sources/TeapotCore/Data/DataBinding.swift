@@ -35,12 +35,16 @@ public struct DataBinding: Sendable, Hashable {
     }
 
     /// Reads and parses the bound file. `.tsv` files are tab separated; other files are
-    /// detected (`,` / `;` / tab). Apple Numbers documents are not supported yet.
+    /// detected (`,` / `;` / tab).
+    ///
+    /// Apple Numbers documents are refused with export instructions: `.numbers` is a ZIP (or
+    /// package) of Snappy-compressed protobuf "IWA" archives whose schema is private and
+    /// changes between Numbers versions, so it cannot be read with public APIs.
     public func load(relativeTo baseDirectory: URL?) throws -> CSVTable {
         let url = url(relativeTo: baseDirectory)
         switch url.pathExtension.lowercased() {
         case "numbers":
-            throw DataSourceError.unsupported("Apple Numbers documents are not supported yet; export the sheet as CSV (File ▸ Export To ▸ CSV).")
+            throw DataSourceError.numbersDocument(url.lastPathComponent)
         case "xlsx", "xls", "ods":
             throw DataSourceError.unsupported("Spreadsheet documents are not supported; save the sheet as CSV.")
         default:
@@ -74,6 +78,16 @@ public struct DataBinding: Sendable, Hashable {
     }
 
     /// The text written after `# @data` (quoted when the path contains whitespace).
+    /// An Apple Numbers document (a `.numbers` file or package): not readable, see `load`.
+    public static func isNumbersDocument(_ url: URL) -> Bool {
+        url.pathExtension.lowercased() == "numbers"
+    }
+
+    /// The CSV a Numbers document should be exported to (`orders.numbers` → `orders.csv`).
+    public static func csvExportName(for url: URL) -> String {
+        url.deletingPathExtension().lastPathComponent + ".csv"
+    }
+
     public static func directiveValue(for path: String) -> String {
         path.contains(where: \.isWhitespace) ? "\"\(path)\"" : path
     }
@@ -83,9 +97,14 @@ public enum DataSourceError: Error, Equatable, CustomStringConvertible {
     case unreadable(String)
     case invalid(String, CSVError)
     case unsupported(String)
+    /// An Apple Numbers document (file name): the user has to export it as CSV.
+    case numbersDocument(String)
 
     public var description: String {
         switch self {
+        case .numbersDocument(let name):
+            "\(name) is an Apple Numbers document, which Teapot cannot read (a private format). In Numbers choose "
+                + "File ▸ Export To ▸ CSV…, save it next to this .http file and bind the .csv instead."
         case .unreadable(let path): "Data file \(path) not found or not readable."
         case .invalid(let path, let error): "Data file \(path): \(error)"
         case .unsupported(let message): message

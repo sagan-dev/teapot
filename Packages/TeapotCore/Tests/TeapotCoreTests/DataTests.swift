@@ -177,7 +177,7 @@ struct DataBindingTests {
         let dir = try scratch("data-load")
         defer { try? FileManager.default.removeItem(at: dir) }
         #expect(throws: DataSourceError.unreadable("./missing.csv")) { try DataBinding(path: "./missing.csv").load(relativeTo: dir) }
-        #expect(throws: (any Error).self) { try DataBinding(path: "./sheet.numbers").load(relativeTo: dir) }
+        #expect(throws: DataSourceError.numbersDocument("sheet.numbers")) { try DataBinding(path: "./sheet.numbers").load(relativeTo: dir) }
         try "a\n\"open".write(to: dir.appendingPathComponent("bad.csv"), atomically: true, encoding: .utf8)
         #expect(throws: DataSourceError.invalid("bad.csv", .unterminatedQuote(line: 2))) { try DataBinding(path: "bad.csv").load(relativeTo: dir) }
         try "a,b\tc\n1,2\t3\n".write(to: dir.appendingPathComponent("t.tsv"), atomically: true, encoding: .utf8)
@@ -377,4 +377,25 @@ func scratch(_ name: String) throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir
+}
+
+@Suite("Numbers documents")
+struct NumbersDocumentTests {
+    @Test func numbersDocumentsAreDetectedWithExportAdvice() {
+        let url = URL(fileURLWithPath: "/tmp/data/Orders.numbers")
+        #expect(DataBinding.isNumbersDocument(url))
+        #expect(!DataBinding.isNumbersDocument(URL(fileURLWithPath: "/tmp/orders.csv")))
+        #expect(DataBinding.csvExportName(for: url) == "Orders.csv")
+        let message = DataSourceError.numbersDocument("Orders.numbers").description
+        #expect(message.contains("File ▸ Export To ▸ CSV"))
+        #expect(message.hasPrefix("Orders.numbers is an Apple Numbers document"))
+    }
+
+    @Test func numbersPackageIsRefusedEvenWhenItExists() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("numbers-\(UUID().uuidString)")
+        let package = dir.appendingPathComponent("Orders.numbers", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(throws: DataSourceError.numbersDocument("Orders.numbers")) { try DataBinding(path: "./Orders.numbers").load(relativeTo: dir) }
+    }
 }
