@@ -204,6 +204,10 @@ paths:
       tags: [orders]
       operationId: getOrder
       summary: Get an order
+      description: A signed-in customer (OpenID Connect) or a shop terminal (API key).
+      security:
+        - oidc: [orders:read]
+        - apiKey: []
       responses:
         '200':
           description: The order
@@ -214,6 +218,10 @@ paths:
       tags: [orders]
       operationId: updatePickup
       summary: Change the pickup time
+      security:
+        - oauth: [orders:write]
+        - bearerAuth: []
+          apiKey: []
       requestBody:
         content:
           application/json:

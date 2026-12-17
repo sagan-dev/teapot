@@ -121,6 +121,10 @@ public enum RequestFormEdit: Hashable, Sendable {
     case removeBodyField(Int)
     /// The whole body (text bodies; also adds a body to a request without one).
     case bodyText(String)
+    /// A `# @tag` line (no value) just above the request line; nothing when the tag is there.
+    case addTag(String)
+    /// The request's `# @tag` lines of that name.
+    case removeTag(String)
 }
 
 public enum RequestFormError: Error, Equatable, CustomStringConvertible {
@@ -521,6 +525,28 @@ struct RequestLayout {
             guard !normalized.isEmpty else { return [] }
             let after = headers.last?.line ?? lastURLLine
             return [.insert(nl + nl + normalized, at: source.contentEnd(line: after))]
+
+        case .addTag(let name):
+            guard tagLines(name).isEmpty else { return [] }
+            return [.insert("# @" + name + nl, at: source.offset(line: request.requestLineRange.startLine))]
+
+        case .removeTag(let name):
+            return tagLines(name).map { .delete(source.wholeLineRange($0)) }
+        }
+    }
+
+    /// Lines before the request line that are a `# @name` / `// @name` tag.
+    func tagLines(_ name: String) -> [Int] {
+        let first = max(1, request.range.startLine)
+        let requestLine = request.requestLineRange.startLine
+        guard first < requestLine else { return [] }
+        return (first..<requestLine).filter { line in
+            let text = source.substring(source.offset(line: line)..<source.contentEnd(line: line))
+            let trimmed = text.drop(while: { $0 == " " || $0 == "\t" })
+            guard HTTPFileParser.isComment(trimmed) else { return false }
+            let body = HTTPFileParser.commentBody(trimmed)
+            guard body.hasPrefix("@") else { return false }
+            return body.dropFirst().prefix(while: { !$0.isWhitespace }) == name
         }
     }
 

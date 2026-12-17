@@ -178,7 +178,10 @@ public struct OutgoingJWT: Sendable, Hashable, Identifiable {
 
 /// The request's authentication as the Auth tab shows it, read from its headers and tags.
 public enum RequestAuth: Sendable, Hashable {
+    /// No auth of its own ("Inherit"): nothing in the request's text.
     case none
+    /// `# @no-auth`: explicitly none. A plain comment to JetBrains; Teapot sends no auth either way.
+    case disabled
     case bearer(token: String)
     /// JetBrains' plain form `Basic user password` (written as typed, encoded when sent).
     case basic(username: String, password: String)
@@ -190,13 +193,18 @@ public enum RequestAuth: Sendable, Hashable {
     case readOnly(String)
 
     public enum Kind: String, CaseIterable, Sendable, Identifiable {
-        case none = "None", bearer = "Bearer", basic = "Basic", digest = "Digest", apiKey = "API Key", profile = "Auth profile"
+        case none = "Inherit", disabled = "No auth", bearer = "Bearer", apiKey = "API key", basic = "Basic", digest = "Digest"
+        case profile = "OAuth 2.0 / OpenID Connect"
         public var id: String { rawValue }
     }
+
+    /// The tag of `.disabled`.
+    public static let noAuthTag = "no-auth"
 
     public var kind: Kind? {
         switch self {
         case .none: Kind.none
+        case .disabled: .disabled
         case .bearer: .bearer
         case .basic: .basic
         case .digest: .digest
@@ -221,7 +229,7 @@ public enum RequestAuth: Sendable, Hashable {
         }
         let keys = headers.filter { Self.apiKeyHeaders.contains($0.name.lowercased()) }
         if keys.count == 1, let k = keys.first { self = .apiKey(header: k.name, value: k.value); return }
-        self = .none
+        self = tags[Self.noAuthTag] != nil ? .disabled : .none
     }
 
     static func parse(_ value: String) -> RequestAuth {
@@ -256,7 +264,7 @@ public enum RequestAuth: Sendable, Hashable {
     /// The header this auth writes (nil: none).
     public var header: (name: String, value: String)? {
         switch self {
-        case .none, .readOnly: nil
+        case .none, .disabled, .readOnly: nil
         case .bearer(let t): ("Authorization", "Bearer \(t)")
         case .basic(let u, let p): ("Authorization", "Basic \(u) \(p)")
         case .digest(let u, let p): ("Authorization", "Digest \(u) \(p)")
@@ -267,13 +275,24 @@ public enum RequestAuth: Sendable, Hashable {
 
     /// Form edits from the request's current headers to `self`: the existing auth header is
     /// changed in place when the name stays, otherwise removed and the new one added after the
-    /// other headers. Nothing for read-only auth.
+    /// other headers; `# @no-auth` added for `.disabled` and removed otherwise. Nothing for
+    /// read-only auth.
     public func edits(from headers: [RequestForm.Field], tags: [String: String] = [:]) -> [RequestFormEdit] {
         if case .readOnly = self { return [] }
         let current = RequestAuth(headers: headers, tags: tags)
         if case .readOnly = current { return [] }
+        let hasTag = tags[Self.noAuthTag] != nil
+        let tagEdits: [RequestFormEdit] = switch (self == .disabled, hasTag) {
+        case (true, false): [.addTag(Self.noAuthTag)]
+        case (false, true): [.removeTag(Self.noAuthTag)]
+        default: []
+        }
+        return headerEdits(from: headers, current: current) + tagEdits
+    }
+
+    private func headerEdits(from headers: [RequestForm.Field], current: RequestAuth) -> [RequestFormEdit] {
         let currentIndex: Int? = switch current {
-        case .none, .readOnly: nil
+        case .none, .disabled, .readOnly: nil
         case .apiKey(let name, _): headers.firstIndex { $0.name == name }
         default: headers.firstIndex { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }
         }
