@@ -138,31 +138,19 @@ struct EnvironmentStoreTests {
         try store.set("42", name: "kettleId", env: "dev", location: .publicFile, secrets: secrets)
         try store.remove("port", env: "dev", secrets: secrets)
         store.addEnvironment("staging")
+        // Minimal diff: only the changed members; the file's own layout (4 spaces, one-line
+        // objects) is kept.
         #expect(store.publicDocument!.text == """
         {
-          "$shared": {
-            "apiVersion": "v1",
-            "region": "eu-tea"
-          },
-          "dev": {
-            "host": "http://localhost:9090",
-            "Security": {
-              "Auth": {
-                "kettle": {
-                  "Type": "OAuth2",
-                  "Grant Type": "Client Credentials",
-                  "Client ID": "kettle-cli"
-                }
-              }
+            "$shared": {"apiVersion": "v1", "region": "eu-tea"},
+            "dev": {
+                "host": "http://localhost:9090",
+                "Security": {"Auth": {"kettle": {"Type": "OAuth2", "Grant Type": "Client Credentials", "Client ID": "kettle-cli"}}},
+                "kettleId": "42"
             },
-            "kettleId": "42"
-          },
-          "prod": {
-            "host": "https://api.teapot.example"
-          },
-          "staging": {}
+            "prod": {"host": "https://api.teapot.example"},
+            "staging": {}
         }
-
         """)
     }
 

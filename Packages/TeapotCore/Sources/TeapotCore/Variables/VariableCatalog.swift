@@ -89,4 +89,43 @@ public struct VariableCatalog: Sendable {
             return true
         }
     }
+
+    /// The unresolved `{{variables}}` of one request (its block of the file: comments, request
+    /// line, headers, body and scripts), not of the whole file or environment. Names a script of
+    /// the file assigns (`client.global.set("x", …)`, `request.variables.set("x", …)`) are left
+    /// out: they get a value when the file runs.
+    public static func unresolved(in request: HTTPRequestDefinition, fileText: String, resolver: VariableResolver) -> [String] {
+        let lines = fileText.components(separatedBy: "\n")
+        let start = max(request.range.startLine, 1) - 1
+        let end = min(max(request.range.endLine, request.range.startLine), lines.count)
+        guard start < end else { return [] }
+        let block = lines[start..<end].joined(separator: "\n")
+        let assigned = scriptAssignedNames(in: fileText)
+        return unresolved(in: block, resolver: resolver).filter { !assigned.contains($0) }
+    }
+
+    /// Names set by `client.global.set("name"` or `request.variables.set("name"` in `text`.
+    public static func scriptAssignedNames(in text: String) -> Set<String> {
+        var names = Set<String>()
+        for prefix in ["client.global.set(", "request.variables.set("] {
+            var rest = text[...]
+            while let r = rest.range(of: prefix) {
+                rest = rest[r.upperBound...]
+                let trimmed = rest.drop { $0 == " " }
+                guard let quote = trimmed.first, quote == "\"" || quote == "'" else { continue }
+                let body = trimmed.dropFirst()
+                if let close = body.firstIndex(of: quote) { names.insert(String(body[..<close])) }
+            }
+        }
+        return names
+    }
+
+    /// Where a new value of `name` goes by default: a secret-looking name (password, token, key…)
+    /// never into the committed file.
+    public static func suggestedLocation(for name: String, keychainAvailable: Bool = true) -> EnvironmentStore.Location {
+        guard CorrelationEngine.isSecretKey(name) else { return .publicFile }
+        return keychainAvailable ? .keychain(synchronizable: false) : .privateFile
+    }
+
+    public static func looksSecret(_ name: String) -> Bool { CorrelationEngine.isSecretKey(name) }
 }

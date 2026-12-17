@@ -27,7 +27,9 @@ public struct SecretReference: Hashable, Sendable {
     }
 }
 
-/// One `http-client(.private).env.json`, edited in place (key order kept, 2-space indent).
+/// One `http-client(.private).env.json`, edited in place: a change rewrites only the member it
+/// touches (`JSONTextEditor`), so indentation, spacing and key order of the rest of the file are
+/// kept. A document without a source text (a new file) is written with a 2-space indent.
 public struct EnvironmentDocument: Hashable, Sendable {
     public enum Kind: String, Sendable, Hashable { case publicFile, privateFile }
 
@@ -42,7 +44,12 @@ public struct EnvironmentDocument: Hashable, Sendable {
     public static let configurationKeys: Set<String> = [securityKey, "SSLConfiguration", "Proxy"]
 
     public var kind: Kind
-    public var root: OrderedJSON
+    public var root: OrderedJSON {
+        didSet { if !isPatching { source = nil } }
+    }
+    /// The file's text as read and patched since; nil once the document is only a JSON value.
+    private var source: String?
+    private var isPatching = false
 
     public init(kind: Kind, root: OrderedJSON = .object([])) {
         self.kind = kind
@@ -53,6 +60,21 @@ public struct EnvironmentDocument: Hashable, Sendable {
         let root = try OrderedJSON.parse(text)
         guard case .object = root else { throw EnvironmentError.notAnObject }
         self.init(kind: kind, root: root)
+        source = text
+    }
+
+    /// Changes `root` and, when possible, the source text with a minimal patch. The patched text
+    /// must parse back to the new root; otherwise the document is formatted as a whole.
+    private mutating func edit(_ change: (inout OrderedJSON) -> Void, patch: (String) -> String?) {
+        let old = source
+        isPatching = true
+        change(&root)
+        isPatching = false
+        if let old, let patched = patch(old), (try? OrderedJSON.parse(patched)) == root {
+            source = patched
+        } else {
+            source = nil
+        }
     }
 
     public var fileName: String {
@@ -83,10 +105,12 @@ public struct EnvironmentDocument: Hashable, Sendable {
     }
 
     public mutating func set(_ value: OrderedJSON, name: String, in env: String) {
-        var envObject = root[env] ?? .object([])
-        if envObject.objectPairs == nil { envObject = .object([]) }
-        envObject[name] = value
-        root[env] = envObject
+        edit({ root in
+            var envObject = root[env] ?? .object([])
+            if envObject.objectPairs == nil { envObject = .object([]) }
+            envObject[name] = value
+            root[env] = envObject
+        }, patch: { JSONTextEditor.setting(value, at: [env, name], in: $0) })
     }
 
     public mutating func setString(_ value: String, name: String, in env: String) {
@@ -98,12 +122,13 @@ public struct EnvironmentDocument: Hashable, Sendable {
     public mutating func remove(_ name: String, in env: String) -> Bool {
         guard var envObject = root[env], envObject[name] != nil else { return false }
         envObject[name] = nil
-        root[env] = envObject
+        edit({ $0[env] = envObject }, patch: { JSONTextEditor.removing(at: [env, name], in: $0) })
         return true
     }
 
     public mutating func addEnvironment(_ name: String) {
-        if root[name] == nil { root[name] = .object([]) }
+        guard root[name] == nil else { return }
+        edit({ $0[name] = .object([]) }, patch: { JSONTextEditor.setting(.object([]), at: [name], in: $0) })
     }
 
     /// `Security.Auth` entries of `env` (id → JSON object).
@@ -112,17 +137,22 @@ public struct EnvironmentDocument: Hashable, Sendable {
     }
 
     public mutating func setAuthEntry(_ value: OrderedJSON?, id: String, in env: String) {
-        var envObject = root[env] ?? .object([])
-        var security = envObject[Self.securityKey] ?? .object([])
-        var auth = security["Auth"] ?? .object([])
-        auth[id] = value
-        security["Auth"] = auth
-        envObject[Self.securityKey] = security
-        root[env] = envObject
+        let path = [env, Self.securityKey, "Auth", id]
+        edit({ root in
+            var envObject = root[env] ?? .object([])
+            var security = envObject[Self.securityKey] ?? .object([])
+            var auth = security["Auth"] ?? .object([])
+            auth[id] = value
+            security["Auth"] = auth
+            envObject[Self.securityKey] = security
+            root[env] = envObject
+        }, patch: { text in
+            value.map { JSONTextEditor.setting($0, at: path, in: text) } ?? JSONTextEditor.removing(at: path, in: text)
+        })
     }
 
-    /// Serialised file contents: 2-space indent, trailing newline.
-    public var text: String { root.formatted() + "\n" }
+    /// The file contents: the patched source text, or the document formatted with a 2-space indent.
+    public var text: String { source ?? root.formatted() + "\n" }
 }
 
 /// Where a variable value comes from (Variables screen "Source" column).

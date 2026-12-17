@@ -628,3 +628,22 @@ struct CSVDocumentTests {
         #expect(doc.rows == (try CSVParser.parse(data: data)).rows)
     }
 }
+
+@Suite("Folder-relative paths")
+struct FolderPathTests {
+    @Test func privateVarAndVarAreTheSameFolder() {
+        let folder = URL(fileURLWithPath: "/var/mobile/Containers/Data/Application/ABC/Library/Application Support/Samples")
+        let file = URL(fileURLWithPath: "/private/var/mobile/Containers/Data/Application/ABC/Library/Application Support/Samples/kettle.openapi.json")
+        #expect(FolderPath.relative(file, to: folder) == "kettle.openapi.json")
+        #expect(FolderPath.relative(URL(fileURLWithPath: "/var/mobile/Containers/Data/Application/ABC/Library/Application Support/Samples/api/auth.http"),
+                                    to: URL(fileURLWithPath: "/private/var/mobile/Containers/Data/Application/ABC/Library/Application Support/Samples")) == "api/auth.http")
+    }
+
+    @Test func outsideAndSiblingFolders() {
+        let folder = URL(fileURLWithPath: "/private/var/x/Samples")
+        #expect(FolderPath.relative(URL(fileURLWithPath: "/var/x/Samples2/a.http"), to: folder) == nil)
+        #expect(FolderPath.relative(URL(fileURLWithPath: "/var/x/Samples"), to: folder) == nil)
+        #expect(FolderPath.display(URL(fileURLWithPath: "/tmp/elsewhere/b.http"), in: folder) == "b.http")
+        #expect(FolderPath.relative(URL(fileURLWithPath: "/var/x/Samples/./sub/../c.http"), to: folder) == "c.http")
+    }
+}
