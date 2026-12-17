@@ -369,6 +369,7 @@ extension Redactor {
 struct ImportView: View {
     @Environment(Workspace.self) private var workspace
     @Bindable var model: ImportModel
+    @FocusState private var offerNameFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -410,8 +411,12 @@ struct ImportView: View {
         .padding(.bottom, 10)
     }
 
-    @ViewBuilder
     private func offerView(_ offer: ImportModel.Offer) -> some View {
+        offerContent(offer).initialFocus($offerNameFocused, true)
+    }
+
+    @ViewBuilder
+    private func offerContent(_ offer: ImportModel.Offer) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             switch offer {
             case .spec(let text, let title, _):
@@ -419,6 +424,8 @@ struct ImportView: View {
                 Text("Add it as a collection: it is saved into the opened folder and appears under Collections.")
                     .foregroundStyle(.secondary)
                 TextField("File name", text: $model.offerFileName).codeInput(ascii: true)
+                    .focused($offerNameFocused)
+                    .onSubmit { if workspace.folderURL != nil { model.performOffer() } }
                 Button("Add as Collection", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
                     .buttonStyle(.borderedProminent)
                     .disabled(workspace.folderURL == nil)
@@ -442,6 +449,8 @@ struct ImportView: View {
             case .httpText(let text):
                 Label("JetBrains .http requests", systemImage: "doc.text").font(.headline)
                 TextField("File name", text: $model.offerFileName).codeInput(ascii: true)
+                    .focused($offerNameFocused)
+                    .onSubmit { if workspace.folderURL != nil { model.performOffer() } }
                 Button("Save as .http File", systemImage: "square.and.arrow.down") { model.performOffer() }
                     .buttonStyle(.borderedProminent)
                     .disabled(workspace.folderURL == nil)

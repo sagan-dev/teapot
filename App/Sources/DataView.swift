@@ -349,6 +349,7 @@ struct RequestVariablesTable: View {
     @State private var revealed: Set<String> = []
     @State private var editing: String?
     @State private var draft = ""
+    @FocusState private var editFocused: Bool
 
     var body: some View {
         let usage = workspace.variableUsage(of: request, in: file)
@@ -388,10 +389,12 @@ struct RequestVariablesTable: View {
             TextField("Value", text: $draft)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12, design: .monospaced))
+                .focused($editFocused)
+                .onAppear { editFocused = true }
                 .onSubmit {
                     save(item, candidate: c)
                 }
-                .onExitCommand { editing = nil }
+                .onKeyPress(.escape) { editing = nil; return .handled }
         } else if let value = item.value {
             let masked = item.isSecret && !revealed.contains(item.name)
             Text(masked ? String(repeating: "•", count: 10) : value)

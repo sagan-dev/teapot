@@ -228,8 +228,8 @@ struct AddMissingVariableForm: View {
         .frame(minWidth: 320, idealWidth: 380, maxWidth: 440)
         .onAppear {
             if draft.scope == .environment, workspace.selectedEnvironment == nil { draft.scope = .shared }
-            valueFocused = true
         }
+        .initialFocus($valueFocused, true)
     }
 
     private var isValid: Bool {
@@ -250,6 +250,7 @@ struct AddAllMissingVariablesForm: View {
     var canSend = false
     let add: ([MissingVariableDraft], _ andSend: Bool) -> Void
     @State private var drafts: [MissingVariableDraft] = []
+    @FocusState private var focusedName: String?
     @State private var scope: NewValueScope = .environment
 
     var body: some View {
@@ -272,6 +273,7 @@ struct AddAllMissingVariablesForm: View {
                             .font(.system(.callout, design: .monospaced))
                             .codeInput()
                             .textFieldStyle(.roundedBorder)
+                            .focused($focusedName, equals: d.name)
                             if scope != .runtime {
                                 Text(Self.label(d.location)).font(.caption2).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
                             }
@@ -301,6 +303,7 @@ struct AddAllMissingVariablesForm: View {
             if !hasEnv { scope = .shared }
             drafts = names.map { MissingVariableDraft(name: $0, hasEnvironment: hasEnv) }
         }
+        .initialFocus($focusedName, names.first)
     }
 
     private var scoped: [MissingVariableDraft] {

@@ -108,6 +108,7 @@ private struct CookieEditor: View {
     @State private var cookie: Cookie
     @State private var session: Bool
     @State private var expires: Date
+    @FocusState private var nameFocused: Bool
 
     init(original: Cookie, onSave: @escaping (Cookie) -> Void) {
         self.original = original
@@ -119,7 +120,7 @@ private struct CookieEditor: View {
 
     var body: some View {
         Form {
-            TextField("Name", text: $cookie.name).codeInput(ascii: true)
+            TextField("Name", text: $cookie.name).codeInput(ascii: true).focused($nameFocused)
             TextField("Value", text: $cookie.value).codeInput()
             TextField("Domain", text: $cookie.domain).codeInput(ascii: true)
             Toggle("Host only (no subdomains)", isOn: $cookie.hostOnly)
@@ -132,8 +133,9 @@ private struct CookieEditor: View {
         .formStyle(.grouped)
         .onMac { $0.frame(width: 420) }
         .navigationTitle(original.name.isEmpty ? "Add Cookie" : "Edit Cookie")
+        .initialFocus($nameFocused, true)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
                     var c = cookie

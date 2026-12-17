@@ -544,11 +544,15 @@ private struct AddVariableSheet: View {
     let save: (NewVariable) -> Void
     /// The location follows the name (secret-looking names go to the Keychain) until it is picked.
     @State private var locationPicked = false
+    private enum Field: Hashable { case name, value }
+    @FocusState private var field: Field?
 
     var body: some View {
         Form {
             Section {
                 TextField("Name", text: $item.name)
+                    .focused($field, equals: .name)
+                    .onSubmit { field = .value }
                     .font(.system(.body, design: .monospaced))
                     .codeInput(ascii: true)
                     .onChange(of: item.name) { _, name in
@@ -558,9 +562,13 @@ private struct AddVariableSheet: View {
                     TextField("Value", text: $item.value)
                         .font(.system(.body, design: .monospaced))
                         .codeInput()
+                        .focused($field, equals: .value)
+                        .onSubmit(submit)
                 } else {
                     SecureField("Value", text: $item.value)
                         .codeInput()
+                        .focused($field, equals: .value)
+                        .onSubmit(submit)
                 }
             } footer: {
                 if !item.name.isEmpty, !NewVariable.isValidName(item.name) {
@@ -582,12 +590,20 @@ private struct AddVariableSheet: View {
         .formStyle(.grouped)
         .onMac { $0.frame(width: 460) }
         .navigationTitle("Add Variable")
+        // A prefilled name (Add… for an unresolved variable) means the value is what is missing.
+        .initialFocus($field, item.name.isEmpty ? .name : .value)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Add") { save(item); dismiss() }.disabled(!NewVariable.isValidName(item.name))
+                Button("Add", action: submit).keyboardShortcut(.defaultAction).disabled(!NewVariable.isValidName(item.name))
             }
         }
+    }
+
+    private func submit() {
+        guard NewVariable.isValidName(item.name) else { return }
+        save(item)
+        dismiss()
     }
 }
 
@@ -597,6 +613,7 @@ private struct AddEnvironmentPage: View {
     let existing: [String]
     let add: (String) -> Void
     @State private var name = ""
+    @FocusState private var nameFocused: Bool
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
     private var isValid: Bool {
@@ -609,6 +626,7 @@ private struct AddEnvironmentPage: View {
                 TextField("Name", text: $name, prompt: Text("staging"))
                     .font(.system(.body, design: .monospaced))
                     .codeInput(ascii: true)
+                    .focused($nameFocused)
                     .onSubmit { if isValid { add(trimmed); dismiss() } }
             } footer: {
                 Text(existing.contains(trimmed) ? "An environment with this name exists." : "Adds an empty environment to http-client.env.json.")
@@ -617,10 +635,11 @@ private struct AddEnvironmentPage: View {
         .formStyle(.grouped)
         .onMac { $0.frame(width: 380) }
         .navigationTitle("Add Environment")
+        .initialFocus($nameFocused, true)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction) }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Add") { add(trimmed); dismiss() }.disabled(!isValid)
+                Button("Add") { add(trimmed); dismiss() }.keyboardShortcut(.defaultAction).disabled(!isValid)
             }
         }
     }

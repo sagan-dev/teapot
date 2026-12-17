@@ -6,6 +6,7 @@ struct SidebarView: View {
     @State private var filter = UserDefaults.standard.string(forKey: "TeapotSearch") ?? ""
     @State private var addingURL = false
     @State private var specURL = ""
+    @FocusState private var specURLFocused: Bool
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -83,6 +84,13 @@ struct SidebarView: View {
                     .textFieldStyle(.roundedBorder)
                     .codeInput(ascii: true)
                     .keyboardTypeURL()
+                    .focused($specURLFocused)
+                    .onSubmit {
+                        guard !specURL.isEmpty else { return }
+                        workspace.addSpecURL(specURL)
+                        addingURL = false
+                        specURL = ""
+                    }
                     .onMac { $0.frame(width: 420) }
                 HStack {
                     Spacer()
@@ -97,6 +105,7 @@ struct SidebarView: View {
                 }
             }
             .padding(20)
+            .initialFocus($specURLFocused, true)
         }
         .safeAreaInset(edge: .bottom) {
             if let folder = workspace.folderURL {
