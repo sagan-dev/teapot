@@ -35,6 +35,15 @@ extension Workspace {
         )
     }
 
+    /// The Data tab's variables table for `request` (selected environment, the file's folders).
+    func variableUsage(of request: HTTPRequestDefinition, in file: HTTPFileDocument) -> [RequestVariableUsage] {
+        let catalog = VariableCatalog.build(
+            environment: selectedEnvironment, store: envStore(for: selectedEnvironment), secrets: secrets,
+            fileVariables: file.parsed.variables, fileName: file.name, globals: globals.variables
+        )
+        return RequestVariableUsage.usage(of: request, in: file.parsed, fileText: file.text, catalog: catalog)
+    }
+
     /// `{{names}}` of the current `.http` file that nothing defines.
     var unresolvedInCurrentFile: [String] {
         guard let file = selectedFile else { return [] }

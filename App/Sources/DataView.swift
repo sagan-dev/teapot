@@ -97,7 +97,7 @@ struct DataView: View {
 
     private var scriptSourceText: String {
         guard let plan = preview?.plan, plan.isLoop else {
-            return request.preRequestScripts.isEmpty ? "No loop: set arrays with request.variables.set(…) or bind a CSV file"
+            return request.preRequestScripts.isEmpty ? "Runs once. Loop with request.variables.set([…]) or a CSV file"
                 : "The pre-request script sets no arrays used by this request"
         }
         return "Arrays from request.variables.set(…) — zipped by index"
@@ -105,28 +105,30 @@ struct DataView: View {
 
     // MARK: Table
 
+    /// Top-aligned: the loop rows (when the request loops), then the variables it uses.
     @ViewBuilder
     private var content: some View {
         if let binding = DataBinding(request), DataBinding.isNumbersDocument(URL(fileURLWithPath: binding.path)) {
             numbersFallback(binding)
-        } else if let error = preview?.error {
-            ContentUnavailableView {
-                Label("No iterations", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(error).textSelection(.enabled)
-            }
-        } else if let plan = preview?.plan, plan.isLoop {
-            table(plan)
-        } else if preview != nil {
-            ContentUnavailableView {
-                Label("Runs once", systemImage: "arrow.forward.circle")
-            } description: {
-                Text("Loops run a request once per element of an array set in a pre-request script (`request.variables.set(\"id\", [1, 2, 3])`), or once per row of a CSV file bound with `# @data ./file.csv`.")
-            } actions: {
-                Button("Bind CSV…") { workspace.chooseDataFile(for: request, in: file) }
-            }
         } else {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                if let error = preview?.error {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    Divider()
+                } else if let plan = preview?.plan, plan.isLoop {
+                    table(plan)
+                        .frame(maxHeight: 320)
+                    Divider()
+                }
+                RequestVariablesTable(file: file, request: request)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -333,6 +335,157 @@ struct DataView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// "Variables used by this request": every `{{name}}` of its block with the value it gets in the
+/// selected environment (secrets masked, click to reveal) and where it comes from. Values of env
+/// files are edited in place (minimal-diff writers); unresolved names have Add….
+struct RequestVariablesTable: View {
+    @Environment(Workspace.self) private var workspace
+    let file: HTTPFileDocument
+    let request: HTTPRequestDefinition
+    @State private var revealed: Set<String> = []
+    @State private var editing: String?
+    @State private var draft = ""
+
+    var body: some View {
+        let usage = workspace.variableUsage(of: request, in: file)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(usage.isEmpty ? "This request uses no variables" : "Variables used by this request")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(usage.isEmpty ? .secondary : .primary)
+                if !usage.isEmpty {
+                    let columns = [ZebraColumn(title: "Name", width: 120), ZebraColumn(title: "Value"), ZebraColumn(title: "Source", width: 170)]
+                    ZebraTable(columns: columns) {
+                        ForEach(Array(usage.enumerated()), id: \.element.id) { i, item in
+                            ZebraRow(index: i, columns: columns) { column in
+                                switch column.title {
+                                case "Name":
+                                    Text(item.name)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(Color(nsColor: Theme.variable))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                case "Value": valueCell(item)
+                                default: sourceCell(item)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func valueCell(_ item: RequestVariableUsage) -> some View {
+        if case .defined(let c) = item.origin, editing == item.name {
+            TextField("Value", text: $draft)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 12, design: .monospaced))
+                .onSubmit {
+                    save(item, candidate: c)
+                }
+                .onExitCommand { editing = nil }
+        } else if let value = item.value {
+            let masked = item.isSecret && !revealed.contains(item.name)
+            Text(masked ? String(repeating: "•", count: 10) : value)
+                .font(.system(size: 12, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .onTapGesture {
+                    if masked { revealed.insert(item.name) }
+                }
+                .help(masked ? "Click to reveal" : "")
+                .contextMenu {
+                    if case .defined(let c) = item.origin, editable(c) {
+                        Button("Edit Value") { draft = value; editing = item.name }
+                    }
+                }
+                .onTapGesture(count: 2) {
+                    if case .defined(let c) = item.origin, editable(c) { draft = value; editing = item.name }
+                }
+        } else if item.origin == .unresolved {
+            Button("Add…") { workspace.inlineVariable = item.name }
+                .controlSize(.small)
+                .help("Add a value for \(item.name) (it goes into the env files of this file's folder)")
+                .popover(isPresented: Binding(get: { workspace.inlineVariable == item.name },
+                                              set: { if !$0, workspace.inlineVariable == item.name { workspace.inlineVariable = nil } })) {
+                    AddMissingVariableForm(draft: MissingVariableDraft(name: item.name, hasEnvironment: workspace.selectedEnvironment != nil),
+                                           remaining: 0, canSend: false) { draft, _ in
+                        workspace.addMissingVariable(draft)
+                        workspace.inlineVariable = nil
+                    }
+                    .adaptivePopoverPresentation()
+                }
+        } else {
+            Text(placeholder(item)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        }
+    }
+
+    private func editable(_ c: VariableCatalog.Candidate) -> Bool {
+        [.publicEnv, .privateEnv, .keychain].contains(c.source)
+    }
+
+    private func save(_ item: RequestVariableUsage, candidate: VariableCatalog.Candidate) {
+        workspace.updateVariable(item.name, env: candidate.scope, value: draft)
+        editing = nil
+    }
+
+    private func placeholder(_ item: RequestVariableUsage) -> String {
+        switch item.origin {
+        case .dynamic: "generated on send"
+        case .authProfile: "token from the auth profile"
+        case .setByHandler: "set when that request runs"
+        case .preRequestScript: "set by the pre-request script"
+        case .path: "resolved on send"
+        default: "—"
+        }
+    }
+
+    @ViewBuilder
+    private func sourceCell(_ item: RequestVariableUsage) -> some View {
+        Group {
+            switch item.origin {
+            case .defined(let c):
+                Text(sourceText(c))
+            case .setByHandler(let name):
+                Text("client.global · set by “\(name)”")
+            case .preRequestScript:
+                Text("request.variables (script)")
+            case .dynamic:
+                Text("dynamic")
+            case .authProfile(let profile):
+                Text("auth profile “\(profile)”")
+            case .path:
+                Text("path into a value")
+            case .unresolved:
+                Text("unresolved").foregroundStyle(.red)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(2)
+        .truncationMode(.middle)
+    }
+
+    private func sourceText(_ c: VariableCatalog.Candidate) -> String {
+        switch c.source {
+        case .publicEnv, .privateEnv, .keychain:
+            let store = workspace.envStore(for: c.scope == EnvironmentSet.sharedKey ? workspace.selectedEnvironment : c.scope)
+            let dir = workspace.envScopes.relativeDirectory(of: store)
+            let fileName = c.source == .publicEnv ? EnvironmentSet.publicFileName : EnvironmentSet.privateFileName
+            let path = dir.isEmpty ? fileName : "\(dir)/\(fileName)"
+            return c.source == .keychain ? "Keychain · \(c.scope)" : "\(path) · \(c.scope)"
+        case .fileVariable: return "@var in \(c.scope)"
+        case .global: return "client.global"
+        case .script: return "request.variables"
         }
     }
 }
