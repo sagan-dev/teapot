@@ -141,6 +141,22 @@ enum DebugHooks {
         // `removal`: Delete Request + Undo (byte check), History delete, a collapsed section, and
         // the Undo toast left on screen (screenshots).
         if mode == "removal" {
+            // The 1.0 (5) bug: hiding one collection expanded the others.
+            for _ in 0..<60 where workspace.collections.contains(where: { $0.document == nil && $0.error == nil }) {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if workspace.collections.count >= 2 {
+                let first = workspace.collections[0], others = workspace.collections.dropFirst().map(\.id)
+                workspace.expandedCollections = [first.id]
+                workspace.removeCollectionWithUndo(first)
+                try? await Task.sleep(for: .milliseconds(400))
+                let expandedOthers = others.filter { workspace.expandedCollections.contains($0) }
+                log(expandedOthers.isEmpty ? "hide keeps expansion ok" : "FAIL hide expanded \(expandedOthers)")
+                workspace.performUndo()
+                try? await Task.sleep(for: .milliseconds(400))
+                log(workspace.collections.first?.id == first.id && workspace.expandedCollections == [first.id]
+                    ? "undo hide ok" : "FAIL undo hide \(workspace.collections.map(\.id)) \(workspace.expandedCollections)")
+            }
             if let f = workspace.files.first(where: { $0.relativePath == "mock.http" }), f.parsed.requests.count > 1 {
                 let before = f.text
                 let count = f.parsed.requests.count
