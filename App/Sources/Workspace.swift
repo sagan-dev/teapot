@@ -95,6 +95,12 @@ final class Workspace {
     private(set) var files: [HTTPFileDocument] = []
     /// File ▸ New and the sidebar "+" menus (New HTTP File, New Request, New Folder, …).
     var startSheet: StartSheet?
+    /// "Removed … – Undo" at the bottom of the window (⌘Z while it shows).
+    var undoToast: UndoToast?
+    /// Collapsed sidebar sections ("collections", "files", "history"), per device.
+    var collapsedSections: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "TeapotCollapsedSections") ?? []) {
+        didSet { UserDefaults.standard.set(Array(collapsedSections).sorted(), forKey: "TeapotCollapsedSections") }
+    }
     var selectedFileURL: URL? {
         didSet {
             if oldValue?.deletingLastPathComponent() != selectedFileURL?.deletingLastPathComponent() { environmentScopeDidChange() }
@@ -586,6 +592,16 @@ final class Workspace {
     /// Hidden files are skipped by hand: iCloud placeholders are hidden files too.
     private static let scanOptions: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
     #endif
+
+    /// Removes a history entry; returns it with its position (for Undo).
+    func removeHistoryEntry(_ id: HistoryEntry.ID) -> (HistoryEntry, Int)? {
+        guard let i = history.firstIndex(where: { $0.id == id }) else { return nil }
+        return (history.remove(at: i), i)
+    }
+
+    func restoreHistoryEntry(_ entry: HistoryEntry, at index: Int) {
+        history.insert(entry, at: min(index, history.count))
+    }
 
     /// A document the folder scan does not list (scratch, a file created just now).
     func appendFile(_ doc: HTTPFileDocument) {

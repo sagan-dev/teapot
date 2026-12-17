@@ -100,6 +100,7 @@ struct SettingsView: View {
     @AppStorage("followRedirects") private var followRedirects = true
     @AppStorage("requestTimeout") private var timeout = 30.0
     @AppStorage("maskCookieValues") private var maskCookieValues = true
+    @AppStorage(APICollection.refreshOnOpenKey) private var refreshCollectionsOnOpen = true
 
     var body: some View {
         #if os(macOS)
@@ -132,6 +133,9 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var requests: some View {
+        Toggle("Refresh collections added by URL when a folder opens", isOn: $refreshCollectionsOnOpen)
+        Text("Off: the cached copy in .teapot/cache/ is used until you choose Refresh.")
+            .font(.caption).foregroundStyle(.secondary)
         Toggle("Follow redirects", isOn: $followRedirects)
         Text("A request's `# @no-redirect` tag always disables redirects.")
             .font(.caption).foregroundStyle(.secondary)

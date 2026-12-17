@@ -77,6 +77,9 @@ private struct TeapotCommands: Commands {
                 .disabled(workspace?.folderURL == nil)
             Button("New Folder…") { if let workspace { workspace.startSheet = .newFolder(NewFolderModel(workspace: workspace)) } }
                 .disabled(workspace?.folderURL == nil)
+            Button("Refresh Collection") { if let c = workspace?.selectedCollection { workspace?.refreshCollection(c) } }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(workspace?.selectedCollection == nil)
             Divider()
             Button("Open Folder…") { workspace?.chooseFolder() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])

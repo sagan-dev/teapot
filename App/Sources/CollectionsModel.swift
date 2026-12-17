@@ -23,6 +23,18 @@ final class APICollection: Identifiable {
     private(set) var document: OpenAPIDocument?
     private(set) var error: String?
     private(set) var isLoading = false
+    /// Specs added by URL: the folder's `.teapot/cache/` (conditional refreshes, offline copy).
+    @ObservationIgnored var cache: SpecCache?
+    /// When the spec was last fetched (200 or 304).
+    private(set) var fetchedAt: Date?
+    /// The last refresh failed; the cached copy is shown.
+    private(set) var refreshError: String?
+    /// "3 operations added, 1 removed" after a refresh that changed the spec.
+    private(set) var lastChange: String?
+
+    static let refreshOnOpenKey = "TeapotRefreshCollectionsOnOpen"
+    /// Settings ▸ Requests: specs added by URL are fetched again whenever the folder opens.
+    static var refreshesOnOpen: Bool { UserDefaults.standard.object(forKey: refreshOnOpenKey) as? Bool ?? true }
 
     init(id: String, source: Source, isExplicit: Bool, nameOverride: String? = nil) {
         self.id = id
@@ -51,7 +63,9 @@ final class APICollection: Identifiable {
         return letters.isEmpty ? "API" : letters.joined()
     }
 
-    func load() async {
+    /// - Parameter network: for a spec added by URL, ask the server (conditional GET) instead of
+    ///   reading the cached copy.
+    func load(network: Bool = true) async {
         isLoading = true
         defer { isLoading = false }
         do {
@@ -60,8 +74,13 @@ final class APICollection: Identifiable {
             case .file(let url):
                 doc = try await Task.detached { try OpenAPIParser().parse(fileAt: url) }.value
             case .remote(let url):
-                let text = try await Self.download(url)
+                let text = try await fetchRemote(url, network: network)
                 doc = try await Task.detached { try OpenAPIParser().parse(text: text, url: url) }.value
+                if let old = document {
+                    let summary = OpenAPIDiff.summary(old: old.operations.map { "\($0.method) \($0.path)" },
+                                                      new: doc.operations.map { "\($0.method) \($0.path)" })
+                    lastChange = summary == "No changes" ? nil : summary
+                }
             }
             document = doc
             error = nil
@@ -71,6 +90,39 @@ final class APICollection: Identifiable {
         } catch {
             document = nil
             self.error = error.localizedDescription
+        }
+    }
+
+    private func fetchRemote(_ url: URL, network: Bool) async throws -> String {
+        guard let cache else { return try await Self.download(url) }
+        if !network, let body = cache.body(for: url) {
+            fetchedAt = cache.entry(for: url)?.fetchedAt
+            return body
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        for (name, value) in cache.conditionalHeaders(for: url) { request.setValue(value, forHTTPHeaderField: name) }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let http = response as? HTTPURLResponse
+            if http?.statusCode == 304, let body = cache.body(for: url) {
+                try? cache.touch(url)
+                fetchedAt = Date()
+                refreshError = nil
+                lastChange = nil
+                return body
+            }
+            if let http, !(200..<300).contains(http.statusCode) { throw OpenAPIError.io("HTTP \(http.statusCode)") }
+            try? cache.store(data, etag: http?.value(forHTTPHeaderField: "ETag"),
+                             lastModified: http?.value(forHTTPHeaderField: "Last-Modified"), for: url)
+            fetchedAt = Date()
+            refreshError = nil
+            return String(decoding: data, as: UTF8.self)
+        } catch {
+            guard let body = cache.body(for: url) else { throw error }
+            fetchedAt = cache.entry(for: url)?.fetchedAt
+            refreshError = "Refresh failed (\((error as? OpenAPIError)?.description ?? error.localizedDescription)); showing the last good copy"
+            return body
         }
     }
 
@@ -119,7 +171,9 @@ extension Workspace {
                 list.append(APICollection(id: path, source: .file(url), isExplicit: true, nameOverride: entry.name))
                 seen.insert(path)
             } else if let s = entry.url, let url = URL(string: s) {
-                list.append(APICollection(id: s, source: .remote(url), isExplicit: true, nameOverride: entry.name))
+                let c = APICollection(id: s, source: .remote(url), isExplicit: true, nameOverride: entry.name)
+                c.cache = SpecCache(directory: folderURL.appendingPathComponent(CollectionsConfig.directoryName + "/cache", isDirectory: true))
+                list.append(c)
                 seen.insert(s)
             }
         }
@@ -131,9 +185,25 @@ extension Workspace {
         // Keep loaded documents of unchanged collections while reloading.
         collections = list
         expandedCollections.formUnion(list.prefix(2).map(\.id))
+        let network = APICollection.refreshesOnOpen
         for c in list {
-            Task { await c.load() }
+            Task { await c.load(network: network) }
         }
+    }
+
+    /// Refresh (⌘R on a collection): a conditional GET for a spec added by URL, a re-read for a file.
+    func refreshCollection(_ collection: APICollection) {
+        Task { await collection.load(network: true) }
+    }
+
+    /// The collection selected in the sidebar (⌘R refreshes it).
+    var selectedCollection: APICollection? {
+        guard case .collection(let id)? = sidebarSelection else { return nil }
+        return collections.first { $0.id == id }
+    }
+
+    func refreshAllCollections() {
+        for c in collections { refreshCollection(c) }
     }
 
     static func scanSpecs(_ root: URL) -> [URL] {

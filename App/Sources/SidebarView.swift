@@ -7,6 +7,8 @@ struct SidebarView: View {
     @State private var addingURL = false
     @State private var specURL = ""
     @FocusState private var specURLFocused: Bool
+    /// Move to Trash… waits for this confirmation.
+    @State private var trashing: HTTPFileDocument?
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -18,7 +20,7 @@ struct SidebarView: View {
                     collectionsSection
                 }
 
-                Section {
+                Section(isExpanded: workspace.isSectionExpanded("files")) {
                     ForEach(fileRows) { row in
                         fileRowView(row).compactSidebarRow()
                     }
@@ -38,7 +40,7 @@ struct SidebarView: View {
                 }
 
                 if !workspace.history.isEmpty {
-                    Section("History") {
+                    Section("History", isExpanded: workspace.isSectionExpanded("history")) {
                         ForEach(workspace.history) { entry in
                             HStack(spacing: 6) {
                                 MethodBadge(method: entry.method)
@@ -53,6 +55,12 @@ struct SidebarView: View {
                             // Its own selection value: the same request is also a row of HTTP Files.
                             .tag(SidebarItem.history(entry.id))
                             .compactSidebarRow()
+                            .swipeActions(edge: .trailing) {
+                                Button("Delete", systemImage: "trash", role: .destructive) { workspace.deleteHistoryEntry(entry.id) }
+                            }
+                            .contextMenu {
+                                Button("Remove from History", systemImage: "trash", role: .destructive) { workspace.deleteHistoryEntry(entry.id) }
+                            }
                         }
                     }
                 }
@@ -108,6 +116,27 @@ struct SidebarView: View {
             .padding(20)
             .initialFocus($specURLFocused, true)
         }
+        .confirmationDialog("Move \(trashing?.name ?? "") to the Trash?",
+                            isPresented: Binding(get: { trashing != nil }, set: { if !$0 { trashing = nil } }), presenting: trashing) { file in
+            Button("Move to Trash", role: .destructive) { workspace.moveFileToTrash(file) }
+            Button("Cancel", role: .cancel) {}
+        } message: { file in
+            Text("\(SidebarView.requestCount(file)) in \(file.relativePath). Undo is offered right after.")
+        }
+        #if os(macOS)
+        .onDeleteCommand {
+            // Delete key on a selected row (Mac).
+            switch workspace.sidebarSelection {
+            case .request(let url, let index)?:
+                if let file = workspace.files.first(where: { $0.url == url }) { workspace.deleteRequest(index, in: file) }
+            case .file(let url)?:
+                trashing = workspace.files.first { $0.url == url }
+            case .history(let id)?:
+                workspace.deleteHistoryEntry(id)
+            default: break
+            }
+        }
+        #endif
         .safeAreaInset(edge: .bottom) {
             if let folder = workspace.folderURL {
                 HStack(spacing: 6) {
@@ -137,7 +166,7 @@ struct SidebarView: View {
 
     @ViewBuilder
     private var collectionsSection: some View {
-        Section {
+        Section(isExpanded: workspace.isSectionExpanded("collections")) {
             ForEach(collectionRows) { row in
                 CollectionOutlineRow(row: row).compactSidebarRow()
             }
@@ -173,7 +202,7 @@ struct SidebarView: View {
                     Divider()
                     Button("Show Removed Specs (\(workspace.hiddenCollectionPaths.count))") { workspace.showHiddenCollections() }
                         .disabled(workspace.hiddenCollectionPaths.isEmpty)
-                    Button("Reload Collections") { workspace.reloadCollections() }
+                    Button("Refresh All Collections") { workspace.refreshAllCollections() }
                 } label: {
                     Image(systemName: "plus")
                 }
@@ -229,13 +258,16 @@ struct SidebarView: View {
                 if Platform.canReveal {
                     Button("Show in Finder") { Platform.reveal([file.url]) }
                 }
+                Divider()
+                Button("Move to Trash…", systemImage: "trash", role: .destructive) { trashing = file }
             }
-            #if os(iOS)
             .swipeActions(edge: .trailing) {
+                Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = file }
+                #if os(iOS)
                 Button("Run All", systemImage: "forward.fill") { workspace.runAll(in: file) }
                     .tint(.green)
+                #endif
             }
-            #endif
         case .request(let file, let req):
             OutlineDisclosureRow(row: row, toggle: {}) {
                 HStack(spacing: 6) {
@@ -262,6 +294,11 @@ struct SidebarView: View {
                         }
                     }
                 }
+                Divider()
+                Button("Delete Request", systemImage: "trash", role: .destructive) { workspace.deleteRequest(req.index, in: file) }
+            }
+            .swipeActions(edge: .trailing) {
+                Button("Delete", systemImage: "trash", role: .destructive) { workspace.deleteRequest(req.index, in: file) }
             }
         }
     }
@@ -351,6 +388,31 @@ struct OutlineDisclosureRow<Payload, Content: View>: View {
 private struct CollectionOutlineRow: View {
     @Environment(Workspace.self) private var workspace
     let row: OutlineRow<CollectionOutlinePayload>
+    @State private var confirmTrash = false
+
+    /// URL / listed collection: Remove Collection; a discovered spec file: Hide from Sidebar and
+    /// Move Spec File to Trash…. Only real deletions are red.
+    @ViewBuilder
+    private func removalButtons(_ collection: APICollection) -> some View {
+        if collection.isExplicit {
+            Button("Remove Collection", systemImage: "minus.circle", role: .destructive) { workspace.removeCollectionWithUndo(collection) }
+        } else {
+            Button("Hide from Sidebar", systemImage: "eye.slash") { workspace.removeCollectionWithUndo(collection) }
+        }
+        if case .file = collection.source {
+            Button("Move Spec File to Trash…", systemImage: "trash", role: .destructive) { confirmTrash = true }
+        }
+    }
+
+    private func helpText(_ collection: APICollection) -> String {
+        var parts = [collection.document.map { "\($0.title) \($0.version) · OpenAPI \($0.openAPIVersion)" } ?? collection.error ?? collection.id]
+        if let fetched = collection.fetchedAt {
+            parts.append("Updated " + fetched.formatted(.relative(presentation: .named)))
+        }
+        if let change = collection.lastChange { parts.append(change) }
+        if let error = collection.refreshError { parts.append(error) }
+        return parts.joined(separator: "\n")
+    }
 
     var body: some View {
         switch row.payload {
@@ -414,6 +476,17 @@ private struct CollectionOutlineRow: View {
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if let error = collection.refreshError {
+                    Label("Refresh failed – showing the last copy", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .help(error)
+                } else if let change = collection.lastChange {
+                    Text(change).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                } else if case .remote = collection.source, let fetched = collection.fetchedAt {
+                    Text("Updated \(fetched, style: .relative) ago").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                }
             }
             Spacer(minLength: 4)
             if collection.isLoading { ProgressView().controlSize(.mini) }
@@ -427,13 +500,29 @@ private struct CollectionOutlineRow: View {
                 ForEach(doc.warnings.prefix(8), id: \.self) { Text($0) }
                 Divider()
             }
-            Button("Reload") { Task { await collection.load() } }
+            Button("Refresh", systemImage: "arrow.clockwise") { workspace.refreshCollection(collection) }
             if case .file(let url) = collection.source, Platform.canReveal {
                 Button("Show in Finder") { Platform.reveal([url]) }
             }
-            Button("Remove from Sidebar", role: .destructive) { workspace.removeCollection(collection) }
+            Divider()
+            removalButtons(collection)
         }
-        .help(collection.document.map { "\($0.title) \($0.version) · OpenAPI \($0.openAPIVersion)" } ?? collection.error ?? collection.id)
+        .swipeActions(edge: .trailing) {
+            if collection.isExplicit {
+                Button("Remove", systemImage: "minus.circle", role: .destructive) { workspace.removeCollectionWithUndo(collection) }
+            } else {
+                Button("Hide", systemImage: "eye.slash") { workspace.removeCollectionWithUndo(collection) }
+            }
+            Button("Refresh", systemImage: "arrow.clockwise") { workspace.refreshCollection(collection) }
+                .tint(.blue)
+        }
+        .confirmationDialog("Move \(collection.fileName) to the Trash?", isPresented: $confirmTrash) {
+            Button("Move to Trash", role: .destructive) { workspace.moveSpecToTrash(collection) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The spec file is deleted from the folder and its collection from the sidebar. Undo is offered right after.")
+        }
+        .help(helpText(collection))
     }
 }
 

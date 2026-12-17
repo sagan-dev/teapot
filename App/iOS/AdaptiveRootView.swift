@@ -59,6 +59,7 @@ struct AdaptiveRootView: View {
                 .environment(\.compactLayout, layout == .compact)
         }
         .startSheets(workspace)
+        .overlay(alignment: .bottom) { UndoToastView().environment(workspace).animation(.snappy, value: workspace.undoToast?.id) }
         .sheet(item: Binding(get: { workspace.importModel }, set: { workspace.importModel = $0 })) { model in
             NavigationStack {
                 ImportView(model: model)

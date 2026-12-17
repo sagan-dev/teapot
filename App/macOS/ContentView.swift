@@ -24,6 +24,7 @@ struct ContentView: View {
             ImportView(model: model).environment(workspace)
         }
         .startSheets(workspace)
+        .overlay(alignment: .bottom) { UndoToastView().animation(.snappy, value: workspace.undoToast?.id) }
         .task {
             // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.
             let d = UserDefaults.standard

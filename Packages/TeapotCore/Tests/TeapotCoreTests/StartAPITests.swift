@@ -451,3 +451,20 @@ struct SpecOperationInserterTests {
         }
     }
 }
+
+@Suite("Delete request")
+struct DeleteRequestTests {
+    @Test func removingKeepsEveryOtherByte() throws {
+        for nl in ["\n", "\r\n"] {
+            let text = ["@host = https://kettle.example", "", "### List", "GET {{host}}/kettles", "", "### Boil", "POST {{host}}/kettles/1/boil",
+                        "Content-Type: application/json", "", "{\"t\": 95}", "", "> {% client.test(\"ok\", () => {}) %}", "", "### Last", "GET {{host}}/last", ""]
+                .joined(separator: nl)
+            let out = try RequestInserter.removing(1, from: text)
+            #expect(out == text.replacingOccurrences(of: ["### Boil", "POST {{host}}/kettles/1/boil", "Content-Type: application/json", "", "{\"t\": 95}", "",
+                                                          "> {% client.test(\"ok\", () => {}) %}", "", ""].joined(separator: nl), with: ""))
+            let parsed = HTTPFileParser().parse(out)
+            #expect(parsed.requests.map(\.name) == ["List", "Last"])
+            #expect(out.hasPrefix("@host = https://kettle.example" + nl))
+        }
+    }
+}
