@@ -352,6 +352,7 @@ private struct Context {
 
         // Body.
         var body: String?
+        let headersWithoutBody = headers
         func setContentType(_ value: String) {
             if !headers.contains(where: { !$0.disabled && $0.name.caseInsensitiveCompare("Content-Type") == .orderedSame }) {
                 headers.append(.init(name: "Content-Type", value: value))
@@ -437,6 +438,18 @@ private struct Context {
                 report.warn("Body mode \"\(mode)\" is not supported", request: label)
             case nil:
                 break
+            }
+        }
+
+        // Postman prunes bodies of GET/HEAD/COPY/PURGE/UNLOCK unless `disableBodyPruning` is set.
+        let pruned = ["GET", "HEAD", "COPY", "PURGE", "UNLOCK"].contains(method.uppercased())
+        if body != nil, pruned {
+            let keep = ((item["protocolProfileBehavior"] as? [String: Any])?["disableBodyPruning"] as? Bool) == true
+            if keep {
+                report.warn("\(method) request with a body (disableBodyPruning): URLSession on Apple platforms refuses to send it", request: label)
+            } else {
+                body = nil
+                headers = headersWithoutBody
             }
         }
 

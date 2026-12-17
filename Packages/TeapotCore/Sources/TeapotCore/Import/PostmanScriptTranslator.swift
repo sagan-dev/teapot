@@ -32,10 +32,60 @@ public struct PostmanScriptTranslator: Sendable {
     }
 
     public func translate(_ source: String) -> Output {
-        var t = Translation(source: Array(source.replacingOccurrences(of: "\r\n", with: "\n")), requestName: requestName, kind: kind)
+        let normalized = Self.renameShadowingDeclarations(Array(source.replacingOccurrences(of: "\r\n", with: "\n")))
+        var t = Translation(source: normalized, requestName: requestName, kind: kind)
         let code = t.run(0, t.source.count)
         var out = Output(code: code, translated: t.translated, todoLines: 0, notes: t.notes)
         Self.markTODOs(&out)
+        return out
+    }
+
+    // MARK: Shadowing
+
+    /// Names of the JetBrains script API that Postman scripts often declare themselves
+    /// (`const response = pm.response.json()`); such variables are renamed so the
+    /// translated code can still reach the real objects.
+    static let reservedNames = ["response", "request", "client"]
+
+    static func renameShadowingDeclarations(_ s: [Character]) -> [Character] {
+        let mask = JSScan.codeMask(s)
+        func identifier(at i: Int) -> String? {
+            guard mask[i], JSScan.isIdent(s[i]), i == 0 || (!JSScan.isIdent(s[i - 1]) && s[i - 1] != ".") else { return nil }
+            var k = i
+            while k < s.count, JSScan.isIdent(s[k]) { k += 1 }
+            return String(s[i..<k])
+        }
+        // Declared names: `const|let|var <name>` and function parameters are left alone (rare).
+        var declared = Set<String>()
+        var i = 0
+        while i < s.count {
+            if let word = identifier(at: i) {
+                let after = i + word.count
+                if ["const", "let", "var"].contains(word) {
+                    var k = after
+                    while k < s.count, s[k] == " " || s[k] == "\t" { k += 1 }
+                    if let name = identifier(at: k), reservedNames.contains(name) { declared.insert(name) }
+                }
+                i = after
+            } else {
+                i += 1
+            }
+        }
+        guard !declared.isEmpty else { return s }
+        var out: [Character] = []
+        i = 0
+        while i < s.count {
+            if let word = identifier(at: i) {
+                var k = i + word.count
+                while k < s.count, s[k] == " " { k += 1 }
+                let isKey = k < s.count && s[k] == ":" && !(k + 1 < s.count && s[k + 1] == ":")
+                out += declared.contains(word) && !isKey ? Array("pm" + word.prefix(1).uppercased() + word.dropFirst()) : Array(word)
+                i += word.count
+            } else {
+                out.append(s[i])
+                i += 1
+            }
+        }
         return out
     }
 
@@ -177,7 +227,8 @@ enum JSScan {
                     if s[k] == "$", k + 1 < s.count, s[k + 1] == "{" { reopened = true; k += 2; break }
                     k += 1
                 }
-                markUntil(reopened ? k - 2 : k, from: i)
+                // `${` and its closing `}` are template syntax, not code braces.
+                markUntil(k, from: i)
                 if reopened { templateDepth.append(braceDepth) }
                 i = k
                 continue
@@ -366,6 +417,8 @@ private struct Translation {
         }
         if startsWith("responseBody", at: i, end: end), !JSScan.isIdent(source[safe: i + 12] ?? " ") {
             translated += 1
+            // Postman's sandbox adds String.prototype.has: `responseBody.has("x")`.
+            if startsWith(".has(", at: i + 12, end: end) { return (Self.responseText + ".includes(", i + 17) }
             return (Self.responseText, i + 12)
         }
         if startsWith("responseCode.code", at: i, end: end) {

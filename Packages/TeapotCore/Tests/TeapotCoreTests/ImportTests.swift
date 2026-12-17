@@ -201,6 +201,25 @@ struct PostmanScriptTranslationTests {
         #expect(globals.get("first") == .string("Sencha"))
     }
 
+    @Test func corpusFindings() {
+        // `const response = …` shadows the JetBrains `response`; `responseBody.has`; `${}` in a TODO statement.
+        let out = translate("""
+        const response = pm.response.json();
+        pm.test("Has Sencha", () => pm.expect(response[0].name).to.eql("Sencha"));
+        tests["Body has Sencha"] = responseBody.has("Sencha");
+        if (true) {
+            pm.request.headers.upsert({ key: "Cookie", value: `token=${response[0].id}` });
+        }
+        client.log("after");
+        """)
+        #expect(out.code.contains("const pmResponse = response.body;"), "\(out.code)")
+        #expect(out.todoLines == 1)
+        let (outcome, _) = run(out.code)
+        #expect(outcome.error == nil, "\(outcome.error?.description ?? "") \(out.code)")
+        #expect(outcome.tests.map(\.passed) == [true, true])
+        #expect(outcome.console.map(\.text) == ["after"])
+    }
+
     @Test func untranslatableStatementsBecomeTODOComments() {
         let out = translate("""
         pm.sendRequest("https://tea.example.test/audit", function (err, res) {
@@ -384,5 +403,22 @@ struct PostmanImportTests {
         #expect(results[0].response?.statusCode == 200)
         #expect(results[0].tests.map(\.passed) == [true, true])
         #expect(globals.get("orderId") == .number(7))
+    }
+
+    @Test func getBodiesArePrunedLikePostman() throws {
+        let json = #"""
+        {"info": {"name": "Prune", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+         "item": [
+          {"name": "Pruned", "request": {"method": "GET", "url": "https://tea.example.test/a",
+            "body": {"mode": "formdata", "formdata": [{"key": "k", "value": "v"}]}}},
+          {"name": "Kept", "protocolProfileBehavior": {"disableBodyPruning": true},
+           "request": {"method": "GET", "url": "https://tea.example.test/b", "body": {"mode": "raw", "raw": "x"}}}
+         ]}
+        """#
+        let result = try PostmanImporter.importCollection(Data(json.utf8))
+        let text = result.files[0].contents
+        #expect(!text.contains("WebAppBoundary"), "\(text)")
+        #expect(text.contains("GET https://tea.example.test/b\n\nx"), "\(text)")
+        #expect(result.report.warnings.contains { $0.message.contains("disableBodyPruning") })
     }
 }

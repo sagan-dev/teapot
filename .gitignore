@@ -9,3 +9,6 @@ DerivedData/
 http-client.private.env.json
 # ...except the sample, which only contains placeholders.
 !samples/http-client.private.env.json
+
+# Postman compatibility corpus cache (downloaded at test time)
+/.corpus/
