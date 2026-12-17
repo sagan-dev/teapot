@@ -1,0 +1,46 @@
+# Built-in mock server (Tools ▸ Mock Server, ⌥⌘M). Start it on 127.0.0.1:4180, then run
+# these requests: the answers come from the `# @mock` lines (a Teapot comment directive that
+# the JetBrains client ignores), from a JetBrains `<>` response file, and — for every other
+# path — from the examples of teashop.openapi.yaml and kettle.openapi.json.
+# A `Prefer: code=404` or `Prefer: example=name` header picks another documented response.
+
+@mockHost = http://127.0.0.1:4180
+
+### List teas
+# @name mockTeas
+# @mock 200
+# | Content-Type: application/json
+# | Cache-Control: max-age=60
+# |
+# | [
+# |   {"id": 1, "name": "Sencha", "origin": "Shizuoka", "inStock": true},
+# |   {"id": 2, "name": "Darjeeling", "origin": "West Bengal", "inStock": true},
+# |   {"id": 3, "name": "Gyokuro", "origin": "Uji", "inStock": false}
+# | ]
+GET {{mockHost}}/teas
+Accept: application/json
+
+> {%
+    client.test("three teas", () => client.assert(response.body.length === 3));
+    client.test("served by the mock", () => client.assert(response.headers.valueOf("X-Teapot-Mock") === "1"));
+%}
+
+### Order coffee
+# @mock 418
+# | {"error": "I'm a teapot", "hint": "Try POST /orders with a tea instead"}
+POST {{mockHost}}/coffee
+Content-Type: application/json
+
+{"size": "large"}
+
+### Missing tea — answered by a saved JetBrains response file
+GET {{mockHost}}/teas/99
+
+<> mock/2026-01-01T120000.404.json
+
+### An order from the OpenAPI examples (no # @mock: teashop.openapi.yaml answers)
+GET {{mockHost}}/orders/ord_8K2Q
+Accept: application/json
+
+### Not documented anywhere: the mock answers 404 and lists its routes
+GET {{mockHost}}/kombucha

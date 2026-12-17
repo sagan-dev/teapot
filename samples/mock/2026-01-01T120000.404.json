@@ -1,0 +1,6 @@
+{
+  "type": "https://teashop.example/problems/not-found",
+  "title": "Tea not found",
+  "status": 404,
+  "detail": "No tea with id 99."
+}
