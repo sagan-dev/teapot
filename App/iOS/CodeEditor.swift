@@ -24,6 +24,10 @@ struct CodeEditor: UIViewRepresentable {
     var onInspectJWT: ((String) -> Void)?
     /// More context-menu items for the UTF-16 offset under the pointer / selection.
     var contextActions: ((Int) -> [EditorContextAction])?
+    /// Click / tap on a `{{variable}}`: the popover's content (`close` dismisses it).
+    var variablePopover: ((_ name: String, _ close: @escaping () -> Void) -> AnyView)?
+    /// Hover text of a `{{variable}}` (Mac).
+    var variableTooltip: ((String) -> String)?
     var revealColumn: Int?
     var diagnostics: [EditorDiagnostic] = []
     var command: (command: EditorCommand, token: Int)?
@@ -71,6 +75,9 @@ struct CodeEditor: UIViewRepresentable {
             view.addSubview(gutter)
             view.textContainerInset.left = GutterView.width + 4
         }
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tappedVariable(_:)))
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
         context.coordinator.textView = view
         context.coordinator.diagnostics = diagnostics
         context.coordinator.lastCommandToken = command?.token ?? 0
@@ -114,7 +121,7 @@ struct CodeEditor: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: CodeEditor
         weak var textView: EditorUITextView?
         var lastRevealToken = 0
@@ -123,6 +130,50 @@ struct CodeEditor: UIViewRepresentable {
         private var isHighlighting = false
 
         init(_ parent: CodeEditor) { self.parent = parent }
+
+        // MARK: {{variable}} popover
+
+        private func token(at point: CGPoint) -> (name: String, range: NSRange)? {
+            guard parent.variablePopover != nil, let textView,
+                  let position = textView.closestPosition(to: point) else { return nil }
+            let offset = textView.offset(from: textView.beginningOfDocument, to: position)
+            guard let token = VariableToken.at(offset, in: textView.text) ?? VariableToken.at(max(0, offset - 1), in: textView.text),
+                  let start = textView.position(from: textView.beginningOfDocument, offset: token.range.location),
+                  let end = textView.position(from: start, offset: token.range.length),
+                  let range = textView.textRange(from: start, to: end),
+                  textView.firstRect(for: range).insetBy(dx: -4, dy: -4).contains(point) else { return nil }
+            return token
+        }
+
+        /// A tap on a token (not a long press: selection keeps working) opens its popover.
+        @objc func tappedVariable(_ tap: UITapGestureRecognizer) {
+            guard let textView, let make = parent.variablePopover, let token = token(at: tap.location(in: textView)),
+                  let start = textView.position(from: textView.beginningOfDocument, offset: token.range.location),
+                  let end = textView.position(from: start, offset: token.range.length),
+                  let range = textView.textRange(from: start, to: end),
+                  var presenter = textView.window?.rootViewController else { return }
+            while let next = presenter.presentedViewController { presenter = next }
+            var host: UIViewController?
+            let controller = UIHostingController(rootView: make(token.name) { host?.dismiss(animated: true) })
+            host = controller
+            controller.modalPresentationStyle = .popover
+            controller.preferredContentSize = controller.sizeThatFits(in: CGSize(width: 380, height: 600))
+            if let pop = controller.popoverPresentationController {
+                pop.sourceView = textView
+                pop.sourceRect = textView.firstRect(for: range)
+                pop.permittedArrowDirections = [.up, .down]
+            }
+            // Compact width: a bottom sheet.
+            controller.sheetPresentationController?.detents = [.medium(), .large()]
+            presenter.present(controller, animated: true)
+        }
+
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let textView, g is UITapGestureRecognizer, g.view === textView else { return true }
+            return token(at: g.location(in: textView)) != nil
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
         // MARK: Scroll position
 

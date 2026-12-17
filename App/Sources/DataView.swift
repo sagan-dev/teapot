@@ -350,6 +350,7 @@ struct RequestVariablesTable: View {
     @State private var editing: String?
     @State private var draft = ""
     @FocusState private var editFocused: Bool
+    @State private var inspecting: String?
 
     var body: some View {
         let usage = workspace.variableUsage(of: request, in: file)
@@ -365,11 +366,21 @@ struct RequestVariablesTable: View {
                             ZebraRow(index: i, columns: columns) { column in
                                 switch column.title {
                                 case "Name":
-                                    Text(item.name)
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(Color(nsColor: Theme.variable))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
+                                    Button {
+                                        inspecting = item.name
+                                    } label: {
+                                        Text(item.name)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(Color(nsColor: Theme.variable))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Value, source and the other environments")
+                                    .popover(isPresented: Binding(get: { inspecting == item.name }, set: { if !$0 { inspecting = nil } })) {
+                                        VariablePopover(names: [item.name], name: item.name) { inspecting = nil }
+                                            .adaptivePopoverPresentation(large: true)
+                                    }
                                 case "Value": valueCell(item)
                                 default: sourceCell(item)
                                 }

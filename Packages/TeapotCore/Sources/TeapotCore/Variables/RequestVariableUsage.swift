@@ -44,7 +44,7 @@ public struct RequestVariableUsage: Hashable, Sendable, Identifiable {
         }
     }
 
-    private static func origin(of name: String, request: HTTPRequestDefinition, file: HTTPFile,
+    static func origin(of name: String, request: HTTPRequestDefinition, file: HTTPFile,
                                catalog: VariableCatalog, preAssigned: Set<String>) -> Origin {
         if name.hasPrefix("$auth.") {
             let profile = name.split(separator: "\"").dropFirst().first.map(String.init)

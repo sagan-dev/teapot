@@ -40,6 +40,20 @@ struct EditorPane: View {
             Divider()
             StatusBar(file: file, diagnostics: diagnostics)
         }
+        #if DEBUG
+        // Screenshots: `-TeapotVariablePopover fleetUrl` draws the popover's content in place
+        // (a window with an open popover cannot be captured).
+        .overlay(alignment: .topLeading) {
+            if let name = UserDefaults.standard.string(forKey: "TeapotVariablePopover") {
+                VariablePopover(names: [name], name: name)
+                    .background(.background, in: .rect(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
+                    .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                    .fixedSize()
+                    .offset(x: 90, y: 50)
+            }
+        }
+        #endif
     }
 
     /// The whole file, or only the selected request's block (focused view): its real line numbers,
@@ -75,6 +89,10 @@ struct EditorPane: View {
                     workspace.run(req, in: file)
                 }
             },
+            variablePopover: { [workspace] name, close in
+                AnyView(VariablePopover(names: [name], name: name, close: close).environment(workspace))
+            },
+            variableTooltip: { [workspace] name in workspace.variableTooltip(name) },
             revealColumn: workspace.revealColumn,
             diagnostics: diagnostics.compactMap { d in
                 guard let block else { return d }
@@ -177,6 +195,7 @@ extension EditorTabBar {
 private struct RequestBar: View {
     @Environment(Workspace.self) private var workspace
     let file: HTTPFileDocument
+    @State private var urlVariables: [String] = []
 
     var body: some View {
         let request = workspace.currentRequest
@@ -192,9 +211,14 @@ private struct RequestBar: View {
                         .textSelection(.enabled)
                         .help(resolvedPreview(request))
                         .onTapGesture {
-                            // A red {{token}}: add its value inline.
-                            let inURL = VariableResolver.variableNames(in: request.url).filter(unresolved.contains)
-                            if let first = inURL.first { workspace.inlineVariable = first }
+                            // Any {{token}} of the URL: its popover (unresolved ones first).
+                            var seen = Set<String>()
+                            let names = VariableResolver.variableNames(in: request.url).filter { seen.insert($0).inserted }
+                            urlVariables = names.filter(unresolved.contains) + names.filter { !unresolved.contains($0) }
+                        }
+                        .popover(isPresented: Binding(get: { !urlVariables.isEmpty }, set: { if !$0 { urlVariables = [] } })) {
+                            VariablePopover(names: urlVariables, name: urlVariables.first ?? "") { urlVariables = [] }
+                                .adaptivePopoverPresentation(large: true)
                         }
                 } else {
                     Text("Place the cursor in a request — ⌘↩ runs it")

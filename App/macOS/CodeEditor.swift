@@ -27,6 +27,10 @@ struct CodeEditor: NSViewRepresentable {
     var onInspectJWT: ((String) -> Void)?
     /// More context-menu items for the UTF-16 offset under the pointer / selection.
     var contextActions: ((Int) -> [EditorContextAction])?
+    /// Click / tap on a `{{variable}}`: the popover's content (`close` dismisses it).
+    var variablePopover: ((_ name: String, _ close: @escaping () -> Void) -> AnyView)?
+    /// Hover text of a `{{variable}}` (Mac).
+    var variableTooltip: ((String) -> String)?
     /// Column of `revealLine` (1-based), when known.
     var revealColumn: Int?
     var diagnostics: [EditorDiagnostic] = []
@@ -281,6 +285,25 @@ struct CodeEditor: NSViewRepresentable {
             menu.insertItem(item, at: 0)
             menu.insertItem(.separator(), at: 1)
             return menu
+        }
+
+        private var popover: NSPopover?
+
+        /// Shows the variable popover under `{{name}}` (`range` in the text view's string).
+        func showVariablePopover(_ name: String, range: NSRange) {
+            guard let textView, let make = parent.variablePopover, let layout = textView.layoutManager,
+                  let container = textView.textContainer else { return }
+            popover?.close()
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            var rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+            rect.origin.x += textView.textContainerOrigin.x
+            rect.origin.y += textView.textContainerOrigin.y
+            let p = NSPopover()
+            p.behavior = .transient
+            p.animates = true
+            p.contentViewController = NSHostingController(rootView: make(name) { [weak p] in p?.close() })
+            p.show(relativeTo: rect, of: textView, preferredEdge: .maxY)
+            popover = p
         }
 
         @objc func runContextAction(_ sender: NSMenuItem) {
@@ -582,6 +605,32 @@ final class GutterRulerView: NSRulerView, NSViewToolTipOwner {
 /// Text view that routes keys to the completion popup and opens it on ⌃Space / Esc.
 final class EditorTextView: NSTextView {
     weak var coordinator: CodeEditor.Coordinator?
+    private var hoveredToken: String?
+
+    /// A plain click on a `{{variable}}` opens its popover once the click ends (the caret moves as
+    /// usual; a drag selects instead). ⌘-click and modified clicks behave normally.
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let index = characterIndexForInsertion(at: point)
+        let token = coordinator?.parent.variablePopover == nil || !event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty
+            || event.clickCount > 1 ? nil : VariableToken.at(index, in: string)
+        super.mouseDown(with: event)
+        if let token, selectedRange().length == 0, NSLocationInRange(selectedRange().location, NSRange(location: token.range.location, length: token.range.length + 1)) {
+            coordinator?.showVariablePopover(token.name, range: token.range)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        guard let tooltip = coordinator?.parent.variableTooltip else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let index = characterIndexForInsertion(at: point)
+        let name = VariableToken.at(index, in: string)?.name
+        if name != hoveredToken {
+            hoveredToken = name
+            toolTip = name.map(tooltip)
+        }
+    }
 
     override func keyDown(with event: NSEvent) {
         if let coordinator {
