@@ -37,13 +37,16 @@ public struct ExchangeResult: Sendable, Identifiable {
     public var passedTests: Int { tests.filter(\.passed).count }
     public var failedTests: Int { tests.count - passedTests }
 
-    /// No error, a non-4xx/5xx status, no failing test and no script error.
+    /// No error, no failing test and no script error; then either passing tests decide
+    /// (an expected `422` asserted by a test is a success, e.g. in data-driven runs) or,
+    /// without tests, a non-4xx/5xx status.
     public var isSuccess: Bool {
         if let stream { return error == nil && stream.error == nil }
         if let webSocket { return error == nil && webSocket.error == nil }
         guard error == nil, scriptError == nil, failedTests == 0, let response else { return false }
         // A GraphQL request error (no data at all) is a failure even with HTTP 200.
         if let graphQL, graphQL.contains(where: \.isRequestError) { return false }
+        if !tests.isEmpty { return true }
         return response.statusCode < 400
     }
 }

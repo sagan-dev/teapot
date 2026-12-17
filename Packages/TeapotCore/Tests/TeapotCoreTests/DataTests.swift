@@ -287,10 +287,21 @@ struct DataRunTests {
             #expect(results.map(\.iteration) == [0, 1, 2])
             #expect(results.map { $0.response?.statusCode } == [201, 422, 201])
             #expect(results.map(\.isSuccess) == [true, false, true])
+            #expect(results[1].failedTests == 1) // expected 201 in the CSV, the server says 422
             #expect(results[1].tests.first?.passed == false)
             #expect(results[0].loopValues.contains("tea = Sencha"))
             #expect(results[1].console.contains { $0.text.contains("1 Nope bad; on purpose") })
             #expect(results[0].prepared?.body.map { String(decoding: $0, as: UTF8.self) }?.contains("\"Sencha\"") == true)
+        }
+    }
+
+    @Test func passingTestsMakeAnExpectedErrorStatusASuccess() async throws {
+        try await withSetup("tea,quantity,expected,note\nNope,0,422,expected failure\n") { ctx in
+            let results = await RequestRunner(globals: GlobalVariableStore()).run(ctx.file.requests[0], context: ctx)
+            #expect(results.count == 1)
+            #expect(results[0].response?.statusCode == 422)
+            #expect(results[0].failedTests == 0 && !results[0].tests.isEmpty)
+            #expect(results[0].isSuccess)
         }
     }
 

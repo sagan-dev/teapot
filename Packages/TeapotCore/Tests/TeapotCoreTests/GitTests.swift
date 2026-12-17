@@ -213,6 +213,7 @@ struct GitClientTests {
             #expect(try await git.diff(path: "api/teas.http", staged: true) == nil)
             try await git.stage(["api/teas.http"])
             #expect(try await git.diff(path: "api/teas.http", staged: true)?.additions == 2)
+            #expect(try await git.stagedDiffs().map(\.path) == ["api/teas.http"])
             try await git.unstage(["api/teas.http"], initialCommit: false)
             #expect(try await git.status().staged.isEmpty)
             await #expect(throws: GitError.nothingStaged) { try await git.commit(message: "x", author: Self.author) }

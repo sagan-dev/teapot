@@ -184,6 +184,11 @@ public struct GitClient: Sendable {
         return GitDiffParser.parse(try await checked(args)).first
     }
 
+    /// Every staged change of the repository (secret scanning before a commit).
+    public func stagedDiffs() async throws -> [GitFileDiff] {
+        GitDiffParser.parse(try await checked(["diff", "--cached", "--no-ext-diff", "--no-color", "-M"]))
+    }
+
     /// `user.name` / `user.email` as git sees them (repository or system config; `nil` when unset).
     public func identity() async -> GitIdentity? {
         let name = (try? await checked(["config", "user.name"]))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
