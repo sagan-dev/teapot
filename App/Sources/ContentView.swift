@@ -16,6 +16,8 @@ struct ContentView: View {
         .navigationSubtitle(workspace.activeSession.map { "\($0.collection.name) · \($0.operation.id)" } ?? workspace.selectedFile?.relativePath ?? "")
         .toolbar { toolbar }
         .frame(minWidth: 900, minHeight: 560)
+        // Saved files change git status.
+        .onChange(of: workspace.files.filter(\.isDirty).count) { workspace.git.refreshSoon(delay: 0.6) }
         .sheet(item: Binding(get: { workspace.importModel }, set: { workspace.importModel = $0 })) { model in
             ImportView(model: model).environment(workspace)
         }
@@ -25,6 +27,7 @@ struct ContentView: View {
             if let token = d.string(forKey: "TeapotInspectJWT") { workspace.jwtInput = token }
             #if DEBUG
             DebugSnapshot.scheduleIfRequested()
+            await DebugDemoRepo.openIfRequested(workspace)
             // `-TeapotImportBase64 <base64 postman json>` opens the import sheet with it (screenshots).
             if let encoded = d.string(forKey: "TeapotImportBase64"), let data = Data(base64Encoded: encoded) {
                 try? await Task.sleep(for: .milliseconds(400))
@@ -81,6 +84,9 @@ struct ContentView: View {
             Button("Variables", systemImage: "curlybraces.square") { openWindow(id: "variables") }
                 .help("Environments & Variables (⌥⌘E)")
         }
+        ToolbarItem(placement: .primaryAction) {
+            GitToolbarButton()
+        }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
             if workspace.isRunning {
@@ -95,6 +101,33 @@ struct ContentView: View {
                     .help("Run all requests in this file, in order (⇧⌘↩)")
             }
         }
+    }
+}
+
+/// Branch and number of changes; opens the Source Control window.
+struct GitToolbarButton: View {
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let git = workspace.git
+        Button {
+            openWindow(id: "git")
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.triangle.branch")
+                if git.state == .ready {
+                    Text(git.status?.branch ?? "HEAD")
+                    if git.badgeCount > 0 {
+                        Text("\(git.badgeCount)")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .padding(.horizontal, 5)
+                            .background(Color(nsColor: Theme.variable).opacity(0.18), in: .capsule)
+                    }
+                }
+            }
+        }
+        .help(git.state == .ready ? "Source Control: \(git.badgeCount) changed file(s) — review, stage and commit (⌃⌘C)" : "Source Control (⌃⌘C)")
     }
 }
 

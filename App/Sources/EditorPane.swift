@@ -10,9 +10,13 @@ struct EditorPane: View {
         let resolver = workspace.resolver
         let graphQL = workspace.graphQL
         let diagnostics = graphQL.diagnostics(for: file, resolver: resolver)
+        let request = workspace.currentRequest
+        let showData = workspace.editorTab == .data && request != nil
         VStack(spacing: 0) {
             RequestBar(file: file)
+            EditorTabBar(request: request)
             Divider()
+            ZStack {
             CodeEditor(
                 text: $file.text,
                 mode: .http,
@@ -36,9 +40,40 @@ struct EditorPane: View {
                 onPasteText: { workspace.httpTextForPaste($0) }
             )
             .id(file.url)
+            .opacity(showData ? 0 : 1)
+            .allowsHitTesting(!showData)
+            if showData, let request {
+                DataView(file: file, request: request)
+                    .background(.background)
+            }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             StatusBar(file: file, diagnostics: diagnostics)
         }
+    }
+}
+
+/// Request text or the Data tab (iteration table, CSV binding, per-row results).
+private struct EditorTabBar: View {
+    @Environment(Workspace.self) private var workspace
+    let request: HTTPRequestDefinition?
+
+    var body: some View {
+        @Bindable var workspace = workspace
+        HStack(spacing: 10) {
+            Picker("Editor", selection: $workspace.editorTab) {
+                Text("Request").tag(EditorTab.request)
+                Label(request.flatMap(DataBinding.init).map { _ in "Data · CSV" } ?? "Data", systemImage: "tablecells").tag(EditorTab.data)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Data: the iterations of the request under the cursor (loops and # @data files)")
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
     }
 }
 

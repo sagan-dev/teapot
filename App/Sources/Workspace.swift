@@ -151,6 +151,16 @@ final class Workspace {
     /// File ▸ Import… sheet (also opened by dropping a Postman file on the sidebar).
     var importModel: ImportModel?
 
+    // Data and git (M7)
+    /// Editor area of an `.http` file: the request text or its Data tab.
+    var editorTab: EditorTab = EditorTab(rawValue: UserDefaults.standard.string(forKey: "TeapotEditorTab") ?? "") ?? .request
+    /// Latest result per loop iteration of each request (kept across single-row runs).
+    var rowResults: [RowKey: [Int: ExchangeResult]] = [:]
+    /// Bumped when a data file changes (bind / unbind / refresh) so previews recompute.
+    var dataRevision = 0
+    /// Source control state of the opened folder.
+    let git = GitModel()
+
     // Editor state
     var cursorLine = 1
     /// Bumped to ask the editor to move the caret to a line (e.g. sidebar click).
@@ -171,7 +181,7 @@ final class Workspace {
     @ObservationIgnored private var runID = UUID()
     @ObservationIgnored private var runItem: ((ExchangeResult) -> SidebarItem)?
     @ObservationIgnored private let executor = HTTPExecutor()
-    @ObservationIgnored private var runner: RequestRunner
+    @ObservationIgnored private(set) var runner: RequestRunner
     @ObservationIgnored private var accessedURL: URL?
 
     /// The exchange shown in Body / Headers / Raw.
@@ -308,6 +318,8 @@ final class Workspace {
         cookieStore = CookieJarStore(directory: Self.cookiesDirectory(for: url))
         cookieRevision += 1
         graphQL.reset(folder: url)
+        git.reset(folder: url)
+        rowResults = [:]
         if saveBookmark {
             let data = (try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil))
                 ?? (try? url.bookmarkData())
@@ -416,15 +428,20 @@ final class Workspace {
         run(req, in: file)
     }
 
-    func run(_ request: HTTPRequestDefinition, in file: HTTPFileDocument) {
+    func run(_ request: HTTPRequestDefinition, in file: HTTPFileDocument, rows: Set<Int>? = nil) {
         var operations: [Int: String] = [:]
         if request.method == "GRAPHQL",
            let op = graphQL.operationToRun(file: file, request: request, cursorLine: cursorLine, resolver: resolver) {
             operations[request.index] = op
         }
-        let title = "\(request.method) \(request.displayName)" + (operations[request.index].map { " · \($0)" } ?? "")
+        var title = "\(request.method) \(request.displayName)" + (operations[request.index].map { " · \($0)" } ?? "")
+        if let rows {
+            title += rows.count == 1 ? " · row \(rows.first! + 1)" : " · \(rows.count) rows"
+        } else {
+            rowResults[RowKey(url: file.url, index: request.index)] = nil
+        }
         isWebSocketRunning = request.method == "WEBSOCKET"
-        start(title: title, runAll: false, file: file, graphQLOperations: operations) { runner, context, onResult in
+        start(title: title, runAll: false, file: file, graphQLOperations: operations, rows: rows) { runner, context, onResult in
             await runner.run(request, context: context, onResult: onResult)
         }
     }
@@ -440,13 +457,14 @@ final class Workspace {
             if let picked = graphQL.pickedOperations[GraphQLModel.pickKey(file, r)] { operations[r.index] = picked }
         }
         isWebSocketRunning = false
+        for key in rowResults.keys where key.url == file.url { rowResults[key] = nil }
         start(title: "Run all · \(file.name)", runAll: true, file: file, graphQLOperations: operations) { runner, context, onResult in
             await runner.runAll(context: context, onResult: onResult)
         }
     }
 
     private func start(
-        title: String, runAll: Bool, file: HTTPFileDocument, graphQLOperations: [Int: String] = [:],
+        title: String, runAll: Bool, file: HTTPFileDocument, graphQLOperations: [Int: String] = [:], rows: Set<Int>? = nil,
         body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
     ) {
         file.saveNow()
@@ -454,14 +472,14 @@ final class Workspace {
         let fileURL = file.url
         startDetached(title: title, runAll: runAll, file: file.parsed, fileName: file.name,
                       baseDirectory: file.url.deletingLastPathComponent(),
-                      graphQLOperations: graphQLOperations,
+                      graphQLOperations: graphQLOperations, rows: rows,
                       item: { .request(fileURL, $0.requestIndex) }, body: body)
     }
 
     /// Runs requests of a parsed file (an `.http` document or a request generated from an operation).
     func startDetached(
         title: String, runAll: Bool = false, file: HTTPFile, fileName: String, baseDirectory: URL?,
-        graphQLOperations: [Int: String] = [:],
+        graphQLOperations: [Int: String] = [:], rows: Set<Int>? = nil,
         item: ((ExchangeResult) -> SidebarItem)? = nil,
         body: @escaping @Sendable (RequestRunner, RunContext, @escaping RequestRunner.ResultHandler) async -> [ExchangeResult]
     ) {
@@ -482,6 +500,7 @@ final class Workspace {
         runID = id
         // GraphQL: operation picks, Stop for subscriptions, live stream messages.
         context.graphQLOperations = graphQLOperations
+        context.iterations = rows
         let control = GQLSubscriptionControl()
         subscriptionControl = control
         context.subscriptionControl = control
@@ -533,6 +552,9 @@ final class Workspace {
         guard isRunning, runID == id else { return }
         let item = runItem?(result) ?? .collection("")
         results.append(result)
+        if case .request(let url, let index) = item, let iteration = result.iteration {
+            rowResults[RowKey(url: url, index: index), default: [:]][iteration] = result
+        }
         if result.graphQL != nil || result.stream != nil, result.isSuccess, case .request(let url, let index) = item,
            let file = files.first(where: { $0.url == url }), let request = file.parsed.requests[safeIndex: index] {
             graphQL.fetchIfMissing(request: request, baseDirectory: url.deletingLastPathComponent(), resolver: resolver, executor: executor)
@@ -547,6 +569,16 @@ final class Workspace {
             history.insert(HistoryEntry(method: result.method, title: result.requestName, status: status, item: item), at: 0)
             if history.count > 20 { history.removeLast(history.count - 20) }
         }
+    }
+
+    /// Shows earlier results (e.g. the latest result of every row of a data-driven request).
+    func showResults(_ list: [ExchangeResult], select id: ExchangeResult.ID?, title: String) {
+        guard !isRunning else { return }
+        results = list
+        selectedResultID = id
+        isRunAll = false
+        runTitle = title
+        runError = nil
     }
 
     func cancelRun() {

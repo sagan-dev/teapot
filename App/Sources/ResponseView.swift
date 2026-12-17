@@ -330,6 +330,7 @@ extension ExchangeResult {
 /// Iterations of a loop (or requests of Run All); selecting one shows its response.
 private struct IterationsList: View {
     @Environment(Workspace.self) private var workspace
+    @State private var failedOnly = false
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -351,13 +352,17 @@ private struct IterationsList: View {
                 if workspace.isRunning {
                     ProgressView().controlSize(.mini)
                 }
+                Toggle("Failed only", isOn: $failedOnly)
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .disabled(workspace.failedCount == 0 && !failedOnly)
             }
             .font(.callout)
             .padding(.horizontal, 14)
             .padding(.top, 10)
 
             List(selection: $workspace.selectedResultID) {
-                ForEach(workspace.results) { result in
+                ForEach(failedOnly ? workspace.results.filter { !$0.isSuccess } : workspace.results) { result in
                     HStack(spacing: 8) {
                         Image(systemName: result.isSuccess ? "checkmark.circle.fill" : "xmark.circle.fill")
                             .foregroundStyle(result.isSuccess ? Theme.statusColor(200) : Theme.statusColor(500))
@@ -390,7 +395,7 @@ private struct IterationsList: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .frame(height: min(CGFloat(workspace.results.count) * 26 + 8, 190))
+            .frame(height: min(CGFloat(failedOnly ? max(workspace.failedCount, 1) : workspace.results.count) * 26 + 8, 190))
         }
     }
 }

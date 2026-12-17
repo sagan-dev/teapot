@@ -31,6 +31,8 @@ struct TeapotApp: App {
                     .keyboardShortcut("k", modifiers: [.command, .option])
                 Button("Network Settings") { openWindow(id: "network") }
                     .keyboardShortcut("n", modifiers: [.command, .option])
+                Button("Source Control") { openWindow(id: "git") }
+                    .keyboardShortcut("c", modifiers: [.command, .control])
                 Divider()
                 Button("Move Private Values to Keychain") { workspace.moveAllPrivateValuesToKeychain() }
                     .disabled(workspace.envStore.privatePlainValues.isEmpty)
@@ -118,6 +120,11 @@ struct TeapotApp: App {
             CookieJarView().environment(workspace)
         }
         .defaultSize(width: 1080, height: 520)
+
+        Window("Source Control", id: "git") {
+            GitView().environment(workspace)
+        }
+        .defaultSize(width: 1180, height: 720)
 
         Window("Network Settings", id: "network") {
             NetworkSettingsView().environment(workspace)
