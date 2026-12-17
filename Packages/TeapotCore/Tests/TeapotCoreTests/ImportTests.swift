@@ -126,6 +126,54 @@ struct PostmanScriptTranslationTests {
         return (outcome, globals)
     }
 
+    @Test func m9TranslationsRunWithoutTODOs() {
+        let out = translate("""
+        const schema = { type: "array", items: { type: "object", required: ["id", "name"], properties: { id: { type: "integer" } } } };
+        pm.test("schema", function () {
+            const valid = tv4.validate(pm.response.json(), schema);
+            pm.expect(valid, tv4.error).to.be.true;
+            pm.response.to.have.jsonSchema(schema);
+            pm.expect(pm.response.json()[0]).to.have.jsonSchema({ type: "object", required: ["missing"] });
+        });
+        pm.test("fast", function () { pm.expect(pm.response.responseTime).to.be.below(5000); });
+        tests["legacy fast"] = responseTime < 5000;
+        pm.test("reason", () => { pm.expect(pm.response.status).to.equal("OK"); if (false) { pm.expect.fail("never"); } });
+        pm.environment.set("who", "Sencha");
+        pm.environment.set("greeting", pm.variables.replaceIn("Hello {{who}} from {{region}} {{$guid}}"));
+        const r = tv4.validateResult([1], schema);
+        client.log(r.valid, r.error.message);
+        if (pm.response.code !== 200) { postman.setNextRequest(null); }
+        pm.execution.setNextRequest(null);
+        """)
+        #expect(out.todoLines == 0, "\(out.code)")
+        let (o, globals) = run(out.code, environment: ["region": "eu"])
+        #expect(o.error == nil, "\(o.error.map(String.init(describing:)) ?? "")")
+        #expect(o.tests.map(\.name) == ["schema", "fast", "legacy fast", "reason"])
+        #expect(o.tests.map(\.passed) == [false, true, true, true])
+        #expect(o.tests[0].message?.contains("missing") == true)
+        #expect(globals.get("greeting") == .string("Hello Sencha from eu {{$guid}}"))
+        #expect(o.console.map(\.text) == ["false $[0]: expected object, got integer"])
+        let jump = translate(#"postman.setNextRequest("Login");"#)
+        #expect(jump.todoLines == 1)
+        #expect(jump.code.contains("requests run in file order"))
+    }
+
+    @Test func requestHeaderEditsInPreRequest() {
+        let out = translate("""
+        pm.request.headers.upsert({ key: "Authorization", value: "Basic abc" });
+        pm.request.headers.add({ key: "X-Tea", value: "sencha" });
+        pm.request.headers.remove("X-Req");
+        pm.request.addHeader("X-Two: a:b");
+        """, kind: .preRequest)
+        #expect(out.todoLines == 0, "\(out.code)")
+        let state = ScriptState(globals: GlobalVariableStore())
+        let def = HTTPFileParser().parse("GET http://localhost/teas\nX-Req: 1").requests[0]
+        let o = ScriptEngine().run(out.code, sourceName: "t.http", request: ScriptRequestContext(definition: def), state: state)
+        #expect(o.error == nil)
+        let headers = ScriptState.apply(state.headerEdits, to: def.headers)
+        #expect(headers.map { "\($0.name): \($0.value)" } == ["Authorization: Basic abc", "X-Tea: sencha", "X-Two: a:b"])
+    }
+
     @Test func variablesAndTests() {
         let out = translate("""
         pm.test("ok", function () {
@@ -217,7 +265,7 @@ struct PostmanScriptTranslationTests {
         pm.test("Has Sencha", () => pm.expect(response[0].name).to.eql("Sencha"));
         tests["Body has Sencha"] = responseBody.has("Sencha");
         if (true) {
-            pm.request.headers.upsert({ key: "Cookie", value: `token=${response[0].id}` });
+            pm.sendRequest({ url: `https://tea.example.test/${response[0].id}` });
         }
         client.log("after");
         """)

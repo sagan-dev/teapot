@@ -49,6 +49,16 @@ public struct OpenAPIParser: Sendable {
         return try context.document()
     }
 
+    /// A standalone JSON Schema (draft-04 … 2020-12 subset): local `$ref`s such as
+    /// `#/definitions/x` or `#/$defs/x` are resolved inside it; remote ones are not loaded.
+    public static func jsonSchema(_ value: SpecValue) -> Schema {
+        let context = Context(root: value, rootURL: nil, loadFile: { url in
+            throw OpenAPIError.io("Remote $ref \(url.absoluteString) is not loaded")
+        })
+        context.is31 = true
+        return context.schema(value, base: nil)
+    }
+
     public enum Kind: Sendable, Hashable { case openAPI3, swagger2, unknown }
 
     /// Cheap check of the `openapi` / `swagger` field.

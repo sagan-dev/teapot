@@ -94,17 +94,19 @@ public struct PostmanScriptTranslator: Sendable {
     static let leftoverPatterns: [(prefix: String, note: String)] = [
         ("pm.sendRequest", "pm.sendRequest has no JetBrains equivalent: move the call into its own request in the .http file and pass values with client.global"),
         ("pm.iterationData", "Postman data files (iterationData) have no JetBrains equivalent yet: use request.variables arrays for loops"),
-        ("postman.setNextRequest", "setNextRequest (workflow control) has no JetBrains equivalent: requests run in file order"),
+        ("postman.setNextRequest", "setNextRequest(\"name\") (jumping to another request) has no equivalent: requests run in file order (setNextRequest(null) becomes client.stopRun())"),
+        ("pm.execution.setNextRequest", "setNextRequest(\"name\") (jumping to another request) has no equivalent: requests run in file order (setNextRequest(null) becomes client.stopRun())"),
+        ("pm.execution.skipRequest", "pm.execution.skipRequest has no equivalent: remove the request or move it to another file"),
         ("pm.", "untranslated Postman API"),
         ("postman.", "untranslated legacy Postman API"),
         ("require(", "require() is not available in JetBrains scripts"),
         ("_.", "lodash (_) is not available in JetBrains scripts"),
         ("xml2Json(", "xml2Json is not available in JetBrains scripts"),
         ("cheerio", "cheerio is not available in JetBrains scripts"),
-        ("tv4.", "tv4 is not available in JetBrains scripts"),
+        ("tv4.", "this tv4 function has no equivalent: jsonSchema.validate(data, schema) (Teapot) covers validate / validateResult / validateMultiple"),
         ("CryptoJS.", "CryptoJS is not available: use crypto.sha256() / crypto.hmac.* from the JetBrains API"),
         ("responseHeaders", "legacy responseHeaders: use response.headers.valueOf(name)"),
-        ("responseTime", "response time is not available to JetBrains scripts"),
+        ("responseTime", "response time: use response.responseTime (Teapot extension, milliseconds)"),
     ]
 
     static func markTODOs(_ out: inout Output) {
@@ -425,6 +427,27 @@ private struct Translation {
             translated += 1
             return ("response.status", i + 17)
         }
+        if startsWith("responseTime", at: i, end: end), !JSScan.isIdent(source[safe: i + 12] ?? " ") {
+            translated += 1
+            return ("response.responseTime", i + 12)
+        }
+        if startsWith("tv4.", at: i, end: end) {
+            let (path, k) = dottedPath(i, end: end)
+            switch path {
+            case "tv4.validate", "tv4.validateResult", "tv4.validateMultiple":
+                guard let call = callArgs(after: k, end: end) else { return nil }
+                let args = arguments(call.open, call.close)
+                guard args.count >= 2 else { return nil }
+                translated += 1
+                let validation = "jsonSchema.validate(\(argText(args[0])), \(argText(args[1])))"
+                return (path == "tv4.validate" ? validation + ".valid" : validation, call.close + 1)
+            case "tv4.error":
+                translated += 1
+                return ("jsonSchema.lastError", k)
+            default:
+                return nil
+            }
+        }
         guard startsWith("pm.", at: i, end: end) || startsWith("postman.", at: i, end: end) else { return nil }
         let (path, k) = dottedPath(i, end: end)
         let call = callArgs(after: k, end: end)
@@ -444,6 +467,7 @@ private struct Translation {
             case "unset": return ("client.global.clear(\(a(0)))", call.close + 1)
             case "has": return ("(\(Self.variableGet(a(0))) != null)", call.close + 1)
             case "clear": return ("client.global.clearAll()", call.close + 1)
+            case "replaceIn": return (Self.replaceIn(a(0)), call.close + 1)
             default:
                 translated -= 1
                 return nil
@@ -458,6 +482,7 @@ private struct Translation {
             case "getEnvironmentVariable", "getGlobalVariable": return (Self.variableGet(a(0)), call.close + 1)
             case "clearEnvironmentVariable", "clearGlobalVariable": return ("client.global.clear(\(a(0)))", call.close + 1)
             case "getResponseHeader": return ("response.headers.valueOf(\(a(0)))", call.close + 1)
+            case "setNextRequest" where a(0) == "null": return ("client.stopRun()", call.close + 1)
             default:
                 translated -= 1
                 return nil
@@ -526,6 +551,37 @@ private struct Translation {
         case "pm.info.iteration":
             translated += 1
             return ("request.iteration()", k)
+        case "pm.response.status":
+            translated += 1
+            return ("response.statusText", k)
+        case "pm.expect.fail":
+            guard let call else { return nil }
+            let args = arguments(call.open, call.close)
+            translated += 1
+            return ("client.assert(false, \(args.first.map { argText($0) } ?? "\"expect.fail()\""))", call.close + 1)
+        case "pm.response.responseTime":
+            translated += 1
+            return ("response.responseTime", k)
+        case "pm.execution.setNextRequest":
+            guard let call else { return nil }
+            let args = arguments(call.open, call.close)
+            guard args.count == 1, argText(args[0]) == "null" else { return nil }
+            translated += 1
+            return ("client.stopRun()", call.close + 1)
+        case "pm.request.headers.upsert", "pm.request.headers.add", "pm.request.addHeader",
+             "pm.request.headers.remove", "pm.request.removeHeader":
+            guard let call else { return nil }
+            let args = arguments(call.open, call.close)
+            guard let first = args.first else { return nil }
+            let value = argText(first)
+            translated += 1
+            if path.hasSuffix("remove") || path.hasSuffix("removeHeader") {
+                // `remove("Name")` or `remove({ key: "Name" })`.
+                return ("request.headers.remove(((h) => typeof h === \"object\" && h !== null ? h.key : h)(\(value)))", call.close + 1)
+            }
+            let method = path.hasSuffix("upsert") ? "set" : "add"
+            // `{ key, value }` objects (a `"Name: value"` string also works in Postman).
+            return ("((h) => typeof h === \"string\" ? request.headers.\(method)(h.split(\":\")[0].trim(), h.split(\":\").slice(1).join(\":\").trim()) : request.headers.\(method)(h.key, h.value))(\(value))", call.close + 1)
         default:
             break
         }
@@ -536,6 +592,13 @@ private struct Translation {
     }
 
     static let responseText = #"(typeof response.body === "string" ? response.body : JSON.stringify(response.body))"#
+
+    /// `pm.variables.replaceIn(text)`: `{{name}}` from request variables, globals and the
+    /// environment (JetBrains API only); dynamic `{{$…}}` variables stay as written.
+    static func replaceIn(_ text: String) -> String {
+        "String(\(text)).replace(/\\{\\{\\s*([^{}]+?)\\s*\\}\\}/g, (m, n) => { const v = request.variables.get(n) ?? "
+            + "client.global.get(n) ?? request.environment.get(n); return v == null ? m : String(v); })"
+    }
 
     static func variableGet(_ name: String) -> String {
         "(client.global.get(\(name)) ?? request.environment.get(\(name)))"
@@ -614,7 +677,11 @@ private struct Translation {
                 cond = "typeof response.body === \"object\" && response.body !== null"
             }
             message = "\"Unexpected JSON body\""
-        case "responseTime", "jsonSchema", "schema":
+        case "jsonSchema":
+            guard let schema = a(0) else { return nil }
+            cond = "jsonSchema.validate(response.body, \(schema)).valid"
+            message = "\"Response does not match the JSON schema: \" + jsonSchema.lastError"
+        case "responseTime", "schema":
             return nil
         default:
             return nil
@@ -700,6 +767,7 @@ private struct Translation {
             case ("members", true):
                 cond = "JSON.stringify([...\(s)].sort()) === JSON.stringify([...\(a0)].sort())"
             case ("instanceOf", true), ("instanceof", true): cond = "\(s) instanceof \(a0)"
+            case ("jsonSchema", true): cond = "jsonSchema.validate(\(s), \(a0)).valid"
             case ("status", true) where isResponse: cond = "response.status === \(a0)"
             case ("header", true) where isResponse: cond = "response.headers.valueOf(\(a0)) !== null"
             case ("true", false): cond = "\(s) === true"

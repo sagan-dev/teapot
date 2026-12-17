@@ -295,6 +295,66 @@ struct DataRunTests {
         }
     }
 
+    /// JetBrains semantics: the pre-request script runs once; `# @pre-request-per-row` runs it per row.
+    @Test func preRequestOncePerRequestOrPerRow() async throws {
+        for perRow in [false, true] {
+            let http = """
+            ### Order teas
+            # @data ./orders.csv
+            \(perRow ? "# @pre-request-per-row" : "")
+            < {%
+              client.global.set("runs", (client.global.get("runs") || 0) + 1);
+              request.variables.set("quantity", String(Number(request.variables.get("quantity") || 0) + 1));
+              request.headers.set("X-Row", String(request.iteration()) + "-" + request.variables.get("tea"));
+            %}
+            POST {{host}}/orders
+            Content-Type: application/json
+
+            { "tea": "{{tea}}", "quantity": "{{quantity}}" }
+            """
+            try await withSetup(Self.csv) { ctx in
+                var ctx = ctx
+                ctx.file = HTTPFileParser().parse(http)
+                let globals = GlobalVariableStore()
+                let results = await RequestRunner(globals: globals).run(ctx.file.requests[0], context: ctx)
+                #expect(results.count == 3)
+                #expect(globals.get("runs") == .number(perRow ? 3 : 1))
+                let rowHeaders = results.map { $0.prepared?.headers.first { $0.name == "X-Row" }?.value }
+                if perRow {
+                    // Every row sees its own data and iteration; quantity "0" + 1 makes row 1 succeed.
+                    #expect(rowHeaders == ["0-Sencha", "1-Nope", "2-Matcha"])
+                    #expect(results.map { $0.response?.statusCode } == [201, 201, 201])
+                } else {
+                    // One run before the loop: no row values yet; its `quantity` shadows the column.
+                    #expect(rowHeaders == ["0-null", "0-null", "0-null"])
+                    #expect(results.map { $0.prepared?.body.map { String(decoding: $0, as: UTF8.self) }?.contains(#""quantity": "1""#) } == [true, true, true])
+                }
+            }
+        }
+    }
+
+    @Test func stopRunEndsRunAll() async throws {
+        let http = """
+        ### First
+        POST {{host}}/orders
+        Content-Type: application/json
+
+        { "tea": "a", "quantity": "0" }
+
+        > {% if (response.status !== 201) { client.stopRun(); } %}
+
+        ### Second
+        POST {{host}}/orders
+        """
+        try await withSetup(Self.csv) { ctx in
+            var ctx = ctx
+            ctx.file = HTTPFileParser().parse(http)
+            let results = await RequestRunner(globals: GlobalVariableStore()).runAll(context: ctx)
+            #expect(results.count == 1)
+            #expect(results[0].stopsRun)
+        }
+    }
+
     @Test func passingTestsMakeAnExpectedErrorStatusASuccess() async throws {
         try await withSetup("tea,quantity,expected,note\nNope,0,422,expected failure\n") { ctx in
             let results = await RequestRunner(globals: GlobalVariableStore()).run(ctx.file.requests[0], context: ctx)

@@ -93,18 +93,22 @@ public struct ScriptResponseContext: Sendable {
     public var contentType: String?
     /// Cookies set by the server (`response.cookies()`).
     public var cookies: [Cookie]
+    /// Milliseconds from sending to the last byte (`response.responseTime`, a Teapot extension).
+    public var responseTime: Double?
 
-    public init(status: Int, headers: [HTTPHeader], bodyText: String, contentType: String?, cookies: [Cookie] = []) {
+    public init(status: Int, headers: [HTTPHeader], bodyText: String, contentType: String?, cookies: [Cookie] = [],
+                responseTime: Double? = nil) {
         self.status = status
         self.headers = headers
         self.bodyText = bodyText
         self.contentType = contentType
         self.cookies = cookies
+        self.responseTime = responseTime
     }
 
     public init(_ record: HTTPResponseRecord) {
         self.init(status: record.statusCode, headers: record.headers, bodyText: record.bodyText, contentType: record.contentType,
-                  cookies: record.cookies.compactMap(\.cookie))
+                  cookies: record.cookies.compactMap(\.cookie), responseTime: (record.duration * 1000).rounded())
     }
 
     /// `application/json; charset=utf-8` → (`application/json`, `utf-8`).
@@ -137,6 +141,39 @@ public final class ScriptState: @unchecked Sendable { // used by one run at a ti
     public let globals: GlobalVariableStore
     /// Substitutes `{{…}}` with the current variables (used by `tryGetSubstituted()`).
     public var substitute: (String) -> String
+    /// `request.headers.set/add/remove` of pre-request scripts (Teapot extension), applied in order
+    /// to the request before it is built.
+    public var headerEdits: [HeaderEdit] = []
+    /// `client.stopRun()` (Teapot extension): Run All stops after this request.
+    public var stopRequested = false
+
+    public enum HeaderEdit: Hashable, Sendable {
+        case set(name: String, value: String)
+        case add(name: String, value: String)
+        case remove(name: String)
+    }
+
+    /// `headers` with the script's edits applied (`set` replaces every header of that name).
+    public static func apply(_ edits: [HeaderEdit], to headers: [HTTPHeader]) -> [HTTPHeader] {
+        var out = headers
+        for edit in edits {
+            switch edit {
+            case .set(let name, let value):
+                if let i = out.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                    let line = out[i].line
+                    out.removeAll { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                    out.insert(HTTPHeader(name: name, value: value, line: line), at: min(i, out.count))
+                } else {
+                    out.append(HTTPHeader(name: name, value: value))
+                }
+            case .add(let name, let value):
+                out.append(HTTPHeader(name: name, value: value))
+            case .remove(let name):
+                out.removeAll { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            }
+        }
+        return out
+    }
 
     public init(requestVariables: [String: JSONValue] = [:], environment: [String: String] = [:],
                 globals: GlobalVariableStore, substitute: @escaping (String) -> String = { $0 }) {
@@ -421,6 +458,8 @@ public struct ScriptEngine: Sendable {
             "isJSON": r.isJSON,
             "mimeType": r.mimeType,
             "charset": r.charset,
+            "responseTime": r.responseTime as Any? ?? NSNull(),
+            "statusText": HTTPStatus.reasonPhrase(r.status),
             "cookies": r.cookies.map { c -> [String: Any] in
                 [
                     "name": c.name, "value": c.value, "domain": c.domain, "path": c.path,
@@ -482,13 +521,22 @@ public struct ScriptEngine: Sendable {
         let b64Hex: @convention(block) (String, Bool) -> String = { Hashing.base64Decode($0, urlSafe: $1)?.hex ?? "" }
         let hexB64: @convention(block) (String, Bool) -> String = { Hashing.base64Encode(Hashing.bytes(hex: $0), urlSafe: $1) }
         let rnd: @convention(block) (String) -> String = { dynamic.value(for: $0) ?? "" }
+        let hEdit: @convention(block) (String, String, String) -> Void = { kind, name, value in
+            let edit: ScriptState.HeaderEdit = kind == "remove" ? .remove(name: name)
+                : kind == "add" ? .add(name: name, value: value) : .set(name: name, value: value)
+            g((), { state.headerEdits.append(edit) })
+        }
+        let stop: @convention(block) () -> Void = { g((), { state.stopRequested = true }) }
+        let schema: @convention(block) (String, String) -> [[String: String]] = { instance, schema in
+            JSONSchemaCheck.validate(instanceJSON: instance, schemaJSON: schema).map { ["path": $0.path, "message": $0.message] }
+        }
 
         def("log", log); def("warn", warn); def("err", err)
         def("gGet", gGet); def("gSet", gSet); def("gClear", gClear); def("gClearAll", gClearAll); def("gIsEmpty", gIsEmpty)
         def("hSet", hSet); def("hClear", hClear)
         def("vGet", vGet); def("vSet", vSet); def("eGet", eGet); def("subst", subst)
         def("test", test); def("hash", hash); def("textHex", textHex); def("b64Hex", b64Hex); def("hexB64", hexB64)
-        def("rnd", rnd)
+        def("rnd", rnd); def("hEdit", hEdit); def("stop", stop); def("schema", schema)
         ctx.setObject(native, forKeyedSubscript: "__t" as NSString)
     }
 
@@ -543,6 +591,8 @@ public struct ScriptEngine: Sendable {
           if (!condition) throw new AssertionError(message === undefined ? "Assertion failed" : String(message));
         },
         exit() { throw EXIT; },
+        // Teapot extension: Run All stops after this request (Postman's setNextRequest(null)).
+        stopRun() { T.stop(); },
       };
 
       function accessor(raw, sent) {
@@ -561,6 +611,15 @@ public struct ScriptEngine: Sendable {
           value() { return sent ? sent.value : T.subst(h.value); },
         };
       });
+      function editHeader(kind, name, value) {
+        const n = String(name), v = value === undefined || value === null ? "" : String(value), k = n.toLowerCase();
+        T.hEdit(kind, n, v);
+        const entry = { name: n, getRawValue() { return v; }, tryGetSubstitutedValue() { return T.subst(v); }, value() { return T.subst(v); } };
+        if (kind !== "add") {
+          for (let i = headerList.length - 1; i >= 0; i--) if (headerList[i].name.toLowerCase() === k) headerList.splice(i, 1);
+        }
+        if (kind !== "remove") headerList.push(entry);
+      }
       const request = {
         method: R.method,
         url: accessor(R.rawURL, R.url),
@@ -571,6 +630,10 @@ public struct ScriptEngine: Sendable {
             const k = String(name).toLowerCase();
             return headerList.find((h) => h.name.toLowerCase() === k) || null;
           },
+          // Teapot extensions (pre-request scripts): change this request's headers before it is sent.
+          set(name, value) { editHeader("set", name, value); },
+          add(name, value) { editHeader("add", name, value); },
+          remove(name) { editHeader("remove", name, ""); },
         },
         variables: {
           set(name, value) { T.vSet(String(name), toJS(value)); },
@@ -602,6 +665,8 @@ public struct ScriptEngine: Sendable {
             all() { return hs.map((x) => ({ name: x.name, value: x.value })); },
           },
           contentType: { mimeType: S.mimeType, charset: S.charset },
+          responseTime: S.responseTime, // Teapot extension (milliseconds)
+          statusText: S.statusText, // Teapot extension ("Created")
           cookies() { return S.cookies.map((c) => Object.assign({}, c)); },
           cookiesByName(name) {
             const n = String(name);
@@ -656,6 +721,18 @@ public struct ScriptEngine: Sendable {
         hexadecimal(n) { return T.rnd(`$random.hexadecimal(${arg(n, 8)})`); },
       };
 
+      // Teapot extension: JSON Schema (draft-04 … 2020-12 subset) validation.
+      const jsonSchema = {
+        lastError: null,
+        validate(data, schema) {
+          const errors = T.schema(JSON.stringify(data === undefined ? null : data), JSON.stringify(schema === undefined ? {} : schema))
+            .map((e) => ({ dataPath: e.path, path: e.path, message: e.path + ": " + e.message }));
+          const error = errors.length ? errors[0] : null;
+          jsonSchema.lastError = error ? error.message : null;
+          return { valid: errors.length === 0, errors, error, missing: [] };
+        },
+      };
+
       const console = {
         log: client.log, info: client.log, debug: client.log,
         warn(...args) { T.warn(args.map(fmt).join(" ")); },
@@ -670,6 +747,7 @@ public struct ScriptEngine: Sendable {
       define("crypto", crypto);
       define("$random", $random);
       define("console", console);
+      define("jsonSchema", jsonSchema);
       Object.defineProperty(globalThis, "$uuid", { get() { return T.rnd("$uuid"); }, configurable: true });
       Object.defineProperty(globalThis, "$timestamp", { get() { return Number(T.rnd("$timestamp")); }, configurable: true });
       Object.defineProperty(globalThis, "$isoTimestamp", { get() { return T.rnd("$isoTimestamp"); }, configurable: true });

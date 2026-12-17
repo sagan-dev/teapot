@@ -25,6 +25,8 @@ public struct ExchangeResult: Sendable, Identifiable {
     public var stream: GQLStreamLog?
     /// A `WEBSOCKET` request.
     public var webSocket: WebSocketLog?
+    /// A script called `client.stopRun()`: Run All stops after this exchange.
+    public var stopsRun = false
 
     public init(requestIndex: Int, requestName: String, method: String, iteration: Int? = nil, iterationCount: Int = 1) {
         self.requestIndex = requestIndex
@@ -118,6 +120,11 @@ public struct IterationPreview: Sendable {
     public var count: Int { plan?.count ?? 0 }
 }
 
+struct RunError: Error, CustomStringConvertible {
+    var message: String
+    var description: String { message }
+}
+
 /// An auth profile could not provide a token for a request.
 public struct AuthFailure: Error, CustomStringConvertible {
     public var id: String
@@ -150,7 +157,9 @@ public actor RequestRunner {
         context.keepWebSocketsOpen = false
         for def in context.file.requests where def.method != "GRPC" {
             if Task.isCancelled { break }
-            results += await run(def, context: context, onResult: onResult)
+            let exchanges = await run(def, context: context, onResult: onResult)
+            results += exchanges
+            if exchanges.contains(where: \.stopsRun) { break }
         }
         return results
     }
@@ -166,9 +175,12 @@ public actor RequestRunner {
         defer { state.substitute = { $0 } }
 
         var pending = ExchangeResult(requestIndex: def.index, requestName: def.displayName, method: def.method)
+        // `# @pre-request-per-row` (Teapot): the pre-request scripts run before every iteration
+        // instead of once (JetBrains semantics); the loop is planned from a dry run of them.
+        let perRow = def.tags["pre-request-per-row"] != nil && !def.preRequestScripts.isEmpty
 
         // 1. Pre-request scripts (once, before loop expansion).
-        for script in def.preRequestScripts {
+        for script in def.preRequestScripts where !perRow {
             let outcome = runScript(script, context: context, request: ScriptRequestContext(definition: def), response: nil, state: state)
             pending.tests += outcome.tests
             pending.console += outcome.console
@@ -184,7 +196,13 @@ public actor RequestRunner {
         // 2. Loop expansion (arrays in request.variables, columns of a `# @data` file).
         let plan: LoopPlan
         do {
-            plan = try Self.plan(for: def, state: state, context: context, globals: globals)
+            if perRow {
+                let dry = preview(def, context: context)
+                if let error = dry.error { throw RunError(message: error) }
+                plan = dry.plan ?? LoopPlan(axes: [])
+            } else {
+                plan = try Self.plan(for: def, state: state, context: context, globals: globals)
+            }
         } catch {
             pending.error = String(describing: error)
             await onResult(pending)
@@ -215,6 +233,37 @@ public actor RequestRunner {
             }
             var extra = plan.pathValues
             extra.merge(plan.layer(for: i)) { _, new in new }
+            var state = state
+            if perRow {
+                // A fresh `request.variables` per row, seeded with the row's data columns.
+                state = ScriptState(requestVariables: plan.dataValues(for: i), environment: context.environment, globals: globals)
+                let rowState = state
+                let rowExtra = extra
+                rowState.substitute = { [unowned rowState] text in
+                    self.resolver(state: rowState, context: context, extra: rowExtra, auth: [:]).resolve(text).text
+                }
+                let reqCtx = ScriptRequestContext(definition: def, iteration: i, templateValues: plan.templateValues(for: i))
+                var failed = false
+                for script in def.preRequestScripts {
+                    let outcome = runScript(script, context: context, request: reqCtx, response: nil, state: rowState)
+                    item.tests += outcome.tests
+                    item.console += outcome.console
+                    if let error = outcome.error {
+                        item.error = "Pre-request script failed: \(error)"
+                        item.scriptError = error
+                        failed = true
+                        break
+                    }
+                }
+                if failed {
+                    item.console = item.console.map(redactor.redact)
+                    results.append(item)
+                    await onResult(item)
+                    continue
+                }
+            }
+            var def = def
+            if !state.headerEdits.isEmpty { def.headers = ScriptState.apply(state.headerEdits, to: def.headers) }
             do {
                 // `{{$auth.token("id")}}`: acquire / refresh tokens before building.
                 let plain = resolver(state: state, context: context, extra: extra, auth: [:])
@@ -331,6 +380,10 @@ public actor RequestRunner {
                         item.scriptError = error
                         break
                     }
+                }
+                if state.stopRequested {
+                    item.stopsRun = true
+                    item.console.append(ConsoleLine(.log, "client.stopRun(): the run stops after this request"))
                 }
             } catch {
                 if Task.isCancelled { break }

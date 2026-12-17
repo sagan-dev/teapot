@@ -342,3 +342,37 @@ struct JSONValueTests {
         #expect(VariablePath.resolve("nobody", in: [vars]) == nil)
     }
 }
+
+@Suite("JSON Schema in scripts")
+struct JSONSchemaScriptTests {
+    @Test func draft07Subset() {
+        let schema = #"""
+        {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "required": ["id", "tea", "tags"],
+         "properties": {"id": {"type": "integer", "minimum": 1}, "tea": {"$ref": "#/definitions/tea"},
+                        "tags": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "uniqueItems": true},
+                        "price": {"type": "number", "exclusiveMaximum": 10, "multipleOf": 0.5}},
+         "additionalProperties": false,
+         "definitions": {"tea": {"type": "string", "enum": ["sencha", "matcha"], "minLength": 3}}}
+        """#
+        #expect(JSONSchemaCheck.validate(instanceJSON: #"{"id": 1, "tea": "sencha", "tags": ["a"], "price": 9.5}"#, schemaJSON: schema).isEmpty)
+        let problems = JSONSchemaCheck.validate(instanceJSON: #"{"id": 0, "tea": "earl", "tags": ["a", "a", "b"], "price": 10, "x": 1}"#,
+                                                schemaJSON: schema)
+        let paths = Set(problems.map(\.path))
+        #expect(paths.isSuperset(of: ["$.id", "$.tea", "$.tags", "$.price"]), "\(problems)")
+        #expect(problems.contains { $0.path == "$.x" && $0.message == "property is not allowed" })
+        #expect(JSONSchemaCheck.validate(instanceJSON: "{}", schemaJSON: "{").first?.message.contains("not valid JSON") == true)
+    }
+
+    @Test func scriptAPI() {
+        let def = HTTPFileParser().parse("GET http://h.test/").requests[0]
+        let code = """
+        const r = jsonSchema.validate({ id: "7" }, { type: "object", properties: { id: { type: "integer" } } });
+        client.log(r.valid, r.errors.length, r.error.dataPath, jsonSchema.lastError);
+        client.log(jsonSchema.validate([1, 2], { type: "array", items: { type: "number" } }).valid, jsonSchema.lastError);
+        """
+        let o = ScriptEngine().run(code, sourceName: "t.http", request: ScriptRequestContext(definition: def),
+                                   state: ScriptState(globals: GlobalVariableStore()))
+        #expect(o.error == nil)
+        #expect(o.console.map(\.text) == ["false 1 $.id $.id: expected integer, got string", "true null"])
+    }
+}
