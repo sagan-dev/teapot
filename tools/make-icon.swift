@@ -1,67 +1,103 @@
-// Renders the placeholder app icon into App/Resources/Assets.xcassets/AppIcon.appiconset.
-// Usage: swift tools/make-icon.swift [mac|ios]   (both when no argument is given)
+#!/usr/bin/env swift
+// Builds every app icon from the artwork in design/icon-source.png.
 //
-// mac: the macOS icon grid (rounded body, transparent margin), 16…1024 px.
-// ios: the same design full-bleed and opaque (no alpha channel — App Store requirement),
-//      1024 px; iPadOS applies its own mask.
+//   swift tools/make-icon.swift            # macOS sizes + iOS 1024 into AppIcon.appiconset
+//   swift tools/make-icon.swift site DIR   # web sizes (favicon, touch icon, logo) into DIR
+//
+// macOS: the artwork is clipped to the macOS squircle (824 px body on a 1024 px canvas, 100 px
+// margin) with a soft drop shadow, as in Apple's macOS icon grid. iOS: full-bleed and opaque
+// (the system applies the mask). Web: opaque squircle on a transparent canvas, no shadow.
 import AppKit
+import CoreGraphics
+import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-let out = URL(fileURLWithPath: "App/Resources/Assets.xcassets/AppIcon.appiconset")
+let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let sourceURL = root.appendingPathComponent("design/icon-source.png")
+let iconSet = root.appendingPathComponent("App/Resources/Assets.xcassets/AppIcon.appiconset")
 
-func render(_ px: Int, fullBleed: Bool = false) -> Data {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8,
-                               samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    let s = CGFloat(px)
-    // macOS icon grid: 824/1024 body with ~185 corner radius.
-    let inset = fullBleed ? 0 : s * 100 / 1024
-    let rect = NSRect(x: inset, y: inset, width: s - 2 * inset, height: s - 2 * inset)
-    let radius = fullBleed ? 0 : s * 185 / 1024
-    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    NSGradient(colors: [NSColor(srgbRed: 0.10, green: 0.55, blue: 1.0, alpha: 1),
-                        NSColor(srgbRed: 0.02, green: 0.30, blue: 0.80, alpha: 1)])!
-        .draw(in: path, angle: -90)
-
-    let para = NSMutableParagraphStyle()
-    para.alignment = .center
-    let pot = NSAttributedString(string: "🫖", attributes: [.font: NSFont.systemFont(ofSize: s * 0.40), .paragraphStyle: para])
-    pot.draw(in: NSRect(x: rect.minX, y: rect.minY + rect.height * 0.30, width: rect.width, height: rect.height * 0.55))
-    let code = NSAttributedString(string: "418", attributes: [
-        .font: NSFont.monospacedSystemFont(ofSize: s * 0.17, weight: .bold),
-        .foregroundColor: NSColor.white, .paragraphStyle: para,
-    ])
-    code.draw(in: NSRect(x: rect.minX, y: rect.minY + rect.height * 0.08, width: rect.width, height: rect.height * 0.25))
-    NSGraphicsContext.restoreGraphicsState()
-    return rep.representation(using: .png, properties: [:])!
+guard let src = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+      let artwork = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+    fatalError("Missing \(sourceURL.path)")
 }
 
-/// The PNG redrawn into an RGB context without alpha (`noneSkipLast`) and written as RGB.
-func opaque(_ png: Data) -> Data {
-    let source = CGImageSourceCreateWithData(png as CFData, nil)!
-    let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
-    let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
-                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-    ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-    let out = NSMutableData()
-    let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil)!
-    CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
-    CGImageDestinationFinalize(dest)
-    return out as Data
+func context(_ size: Int, opaque: Bool) -> CGContext {
+    let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: opaque ? CGImageAlphaInfo.noneSkipLast.rawValue
+                                           : CGImageAlphaInfo.premultipliedLast.rawValue)!
+    ctx.interpolationQuality = .high
+    return ctx
 }
 
-let which = CommandLine.arguments.dropFirst().first
-if which == nil || which == "mac" {
-    for size in [16, 32, 128, 256, 512] {
-        for scale in [1, 2] {
-            try! render(size * scale).write(to: out.appendingPathComponent("icon_\(size)@\(scale)x.png"))
-        }
+/// Continuous-corner rounded rect close to Apple's squircle (radius ≈ 22.37 % of the side).
+func squircle(_ rect: CGRect) -> CGPath {
+    CGPath(roundedRect: rect, cornerWidth: rect.width * 0.2237, cornerHeight: rect.width * 0.2237, transform: nil)
+}
+
+func write(_ image: CGImage, _ url: URL) {
+    let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, image, nil)
+    precondition(CGImageDestinationFinalize(dest), "write failed: \(url.path)")
+}
+
+/// Full-bleed opaque square (iOS).
+func fullBleed(_ size: Int) -> CGImage {
+    let ctx = context(size, opaque: true)
+    ctx.draw(artwork, in: CGRect(x: 0, y: 0, width: size, height: size))
+    return ctx.makeImage()!
+}
+
+/// macOS grid: 824/1024 body, optional shadow, transparent margin.
+func macIcon(_ size: Int, shadow: Bool) -> CGImage {
+    let s = CGFloat(size)
+    let ctx = context(size, opaque: false)
+    let inset = s * 100 / 1024
+    let body = CGRect(x: inset, y: inset + (shadow ? s * 10 / 1024 : 0), width: s - 2 * inset, height: s - 2 * inset)
+    if shadow {
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -s * 10 / 1024), blur: s * 28 / 1024,
+                      color: NSColor.black.withAlphaComponent(0.35).cgColor)
+        ctx.addPath(squircle(body))
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fillPath()
+        ctx.restoreGState()
     }
+    ctx.saveGState()
+    ctx.addPath(squircle(body))
+    ctx.clip()
+    ctx.draw(artwork, in: body)
+    ctx.restoreGState()
+    return ctx.makeImage()!
 }
-if which == nil || which == "ios" {
-    try! opaque(render(1024, fullBleed: true)).write(to: out.appendingPathComponent("icon_ios_1024.png"))
+
+/// Web: squircle filling the canvas (small sizes need every pixel).
+func webIcon(_ size: Int) -> CGImage {
+    let s = CGFloat(size)
+    let ctx = context(size, opaque: false)
+    let body = CGRect(x: 0, y: 0, width: s, height: s)
+    ctx.addPath(squircle(body))
+    ctx.clip()
+    ctx.draw(artwork, in: body)
+    return ctx.makeImage()!
 }
-print("ok")
+
+let args = CommandLine.arguments.dropFirst()
+if args.first == "site", let dir = args.dropFirst().first {
+    let out = URL(fileURLWithPath: dir)
+    try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+    write(webIcon(32), out.appendingPathComponent("favicon-32.png"))
+    write(webIcon(192), out.appendingPathComponent("icon-192.png"))
+    write(webIcon(512), out.appendingPathComponent("icon-512.png"))
+    write(fullBleed(180), out.appendingPathComponent("apple-touch-icon.png"))
+    print("web icons → \(out.path)")
+} else {
+    for (points, scale) in [(16, 1), (16, 2), (32, 1), (32, 2), (128, 1), (128, 2), (256, 1), (256, 2), (512, 1), (512, 2)] {
+        let px = points * scale
+        // Tiny sizes: no shadow, it only muddies the edge.
+        write(macIcon(px, shadow: px >= 64), iconSet.appendingPathComponent("icon_\(points)@\(scale)x.png"))
+    }
+    write(fullBleed(1024), iconSet.appendingPathComponent("icon_ios_1024.png"))
+    print("app icons → \(iconSet.path)")
+}

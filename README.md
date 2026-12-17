@@ -237,7 +237,7 @@ App/
     CompactTools.swift            read-only variables, network, schema explorer; cookies with Clear; operations
     CodeEditor.swift              UITextView editor with the same highlighting and editor commands
     Info.plist
-  Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
+  Resources/Assets.xcassets       app icon, generated from design/icon-source.png (tools/make-icon.swift)
 samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, auth.http, env files,
                                   teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml,
                                   graphql.http + graphql/ (Tea Shop schema, two federation subgraphs, a query file),
