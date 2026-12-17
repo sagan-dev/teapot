@@ -43,3 +43,10 @@ GET http://127.0.0.1:4180/realms/kettle/.well-known/openid-configuration
 # | {"authenticated": true, "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InRlYXBvdC1kZW1vIn0.eyJpc3MiOiJodHRwczovL2F1dGgudGVhc2hvcC5leGFtcGxlIiwic3ViIjoia2V0dGxlLTQyIiwiYXVkIjoidGVhLXNob3AtYXBpIiwibmFtZSI6IkVhcmwgR3JleSIsInNjb3BlIjoib3JkZXJzOnJlYWQgb3JkZXJzOndyaXRlIiwiaWF0IjoxNzk3NDAwMDAwLCJuYmYiOjE3OTc0MDAwMDAsImV4cCI6MTg5MzQ1NjAwMH0.OBd8xzLBhO-DKS03qYgZEoV9z_OUvuNPwounXLjELrc"}
 GET {{baseUrl}}/bearer
 Authorization: Bearer {{$auth.token("demo-mock")}}
+
+### Order with the mock profile (mock environment)
+# Matches getOrder in teashop.openapi.yaml: the Auth tab lists its security (oidc with the
+# orders:read scope, OR an API key) and shows which one the demo-mock token satisfies.
+GET {{baseUrl}}/orders/ord_8K2Q
+Accept: application/json
+Authorization: Bearer {{$auth.token("demo-mock")}}

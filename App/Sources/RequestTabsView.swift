@@ -106,7 +106,7 @@ struct RequestTabContent: View {
 }
 
 /// "Edit in .http": back to the Raw view, the caret on the request.
-private struct EditInHTTPButton: View {
+struct EditInHTTPButton: View {
     @Environment(Workspace.self) private var workspace
     var line: Int?
 
@@ -348,94 +348,6 @@ struct CommitTextArea: View {
             .onChange(of: value) { _, v in if !focused { draft = v } }
             .onChange(of: focused) { _, isFocused in if !isFocused, draft != value { onCommit(draft) } }
             .onDisappear { if draft != value { onCommit(draft) } }
-    }
-}
-
-// MARK: - Auth
-
-private struct AuthTab: View {
-    @Environment(Workspace.self) private var workspace
-    let file: HTTPFileDocument
-    let request: HTTPRequestDefinition
-    let ref: RequestReference
-    @State private var error: String?
-
-    var body: some View {
-        let headers = RequestForm(text: file.text, requestIndex: request.index)?.headers ?? []
-        let auth = RequestAuth(headers: headers, tags: request.tags)
-        Form {
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
-            Section {
-                if case .readOnly(let what) = auth {
-                    LabeledContent("Type", value: what)
-                    EditInHTTPButton(line: request.requestLineRange.startLine)
-                } else {
-                    Picker("Type", selection: Binding(get: { auth.kind ?? RequestAuth.Kind.none }, set: { set(Self.switching(auth, to: $0), headers) })) {
-                        ForEach(RequestAuth.Kind.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    fields(auth, headers)
-                }
-            } footer: {
-                Text(footer(auth))
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    @ViewBuilder
-    private func fields(_ auth: RequestAuth, _ headers: [RequestForm.Field]) -> some View {
-        switch auth {
-        case .none, .readOnly:
-            EmptyView()
-        case .bearer(let token):
-            LabeledContent("Token") { CommitTextField(title: "Token", value: token) { set(.bearer(token: $0), headers) } }
-        case .basic(let u, let p):
-            LabeledContent("Username") { CommitTextField(title: "Username", value: u) { set(.basic(username: $0, password: p), headers) } }
-            LabeledContent("Password") { CommitTextField(title: "Password", value: p) { set(.basic(username: u, password: $0), headers) } }
-        case .digest(let u, let p):
-            LabeledContent("Username") { CommitTextField(title: "Username", value: u) { set(.digest(username: $0, password: p), headers) } }
-            LabeledContent("Password") { CommitTextField(title: "Password", value: p) { set(.digest(username: u, password: $0), headers) } }
-        case .apiKey(let h, let v):
-            LabeledContent("Header") { CommitTextField(title: "Header", value: h) { set(.apiKey(header: $0, value: v), headers) } }
-            LabeledContent("Value") { CommitTextField(title: "Value", value: v) { set(.apiKey(header: h, value: $0), headers) } }
-        case .profile(let id):
-            Picker("Profile", selection: Binding(get: { id }, set: { set(.profile(id: $0), headers) })) {
-                ForEach(Array(Set(workspace.authStatuses.map(\.id) + [id])).sorted(), id: \.self) { Text($0).tag($0) }
-            }
-        }
-    }
-
-    private func footer(_ auth: RequestAuth) -> String {
-        switch auth {
-        case .none: "No Authorization header. Pick a type to add one."
-        case .bearer, .profile: "Written as an Authorization: Bearer header. Use {{variables}} for secrets (Variables keeps them in the private env file or the Keychain)."
-        case .basic: "Written as Authorization: Basic user password; encoded when sent."
-        case .digest: "Written as Authorization: Digest user password; the first 401 challenge is answered when sent."
-        case .apiKey: "Written as a header."
-        case .readOnly: "Set up with lines this tab does not rewrite."
-        }
-    }
-
-    /// The new auth of another type, keeping what carries over (a token stays a token).
-    static func switching(_ current: RequestAuth, to kind: RequestAuth.Kind) -> RequestAuth {
-        switch kind {
-        case .none: return .none
-        case .bearer:
-            if case .bearer = current { return current }
-            return .bearer(token: "{{token}}")
-        case .basic: return .basic(username: "{{username}}", password: "{{password}}")
-        case .digest: return .digest(username: "{{username}}", password: "{{password}}")
-        case .apiKey: return .apiKey(header: "X-API-Key", value: "{{apiKey}}")
-        case .profile: return .profile(id: "default")
-        }
-    }
-
-    private func set(_ auth: RequestAuth, _ headers: [RequestForm.Field]) {
-        let edits = auth.edits(from: headers, tags: request.tags)
-        guard !edits.isEmpty else { return }
-        error = workspace.applyForm(edits, to: ref)
     }
 }
 
