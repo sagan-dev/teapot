@@ -3,9 +3,15 @@ import Foundation
 import TeapotCore
 import UniformTypeIdentifiers
 
+/// The request pane: `.request` is the Raw view (the `.http` editor); the others are the tabs of
+/// the Tabs view (M13), named like `RequestTabs.Tab`.
 enum EditorTab: String, CaseIterable, Identifiable {
-    case request = "Request", data = "Data", tests = "Tests"
+    case request = "Request"
+    case params = "Params", headers = "Headers", body = "Body", auth = "Auth", cookies = "Cookies"
+    case jwt = "JWT", scripts = "Scripts", data = "Data", tests = "Tests"
     var id: String { rawValue }
+
+    var isRaw: Bool { self == .request }
 }
 
 /// A request of an `.http` file (results per loop row are kept per request).

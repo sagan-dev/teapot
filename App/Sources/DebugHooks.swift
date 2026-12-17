@@ -127,6 +127,10 @@ enum DebugHooks {
                 workspace.responseRaw = UserDefaults.standard.bool(forKey: "TeapotResponseRaw")
                 if UserDefaults.standard.bool(forKey: "TeapotDataTab") { workspace.editorTab = .data }
                 if UserDefaults.standard.bool(forKey: "TeapotTestsTab") { workspace.editorTab = .tests }
+                // `-TeapotShowRequestTab Headers`: the request pane's Tabs view on that tab (M13).
+                if let name = UserDefaults.standard.string(forKey: "TeapotShowRequestTab"), let tab = EditorTab(rawValue: name) {
+                    workspace.editorTab = tab
+                }
                 if UserDefaults.standard.bool(forKey: "TeapotWholeFile") { workspace.showWholeFile = true }
                 var r = r
                 if UserDefaults.standard.bool(forKey: "TeapotAddTestDemo") {

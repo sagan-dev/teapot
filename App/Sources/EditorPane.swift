@@ -27,14 +27,8 @@ struct EditorPane: View {
             .opacity(showData ? 0 : 1)
             .allowsHitTesting(!showData)
             if showData, let request {
-                Group {
-                    if workspace.editorTab == .tests {
-                        TestsTabView(file: file, request: request)
-                    } else {
-                        DataView(file: file, request: request)
-                    }
-                }
-                .background(.background)
+                RequestTabContent(file: file, request: request, tab: workspace.editorTab)
+                    .background(.background)
             }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -132,18 +126,17 @@ private struct EditorTabBar: View {
     let file: HTTPFileDocument
 
     var body: some View {
-        @Bindable var workspace = workspace
         HStack(spacing: 10) {
-            Picker("Editor", selection: $workspace.editorTab) {
-                Text("Request").tag(EditorTab.request)
-                Label(request.flatMap(DataBinding.init).map { _ in "Data · CSV" } ?? "Data", systemImage: "tablecells").tag(EditorTab.data)
-                Text("Tests").tag(EditorTab.tests)
+            rawToggle
+            if !workspace.editorTab.isRaw, let request {
+                let content = workspace.requestTabContent(request, in: file)
+                OverflowTabBar(tabs: TabBarModel.arrange(RequestTabs.tabs(content)),
+                               selection: Binding(get: { workspace.editorTab.rawValue },
+                                                  set: { workspace.editorTab = EditorTab(rawValue: $0) ?? .params }),
+                               accessibilityDetail: { id in RequestTabs.Tab(rawValue: id).flatMap { RequestTabs.countText($0, content) } })
+            } else {
+                Spacer()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .help("Data: the variables and iterations of the request. Tests: its checks and their last results")
-            Spacer()
             focusControls
         }
         .padding(.horizontal, 14)
@@ -152,6 +145,22 @@ private struct EditorTabBar: View {
 }
 
 extension EditorTabBar {
+    /// Raw (the `.http` text, the default) | Tabs (Params, Headers, Body, Auth, …), like the
+    /// response pane's Tabs | Raw.
+    var rawToggle: some View {
+        Picker("View", selection: Binding(get: { workspace.editorTab.isRaw },
+                                          set: { workspace.editorTab = $0 ? .request : workspace.lastRequestTab })) {
+            Image(systemName: "chevron.left.forwardslash.chevron.right").help("Raw: the .http text (⌥⌘1)").tag(true)
+                .accessibilityLabel("Raw")
+            Image(systemName: "list.bullet.rectangle").help("Tabs: Params, Headers, Body, Auth, …").tag(false)
+                .accessibilityLabel("Tabs")
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .disabled(request == nil)
+    }
+
     /// Focused request: "Whole File". Whole file: "Run All" (and "Focus Request" when a request
     /// row is selected).
     @ViewBuilder

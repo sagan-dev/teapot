@@ -70,6 +70,7 @@ extension Workspace {
     @discardableResult
     func applyForm(_ edits: [RequestFormEdit], to ref: RequestReference) -> String? {
         guard let found = card(ref) else { return "The request is no longer in the file." }
+        guard !isTemplates else { return "Templates are read-only. Use in This Folder or Copy to Folder to change them." }
         let (file, request) = found
         do {
             let text = try RequestFormEditor.apply(edits, toRequest: request.index, in: file.text)

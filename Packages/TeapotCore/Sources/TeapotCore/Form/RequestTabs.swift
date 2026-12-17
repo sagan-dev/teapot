@@ -196,7 +196,7 @@ public enum RequestAuth: Sendable, Hashable {
 
     public var kind: Kind? {
         switch self {
-        case .none: .none
+        case .none: Kind.none
         case .bearer: .bearer
         case .basic: .basic
         case .digest: .digest

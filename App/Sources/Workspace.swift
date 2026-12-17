@@ -223,7 +223,16 @@ final class Workspace {
 
     // Data and git (M7)
     /// Editor area of an `.http` file: the request text or its Data tab.
-    var editorTab: EditorTab = EditorTab(rawValue: UserDefaults.standard.string(forKey: "TeapotEditorTab") ?? "") ?? .request
+    var editorTab: EditorTab = EditorTab(rawValue: UserDefaults.standard.string(forKey: "TeapotEditorTab") ?? "") ?? .request {
+        didSet {
+            UserDefaults.standard.set(editorTab.rawValue, forKey: "TeapotEditorTab")
+            if !editorTab.isRaw { lastRequestTab = editorTab }
+        }
+    }
+    /// The tab the Tabs view returns to (Raw | Tabs toggle).
+    var lastRequestTab: EditorTab = EditorTab(rawValue: UserDefaults.standard.string(forKey: "TeapotRequestTab") ?? "").flatMap { $0.isRaw ? nil : $0 } ?? .params {
+        didSet { UserDefaults.standard.set(lastRequestTab.rawValue, forKey: "TeapotRequestTab") }
+    }
     /// Latest result per loop iteration of each request (kept across single-row runs).
     var rowResults: [RowKey: [Int: ExchangeResult]] = [:]
     /// The latest result of every request run in this session (the Tests tab's last run).
