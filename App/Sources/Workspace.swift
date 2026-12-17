@@ -237,6 +237,8 @@ final class Workspace {
     /// The unresolved variable whose inline "Add Variable" form is open (request bar / card).
     var inlineVariable: String?
     var responseTab: String = UserDefaults.standard.string(forKey: "TeapotResponseTab") ?? "Body"
+    /// The response pane shows the raw message instead of tabs (per window; default Tabs).
+    var responseRaw = false
     /// The request card's section (Response, Form, Data, .http).
     var cardTab: CardTab = CardTab(rawValue: UserDefaults.standard.string(forKey: "TeapotCardTab") ?? "") ?? .response
     /// A request pasted as a single cURL command (not saved until added to a file).

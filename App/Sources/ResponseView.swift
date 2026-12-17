@@ -41,7 +41,14 @@ struct ResponseView: View {
             } else if let result = workspace.selectedResult {
                 header(result)
                 Divider()
-                content(result)
+                Group {
+                    if showsRaw(result), let r = result.response {
+                        rawView(r)
+                    } else {
+                        content(result)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else if let error = workspace.runError {
                 ContentUnavailableView {
                     Label("Request failed", systemImage: "exclamationmark.triangle")
@@ -58,7 +65,9 @@ struct ResponseView: View {
                 )
             }
         }
-        .frame(minWidth: 320)
+        // Top-aligned: the status row sits under the toolbar like the request's URL bar, the
+        // content fills the rest (a short tab used to float in the middle of the column).
+        .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .overlay(alignment: .top) {
             if workspace.isRunning && !workspace.results.isEmpty {
                 ProgressView().progressViewStyle(.linear).frame(height: 2)
@@ -88,20 +97,28 @@ struct ResponseView: View {
                     .lineLimit(2)
                     .help(scriptError.description)
             }
-            HStack {
-                // Segments when they fit (wide panes), otherwise a menu: the tab bar never clips.
-                ViewThatFits(in: .horizontal) {
-                    if !compact {
-                        tabPicker(result).pickerStyle(.segmented).fixedSize()
-                    }
+            HStack(spacing: 8) {
+                if showsRaw(result) {
+                    Text("Raw response").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+                } else if compact {
+                    // iPhone: a menu, as before.
                     tabPicker(result).pickerStyle(.menu).fixedSize()
+                } else {
+                    // DevTools-style: as many tabs as fit, the rest under "»" (never a collapsed popup).
+                    OverflowTabBar(tabs: TabBarModel.arrange(tabSpecs(result)),
+                                   selection: Binding(get: { effectiveTab(result).rawValue },
+                                                      set: { tab = Tab(rawValue: $0) ?? .body }),
+                                   accessibilityDetail: { accessibilityDetail(Tab(rawValue: $0), result: result) })
                 }
                 Spacer(minLength: 0)
-                if effectiveTab(result) == .body, result.response?.isJSON == true {
+                if !showsRaw(result), effectiveTab(result) == .body, result.response?.isJSON == true {
                     Toggle("Pretty", isOn: $pretty)
                         .toggleStyle(.switch)
                         .controlSize(.mini)
                         .fixedSize()
+                }
+                if result.response != nil, result.stream == nil, result.webSocket == nil {
+                    rawToggle
                 }
             }
             // Unresolved variables are shown next to the request (request bar / card), for the
@@ -127,7 +144,7 @@ struct ResponseView: View {
             switch t {
             case .jwt: !(result.response?.jwtCandidates.isEmpty ?? true)
             case .errors: result.graphQL != nil
-            case .stream, .messages: false
+            case .stream, .messages, .raw: false
             case .events: result.response?.events != nil
             case .timeline: result.response?.timeline != nil
             default: true
@@ -229,35 +246,121 @@ struct ResponseView: View {
         .help("Credentials and secret variables are masked; the menu copies them unmasked")
     }
 
-    /// Tests and Console aggregate the whole run; Body / Headers / Raw show the selected exchange.
-    private func title(for tab: Tab, result: ExchangeResult) -> String {
+    /// Plain names; counts go to VoiceOver and the tab's own subtitle, signals to a dot.
+    private func title(for tab: Tab, result: ExchangeResult) -> String { tab.rawValue }
+
+    private func accessibilityDetail(_ tab: Tab?, result: ExchangeResult) -> String? {
         switch tab {
-        case .headers:
-            return result.response.map { "Headers \($0.headers.count)" } ?? "Headers"
+        case .headers: result.response.map { "\($0.headers.count) headers" }
+        case .cookies: result.response.map { "\($0.cookies.count) cookies" }
         case .tests:
-            let all = workspace.results.flatMap(\.tests)
-            guard !all.isEmpty else { return "Tests" }
-            let failed = all.filter { !$0.passed }.count
-            return failed == 0 ? "Tests ✓\(all.count)" : "Tests ✓\(all.count - failed) ✗\(failed)"
-        case .console:
-            let n = workspace.results.reduce(0) { $0 + $1.console.count }
-            return n == 0 ? "Console" : "Console \(n)"
-        case .jwt:
-            return "JWT \(result.response?.jwtCandidates.count ?? 0)"
-        case .errors:
-            let n = result.graphQL?.reduce(0) { $0 + $1.errors.count } ?? 0
-            return n == 0 ? "Errors" : "Errors \(n)"
-        case .stream:
-            return "Stream \(result.stream?.results.count ?? 0)"
-        case .events:
-            return "Events \(result.response?.events?.count ?? 0)"
-        case .messages:
-            return "Messages \(result.webSocket?.messages.filter { $0.direction == .sent || $0.direction == .received }.count ?? 0)"
-        case .cookies:
-            let n = (result.response?.cookies.count ?? 0)
-            return n == 0 ? "Cookies" : "Cookies \(n)"
-        default:
-            return tab.rawValue
+            {
+                let all = workspace.results.flatMap(\.tests)
+                return all.isEmpty ? "no tests" : "\(all.filter(\.passed).count) of \(all.count) passed"
+            }()
+        case .console: "\(workspace.results.reduce(0) { $0 + $1.console.count }) lines"
+        case .jwt: "\(result.response?.jwtCandidates.count ?? 0) tokens"
+        default: nil
+        }
+    }
+
+    /// The tabs with their content state (`TabBarModel`): Body, Headers, Cookies pinned; Timeline,
+    /// Tests, Console, JWT after them, those with content first. Raw is a view, not a tab.
+    private func tabSpecs(_ result: ExchangeResult) -> [TabBarModel.Tab] {
+        typealias T = TabBarModel.Tab
+        let tests = workspace.results.flatMap(\.tests)
+        let console = workspace.results.flatMap(\.console)
+        let consoleSignal: TabBarModel.Indicator? = console.contains { $0.kind != .log } ? .amber : nil
+        let testsSignal: TabBarModel.Indicator? = tests.isEmpty ? nil : tests.allSatisfy(\.passed) ? .green : .red
+        let testsTab = T(id: Tab.tests.rawValue, group: .dynamic, hasContent: !tests.isEmpty, enabledWhenEmpty: true, indicator: testsSignal)
+        let consoleTab = T(id: Tab.console.rawValue, group: .dynamic, hasContent: !console.isEmpty, indicator: consoleSignal,
+                           emptyHint: "No console output")
+        if let log = result.stream {
+            return [T(id: Tab.stream.rawValue, group: .core, hasContent: !log.results.isEmpty), consoleTab]
+        }
+        if result.webSocket != nil {
+            return [T(id: Tab.messages.rawValue, group: .core, hasContent: true), testsTab, consoleTab]
+        }
+        let r = result.response
+        let gqlErrors = result.graphQL?.reduce(0) { $0 + $1.errors.count } ?? 0
+        return [
+            T(id: Tab.body.rawValue, group: .core, hasContent: r != nil, emptyHint: "No response"),
+            T(id: Tab.events.rawValue, group: .core, hasContent: r?.events != nil, hiddenWhenEmpty: true),
+            T(id: Tab.errors.rawValue, group: .core, hasContent: gqlErrors > 0, hiddenWhenEmpty: result.graphQL == nil,
+              indicator: gqlErrors > 0 ? .red : nil, emptyHint: "No GraphQL errors"),
+            T(id: Tab.headers.rawValue, group: .core, hasContent: !(r?.headers.isEmpty ?? true), emptyHint: "No response headers"),
+            T(id: Tab.cookies.rawValue, group: .core, hasContent: !(r?.cookies.isEmpty ?? true), emptyHint: "No cookies in this response"),
+            T(id: Tab.timeline.rawValue, group: .dynamic, hasContent: r?.timeline != nil, emptyHint: "No timeline for this exchange"),
+            testsTab,
+            consoleTab,
+            T(id: Tab.jwt.rawValue, group: .dynamic, hasContent: !(r?.jwtCandidates.isEmpty ?? true), hiddenWhenEmpty: true,
+              indicator: jwtSignal(r?.jwtCandidates ?? [])),
+        ]
+    }
+
+    /// Red when a token has expired, amber when one expires within 5 minutes.
+    private func jwtSignal(_ tokens: [String]) -> TabBarModel.Indicator? {
+        let jwts = tokens.compactMap { try? JWT($0) }
+        if jwts.contains(where: { if case .expired = $0.timeValidity() { true } else { false } }) { return .red }
+        if jwts.contains(where: { ($0.expiresAt?.timeIntervalSinceNow ?? .infinity) < 300 }) { return .amber }
+        return nil
+    }
+
+    // MARK: Raw view
+
+    private func showsRaw(_ result: ExchangeResult) -> Bool {
+        workspace.responseRaw && result.response != nil && result.stream == nil && result.webSocket == nil
+    }
+
+    /// Tabs | Raw: the whole message (status line, headers, body as received) instead of tabs.
+    private var rawToggle: some View {
+        Picker("View", selection: Binding(get: { workspace.responseRaw }, set: { workspace.responseRaw = $0 })) {
+            Image(systemName: "list.bullet.rectangle").help("Tabs").tag(false)
+                .accessibilityLabel("Tabs")
+            Image(systemName: "doc.plaintext").help("Raw response (⌥⌘R)").tag(true)
+                .accessibilityLabel("Raw")
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("Tabs or the raw response (⌥⌘R)")
+        .background {
+            Button("Toggle Raw Response") { workspace.responseRaw.toggle() }
+                .keyboardShortcut("r", modifiers: [.command, .option])
+                .hidden()
+        }
+    }
+
+    @ViewBuilder
+    private func rawView(_ r: HTTPResponseRecord) -> some View {
+        VStack(spacing: 0) {
+            CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false, scrollKey: scrollKey("raw"))
+            let tests = workspace.results.flatMap(\.tests)
+            let console = workspace.results.reduce(0) { $0 + $1.console.count }
+            if !tests.isEmpty || console > 0 {
+                Divider()
+                HStack(spacing: 12) {
+                    if !tests.isEmpty {
+                        let failed = tests.filter { !$0.passed }.count
+                        Button(failed == 0 ? "\(tests.count) tests passed" : "\(failed) of \(tests.count) tests failed") {
+                            workspace.responseRaw = false
+                            tab = .tests
+                        }
+                        .foregroundStyle(failed == 0 ? .green : .red)
+                    }
+                    if console > 0 {
+                        Button("\(console) console lines") {
+                            workspace.responseRaw = false
+                            tab = .console
+                        }
+                    }
+                    Spacer()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+            }
         }
     }
 
@@ -316,6 +419,12 @@ struct ResponseView: View {
         switch [.errors, .stream, .events, .messages, .cookies, .timeline].contains(tab) ? .body : tab {
         case .headers:
             ScrollView {
+                Text(r.headers.count == 1 ? "1 header" : "\(r.headers.count) headers")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
                 let columns = [ZebraColumn(title: "Name", width: 190), ZebraColumn(title: "Value")]
                 ZebraTable(columns: columns) {
                     ForEach(Array(r.headers.enumerated()), id: \.offset) { i, h in

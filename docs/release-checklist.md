@@ -12,7 +12,7 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
 - [ ] Release binaries contain no debug hooks. `strings` finds none of these:
   - `TeapotSnapshot`, `DebugSnapshot`, `TeapotImportBase64`, `JSContextGroupSetExecutionTimeLimit`;
   - `DebugDemoRepo`, `TeapotStartMock`, `TeapotRunAll`, `TeapotDemoSchedules`;
-  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`;
+  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`;
   - `DebugMirror`, `TeapotSidebarDemo`, `TeapotRegression`.
 - [ ] `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` are the ones you mean to ship.
 
@@ -57,6 +57,7 @@ Pass when:
   - no rows overlap.
 - [ ] The editor and response fill the window at any size, with no centred band.
 - [ ] The gutter's separator line starts at line 1. Nothing is drawn through the URL bar or the Request/Data tabs.
+- [ ] Response pane: the status row sits at the top, under the toolbar, at every window size and on every tab. The tabs never collapse into a popup. Body, Headers and Cookies keep their places. Empty tabs are greyed with a tooltip. Tabs that don't fit go under "»", and the selected tab is always visible. ⌥⌘R switches between Tabs and Raw.
 - [ ] Settings ▸ Appearance: Light and Dark switch every open window, sheet and Settings at once, and the choice survives a relaunch. Check the editor colours, the JSON viewer, the timeline and the mock log. Try it with `-appearance dark` / `light` as a launch argument, not by changing the system setting.
 - [ ] With scroll bars set to Always (`-AppleShowScrollBars Always`), the Collections "+" and the counts sit left of the scroller, and "+" can be clicked.
 - [ ] Import (⇧⌘I):
