@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import TeapotGraphQLDemo
 import Testing
 @testable import TeapotCore
 
@@ -417,5 +418,39 @@ struct CodeExportTests {
         #expect(CodeExporter.generate(get, language: .go).contains("http.ErrUseLastResponse"))
         #expect(CodeExporter.generate(get, language: .kotlin).contains(#".method("GET", null)"#))
         #expect(!CodeExporter.generate(get, language: .go).contains("strings"))
+    }
+}
+
+/// `samples/essentials.http` against the in-process demo server (cookies, SSE, WebSocket).
+@Suite("Essentials sample against the demo server", .serialized)
+struct EssentialsSampleTests {
+    @Test func sampleFileRuns() async throws {
+        let server = try GraphQLDemoServer.teaShop(samples: GraphQLSamples.directory)
+        let port = try await server.start()
+        defer { server.stop() }
+        let samples = GraphQLSamples.directory.deletingLastPathComponent()
+        let text = try String(contentsOf: samples.appendingPathComponent("essentials.http"), encoding: .utf8)
+            .replacingOccurrences(of: "127.0.0.1:4000", with: "127.0.0.1:\(port)")
+        let file = HTTPFileParser().parse(text)
+        #expect(file.diagnostics.isEmpty)
+        let jar = CookieJar()
+        var context = RunContext(file: file, baseDirectory: samples, settings: ExecutionSettings(timeout: 10))
+        context.cookieJar = jar
+        let results = await RequestRunner(globals: GlobalVariableStore()).runAll(context: context)
+        #expect(results.count == 7)
+        for r in results { #expect(r.isSuccess, "\(r.requestName): \(r.error ?? "") \(r.webSocket?.error ?? "")") }
+        #expect(results.flatMap(\.tests).count == 2)
+        #expect(results.flatMap(\.tests).allSatisfy { $0.passed })
+        // Manual header overrides the jar's session cookie.
+        #expect(results[2].response?.bodyText.contains("session=manual-override") == true)
+        #expect(results[2].response?.bodyText.contains("sencha-7f3a") == false)
+        // Redirect: two hops in the timeline, the hop cookie stored.
+        #expect(results[3].response?.timeline?.hops.map(\.statusCode) == [302, 200])
+        #expect(Set(jar.all().map(\.name)) == ["session", "theme", "visited"])
+        #expect(results[5].response?.events?.count == 6)
+        #expect(results[5].response?.events?.first?.event == "brew")
+        let ws = try #require(results[6].webSocket)
+        #expect(ws.messages.filter { $0.direction == .received }.count == 3)
+        #expect(ws.messages.contains { $0.text.contains(#""echo":"{ \"tea\": \"gyokuro\", \"grams\": 4 }""#) })
     }
 }

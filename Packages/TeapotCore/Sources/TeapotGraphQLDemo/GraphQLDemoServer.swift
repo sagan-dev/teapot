@@ -7,7 +7,8 @@ import TeapotCore
 /// subscriptions over WebSocket (graphql-transport-ws and the legacy graphql-ws protocol),
 /// implemented directly on `NWListener` (RFC 6455 framing by hand, no dependencies).
 ///
-/// Endpoints: `/graphql` (Tea Shop), `/subgraphs/catalog`, `/subgraphs/reviews`.
+/// Endpoints: `/graphql` (Tea Shop), `/subgraphs/catalog`, `/subgraphs/reviews`, and
+/// `/essentials/*` for the cookie, Server-Sent Events and WebSocket samples.
 public final class GraphQLDemoServer: @unchecked Sendable {
     public struct Endpoint: Sendable {
         public var handler: GQLHTTPHandler
@@ -95,7 +96,7 @@ public final class GraphQLDemoServer: @unchecked Sendable {
         readRequest(conn, buffer: Data())
     }
 
-    private struct HTTPRequest {
+    fileprivate struct HTTPRequest {
         var method: String
         var path: String
         var headers: [String: String]
@@ -145,6 +146,7 @@ public final class GraphQLDemoServer: @unchecked Sendable {
 
     private func route(_ conn: NWConnection, _ req: HTTPRequest) {
         let path = String(req.path.split(separator: "?").first ?? "")
+        if path.hasPrefix("/essentials/") { return essentials(conn, req, path: path) }
         if req.headers["upgrade"]?.lowercased() == "websocket" {
             guard let endpoint = endpoints[path] else { return respond(conn, status: 404, body: Data()) }
             upgrade(conn, req, endpoint: endpoint)
@@ -356,4 +358,115 @@ private final class Once: @unchecked Sendable {
     private let lock = NSLock()
     private var fired = false
     func fire() -> Bool { lock.withLock { defer { fired = true }; return !fired } }
+}
+
+// MARK: - Cookies, Server-Sent Events and a WebSocket echo (samples/essentials.http)
+
+extension GraphQLDemoServer {
+    fileprivate func essentials(_ conn: NWConnection, _ req: HTTPRequest, path: String) {
+        func send(_ status: Int, _ headers: [(String, String)], _ body: Data) {
+            let reason = HTTPURLResponse.localizedString(forStatusCode: status).capitalized
+            var head = "HTTP/1.1 \(status) \(reason)\r\n"
+            for (k, v) in headers { head += "\(k): \(v)\r\n" }
+            head += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            conn.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in conn.cancel() })
+        }
+        let json = ("Content-Type", "application/json")
+        let expires = CookieDate.format(Date().addingTimeInterval(7 * 86_400))
+        switch path {
+        case "/essentials/echo" where req.headers["upgrade"]?.lowercased() == "websocket":
+            guard let key = req.headers["sec-websocket-key"] else { return send(400, [], Data()) }
+            let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+            let head = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+            let socket = EchoSocket(conn: conn, queue: queue)
+            conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in
+                socket.sendText(#"{"hello":"Tea Shop echo — every message comes back"}"#)
+                socket.read(req.rest)
+            })
+        case "/essentials/login":
+            send(200, [json,
+                       ("Set-Cookie", "session=sencha-7f3a; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600"),
+                       ("Set-Cookie", "theme=matcha; Path=/essentials; Expires=\(expires)"),
+                       ("Set-Cookie", "cart=; Path=/; Max-Age=0")],
+                 Data(#"{"user":"tea-lover","loggedIn":true}"#.utf8))
+        case "/essentials/hop":
+            send(302, [("Location", "/essentials/me"), ("Set-Cookie", "visited=yes; Path=/")], Data())
+        case "/essentials/me":
+            let cookie = req.headers["cookie"] ?? ""
+            let body = "{\"cookieHeader\":\(Self.quote(cookie))}"
+            send(200, [json], Data(body.utf8))
+        case "/essentials/events":
+            let count = Int(req.path.components(separatedBy: "count=").last.flatMap { Int($0.prefix { $0.isNumber }) }.map(String.init) ?? "5") ?? 5
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            conn.send(content: Data((head + ": the kettle is on\n\n").utf8), completion: .contentProcessed { _ in })
+            for i in 1...max(1, min(count, 50)) {
+                queue.asyncAfter(deadline: .now() + 0.4 * Double(i)) {
+                    let event = "event: brew\nid: \(i)\ndata: {\"step\":\(i),\"temperature\":\(60 + i * 5)}\n\n"
+                    let last = i == max(1, min(count, 50))
+                    conn.send(content: Data(event.utf8), completion: .contentProcessed { _ in if last { conn.cancel() } })
+                }
+            }
+        default:
+            send(404, [json], Data(#"{"error":"not found"}"#.utf8))
+        }
+    }
+
+    fileprivate static func quote(_ s: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)
+        return String(String(decoding: data, as: UTF8.self).dropFirst().dropLast())
+    }
+}
+
+/// Plain WebSocket echo (no sub-protocol): text frames come back as `{"echo": …}`.
+private final class EchoSocket: @unchecked Sendable {
+    let conn: NWConnection
+    let queue: DispatchQueue
+    var closed = false
+
+    init(conn: NWConnection, queue: DispatchQueue) {
+        self.conn = conn
+        self.queue = queue
+    }
+
+    func read(_ buffer: Data) {
+        var buf = buffer
+        while let (opcode, payload, used) = WSConnection.parseFrame(buf) {
+            buf = Data(buf.dropFirst(used))
+            switch opcode {
+            case 0x1:
+                let text = String(decoding: payload, as: UTF8.self)
+                sendText("{\"echo\":\(GraphQLDemoServer.quote(text)),\"length\":\(text.count)}")
+            case 0x8:
+                frame(0x8, payload.prefix(2))
+                closed = true
+                queue.asyncAfter(deadline: .now() + 0.2) { [conn] in conn.cancel() }
+                return
+            case 0x9: frame(0xA, payload)
+            default: break
+            }
+        }
+        guard !closed else { return }
+        let pending = buf
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [self] data, _, done, error in
+            var next = pending
+            if let data { next.append(data) }
+            if done || error != nil { closed = true; conn.cancel(); return }
+            read(next)
+        }
+    }
+
+    func sendText(_ text: String) { frame(0x1, Data(text.utf8)) }
+
+    func frame(_ opcode: UInt8, _ payload: Data) {
+        var f = Data([0x80 | opcode])
+        if payload.count < 126 {
+            f.append(UInt8(payload.count))
+        } else {
+            f.append(126)
+            f.append(UInt8((payload.count >> 8) & 0xFF))
+            f.append(UInt8(payload.count & 0xFF))
+        }
+        f.append(payload)
+        conn.send(content: f, completion: .contentProcessed { _ in })
+    }
 }

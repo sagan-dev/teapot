@@ -1,0 +1,56 @@
+# Everyday essentials: cookies, Server-Sent Events, WebSockets (JetBrains HTTP Client format).
+#
+# Start the fictional Tea Shop demo server first:
+#   cd Packages/TeapotCore && swift run teapot-graphql-demo
+#
+# Cookies go to the cookie jar of the selected environment (Tools ▸ Cookie Jar, ⌥⌘K) and are
+# sent with later requests automatically. `# @no-cookie-jar` keeps a response's cookies out.
+# Every response has a Timeline tab (DNS, connect, TLS, TTFB, download, redirects).
+
+@essHost = 127.0.0.1:4000
+
+### Log in — the server sets cookies
+GET http://{{essHost}}/essentials/login
+
+> {%
+    client.test("Session cookie", () => {
+        const session = response.cookiesByName("session")[0];
+        client.assert(session !== undefined, "session cookie missing");
+        client.assert(session.httpOnly, "session should be HttpOnly");
+        client.assert(response.cookies().length === 3, "expected 3 Set-Cookie headers");
+    });
+%}
+
+### Who am I — the jar sends the session cookie back
+GET http://{{essHost}}/essentials/me
+
+> {%
+    client.test("Cookie sent from the jar", () => {
+        client.assert(response.body.cookieHeader.includes("session=sencha-7f3a"), response.body.cookieHeader);
+    });
+%}
+
+### A manual Cookie header wins over jar cookies with the same name
+GET http://{{essHost}}/essentials/me
+Cookie: session=manual-override; extra=1
+
+### Redirect that sets a cookie on the way (see the Timeline tab for both hops)
+GET http://{{essHost}}/essentials/hop
+
+### Cookies of this response are not saved
+# @no-cookie-jar
+GET http://{{essHost}}/essentials/login
+
+### Server-Sent Events — the Events tab streams them, ⌘. stops
+GET http://{{essHost}}/essentials/events?count=6
+Accept: text/event-stream
+
+### WebSocket — scripted messages, then type into the send box (⌘. closes)
+WEBSOCKET ws://{{essHost}}/essentials/echo
+Content-Type: application/json
+
+===
+{ "tea": "sencha", "grams": 5 }
+=== wait-for-server
+=== wait-for-server
+{ "tea": "gyokuro", "grams": 4 }
