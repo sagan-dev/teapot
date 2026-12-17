@@ -117,11 +117,20 @@ public enum DataDirective {
     /// The text with the request's `# @data` line set to `path` (added after the `###`
     /// separator, replaced in place) or removed when `path` is `nil`.
     public static func setting(_ path: String?, for request: HTTPRequestDefinition, in text: String) -> String {
+        settingTag(DataBinding.tag, to: path.map(DataBinding.directiveValue(for:)), for: request, in: text)
+    }
+
+    /// `# @pre-request-per-row` (Teapot): the request's pre-request scripts run before every row.
+    public static let perRowTag = "pre-request-per-row"
+
+    /// The text with the request's `# @<tag> value` line set (`""` = a tag without value), replaced
+    /// in place or added after the `###` separator; removed when `value` is `nil`.
+    public static func settingTag(_ tag: String, to value: String?, for request: HTTPRequestDefinition, in text: String) -> String {
         var lines = text.components(separatedBy: "\n")
         let first = max(0, request.range.startLine - 1)
         let requestLine = min(lines.count, max(first, request.requestLineRange.startLine - 1))
-        let existing = (first..<requestLine).first { isDataLine(lines[$0]) }
-        let newLine = path.map { "# @\(DataBinding.tag) \(DataBinding.directiveValue(for: $0))" }
+        let existing = (first..<requestLine).first { isTagLine(lines[$0], tag: tag) }
+        let newLine = value.map { $0.isEmpty ? "# @\(tag)" : "# @\(tag) \($0)" }
 
         switch (existing, newLine) {
         case (let index?, let line?):
@@ -138,14 +147,17 @@ public enum DataDirective {
         return lines.joined(separator: "\n")
     }
 
-    /// `# @data …` or `// @data …`.
-    public static func isDataLine(_ line: String) -> Bool {
+    /// `# @<tag> …` or `// @<tag> …`.
+    public static func isTagLine(_ line: String, tag: String) -> Bool {
         let t = line.trimmingCharacters(in: .whitespaces)
         let body: Substring
         if t.hasPrefix("#") { body = t.dropFirst() } else if t.hasPrefix("//") { body = t.dropFirst(2) } else { return false }
         let b = body.trimmingCharacters(in: .whitespaces)
-        guard b.hasPrefix("@\(DataBinding.tag)") else { return false }
-        let rest = b.dropFirst(DataBinding.tag.count + 1)
+        guard b.hasPrefix("@\(tag)") else { return false }
+        let rest = b.dropFirst(tag.count + 1)
         return rest.isEmpty || rest.first?.isWhitespace == true
     }
+
+    /// `# @data …` or `// @data …`.
+    public static func isDataLine(_ line: String) -> Bool { isTagLine(line, tag: DataBinding.tag) }
 }

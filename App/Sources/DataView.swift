@@ -162,8 +162,8 @@ struct DataView: View {
         let failed = (0..<plan.count).filter { rows[$0].map { !$0.isSuccess } ?? false }
         let visible = (0..<plan.count).filter { !failedOnly || failed.contains($0) }
         let shown = Array(visible.prefix(Self.maxRows))
-        let columns = [ZebraColumn(title: "", width: 30, alignment: .center), ZebraColumn(title: "#", width: 46, alignment: .trailing)]
-            + plan.axes.map { ZebraColumn(title: $0.expression, width: 150) }
+        let columns = [ZebraColumn(title: "", width: 30, alignment: .center), ZebraColumn(title: "#", width: Self.numberWidth(plan.count), alignment: .trailing)]
+            + plan.axes.indices.map { ZebraColumn(title: plan.axes[$0].expression, width: Self.columnWidth(plan, column: $0, rows: shown)) }
             + [ZebraColumn(title: "Result", width: 190)]
         let passed = rows.values.filter(\.isSuccess).count
         return VStack(alignment: .leading, spacing: 0) {
@@ -179,6 +179,14 @@ struct DataView: View {
                     }
                 }
                 Spacer()
+                if !request.preRequestScripts.isEmpty {
+                    Toggle("Pre-request per row", isOn: Binding(
+                        get: { request.tags[DataDirective.perRowTag] != nil },
+                        set: { workspace.setPreRequestPerRow($0, for: request, in: file) }))
+                        .checkboxToggleStyle()
+                        .help("Run the pre-request script before every row (adds # @pre-request-per-row, a Teapot directive). "
+                              + "Without it the script runs once before the loop, as in the JetBrains client.")
+                }
                 Toggle("Failed only", isOn: $failedOnly)
                     .checkboxToggleStyle()
                     .disabled(failed.isEmpty && !failedOnly)
@@ -221,6 +229,16 @@ struct DataView: View {
             warnings(plan)
         }
     }
+
+    /// Width of a value column: its longest cell among the shown rows (monospaced 12 pt) or its
+    /// header, between 64 and 420 points.
+    static func columnWidth(_ plan: LoopPlan, column: Int, rows: [Int]) -> CGFloat {
+        let header = plan.axes[column].expression.count
+        let longest = rows.prefix(500).reduce(header) { max($0, plan.cell(row: $1, column: column).count) }
+        return min(420, max(64, CGFloat(longest) * 7.3 + 24))
+    }
+
+    static func numberWidth(_ count: Int) -> CGFloat { max(40, CGFloat(String(count).count) * 7.3 + 24) }
 
     private func rowView(_ row: Int, position: Int, plan: LoopPlan, columns: [ZebraColumn],
                          result: ExchangeResult?, allRows: [Int: ExchangeResult]) -> some View {

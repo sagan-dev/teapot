@@ -75,6 +75,13 @@ extension Workspace {
         dataRevision += 1
     }
 
+    /// Adds or removes `# @pre-request-per-row` (Teapot): the pre-request scripts run before every row.
+    func setPreRequestPerRow(_ on: Bool, for request: HTTPRequestDefinition, in file: HTTPFileDocument) {
+        file.text = DataDirective.settingTag(DataDirective.perRowTag, to: on ? "" : nil, for: request, in: file.text)
+        file.saveNow()
+        dataRevision += 1
+    }
+
     /// `orders.csv` next to a bound `orders.numbers` (the export the Data tab asks for), if it exists.
     func exportedCSV(for request: HTTPRequestDefinition, in file: HTTPFileDocument) -> URL? {
         guard let url = dataFileURL(request, in: file), DataBinding.isNumbersDocument(url) else { return nil }

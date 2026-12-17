@@ -459,3 +459,16 @@ struct NumbersDocumentTests {
         #expect(throws: DataSourceError.numbersDocument("Orders.numbers")) { try DataBinding(path: "./Orders.numbers").load(relativeTo: dir) }
     }
 }
+
+@Suite("Per-row directive")
+struct PerRowDirectiveTests {
+    @Test func addAndRemove() {
+        let text = "### Order\n# @data ./o.csv\nPOST http://h.test/o\n"
+        let def = HTTPFileParser().parse(text).requests[0]
+        let on = DataDirective.settingTag(DataDirective.perRowTag, to: "", for: def, in: text)
+        #expect(on == "### Order\n# @pre-request-per-row\n# @data ./o.csv\nPOST http://h.test/o\n")
+        #expect(HTTPFileParser().parse(on).requests[0].tags["pre-request-per-row"] == "")
+        let off = DataDirective.settingTag(DataDirective.perRowTag, to: nil, for: HTTPFileParser().parse(on).requests[0], in: on)
+        #expect(off == text)
+    }
+}
