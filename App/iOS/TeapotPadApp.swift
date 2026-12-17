@@ -14,6 +14,7 @@ struct TeapotPadApp: App {
         }
         .commands {
             TeapotCommands()
+            TemplatesCommands()
         }
     }
 }
@@ -83,7 +84,7 @@ private struct TeapotCommands: Commands {
             Divider()
             Button("Open Folder…") { workspace?.chooseFolder() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-            Button("Open Samples") { workspace?.openSamples() }
+            Button("Browse Templates") { workspace?.openTemplates() }
             Button("Import…") { workspace?.showImport() }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
                 .disabled(workspace?.folderURL == nil || compact)

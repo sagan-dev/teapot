@@ -29,6 +29,7 @@ struct TeapotApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .commands {
+            TemplatesCommands()
             CommandMenu("Tools") {
                 Button("Environments & Variables") { openWindow(id: "variables") }
                     .keyboardShortcut("e", modifiers: [.command, .option])
@@ -66,7 +67,7 @@ struct TeapotApp: App {
                 Divider()
                 Button("Open Folder…") { workspace.chooseFolder() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("Open Samples") { workspace.openSamples() }
+                Button("Browse Templates") { workspace.openTemplates() }
                 Button("Import…") { workspace.showImport() }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
                     .disabled(workspace.folderURL == nil)

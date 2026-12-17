@@ -11,9 +11,11 @@ enum StartSheet: Identifiable {
     case newRequest(NewRequestModel)
     case addOperation(AddOperationModel)
     case newFolder(NewFolderModel)
+    case template(TemplatePreviewModel)
 
     var id: ObjectIdentifier {
         switch self {
+        case .template(let m): ObjectIdentifier(m)
         case .newFolder(let m): ObjectIdentifier(m)
         case .newFile(let m): ObjectIdentifier(m)
         case .newAPI(let m): ObjectIdentifier(m)

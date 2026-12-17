@@ -65,6 +65,7 @@ struct SidebarView: View {
                     }
                 }
             }
+            TemplatesSection()
         }
         .listStyle(.sidebar)
         .compactSidebarRows()

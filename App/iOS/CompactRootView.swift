@@ -55,7 +55,7 @@ struct CompactHomeView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Menu("Folder", systemImage: "folder") {
                     Button("Open Folder…", systemImage: "folder") { workspace.chooseFolder() }
-                    Button("Open Samples", systemImage: "cup.and.saucer") { workspace.openSamples() }
+                    Button("Browse Templates", systemImage: "square.grid.2x2") { workspace.openTemplates() }
                     Button("Reload Folder", systemImage: "arrow.clockwise") { workspace.reload() }
                         .disabled(workspace.folderURL == nil)
                 }

@@ -13,6 +13,7 @@ struct EditorPane: View {
         let request = workspace.currentRequest
         let showData = workspace.editorTab != .request && request != nil
         VStack(spacing: 0) {
+            TemplatesReadOnlyBar()
             RequestBar(file: file)
             if let request {
                 UnresolvedVariablesBar(file: file, request: request) { workspace.runAtCursor() }
@@ -76,6 +77,7 @@ struct EditorPane: View {
                 }
             ),
             mode: .http,
+            isEditable: !workspace.isTemplates,
             requestLines: file.parsed.requests.compactMap { toLocal($0.requestLineRange.startLine) },
             firstLineNumber: block?.firstLine ?? 1,
             revealLine: workspace.revealRequest.flatMap { r in toLocal(r.line).map { (line: $0, token: r.token) } },

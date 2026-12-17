@@ -98,7 +98,7 @@ final class Workspace {
     /// "Removed … – Undo" at the bottom of the window (⌘Z while it shows).
     var undoToast: UndoToast?
     /// Collapsed sidebar sections ("collections", "files", "history"), per device.
-    var collapsedSections: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "TeapotCollapsedSections") ?? []) {
+    var collapsedSections: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "TeapotCollapsedSections") ?? ["templates"]) {
         didSet { UserDefaults.standard.set(Array(collapsedSections).sorted(), forKey: "TeapotCollapsedSections") }
     }
     var selectedFileURL: URL? {
@@ -186,6 +186,9 @@ final class Workspace {
     var deviceCode: (profile: String, device: DeviceAuthorization)?
     /// A silent refresh failed: "Session expired – Sign in again".
     var expiredSession: String?
+    @ObservationIgnored var templateCatalog: [TemplateInfo]?
+    /// Files the user changed in the Samples copy of 1.0 (the one-time "Save…" banner).
+    var editedSamples: [String] = []
     /// Collections whose "Set up sign-in" banner was dismissed (this run).
     var dismissedAuthBanners: Set<String> = []
     @ObservationIgnored var proactiveRefreshTask: Task<Void, Never>?
@@ -389,16 +392,22 @@ final class Workspace {
 
     func restore() {
         if UserDefaults.standard.bool(forKey: "TeapotOpenSamples") {
-            openSamples()
+            openTemplates()
             return
         }
-        guard let data = UserDefaults.standard.data(forKey: Keys.bookmark) else { return }
+        guard let data = UserDefaults.standard.data(forKey: Keys.bookmark) else { checkSamplesMigration(); return }
         var stale = false
         guard let url = try? URL(resolvingBookmarkData: data, options: Self.bookmarkOptions, relativeTo: nil, bookmarkDataIsStale: &stale) else {
             UserDefaults.standard.removeObject(forKey: Keys.bookmark)
+            checkSamplesMigration()
             return
         }
-        open(folder: url, saveBookmark: stale)
+        if url.standardizedFileURL.path == Self.templatesFolder.standardizedFileURL.path {
+            openTemplates()   // refreshed from the app bundle
+        } else {
+            open(folder: url, saveBookmark: stale)
+        }
+        checkSamplesMigration()
     }
 
     /// Security-scoped bookmarks: explicit on macOS (App Sandbox), implicit on iPadOS (URLs
@@ -419,43 +428,10 @@ final class Workspace {
         }
     }
 
-    /// Copies the bundled samples into the app container (so they are editable) and opens them.
-    func openSamples() {
-        guard let bundled = Bundle.main.url(forResource: "samples", withExtension: nil) else { return }
-        let fm = FileManager.default
-        let target = URL.applicationSupportDirectory.appendingPathComponent("Samples", isDirectory: true)
-        try? fm.createDirectory(at: target, withIntermediateDirectories: true)
-        // Copy files that are missing (new samples), never overwrite the user's edits.
-        for name in (try? fm.contentsOfDirectory(atPath: bundled.path)) ?? [] {
-            let dest = target.appendingPathComponent(name)
-            if !fm.fileExists(atPath: dest.path) {
-                try? fm.copyItem(at: bundled.appendingPathComponent(name), to: dest)
-            }
-        }
-        // Folders copied by an earlier version miss new files in subfolders (`.teapot/…`).
-        copyMissing(from: bundled, to: target)
-        open(folder: target, saveBookmark: true)
-        prepareSampleMockEnvironment()
-    }
-
-    private func copyMissing(from source: URL, to target: URL) {
-        let fm = FileManager.default
-        for name in (try? fm.contentsOfDirectory(atPath: source.path)) ?? [] {
-            let from = source.appendingPathComponent(name), to = target.appendingPathComponent(name)
-            var isDirectory: ObjCBool = false
-            fm.fileExists(atPath: from.path, isDirectory: &isDirectory)
-            if !fm.fileExists(atPath: to.path) {
-                try? fm.copyItem(at: from, to: to)
-            } else if isDirectory.boolValue {
-                copyMissing(from: from, to: to)
-            }
-        }
-    }
-
     /// The Kettle and Tea Shop collections of the samples have no public server: they run against
     /// the built-in mock server (`mock` environment, `baseUrl` = 127.0.0.1:4180). Samples copied
     /// by 1.0 get the environment added (one member, the rest of the file untouched). On iOS —
-    /// without the Mac's demo server — Open Samples selects it and starts the mock server; on the
+    /// without the Mac's demo server — the templates select it and starts the mock server; on the
     /// Mac the selection stays and the operation shows a Start hint while the mock is stopped.
     func prepareSampleMockEnvironment() {
         let base = "http://127.0.0.1:\(mock.port)"

@@ -80,7 +80,7 @@ struct PadContentView: View {
                 Divider()
                 Button("Import…", systemImage: "square.and.arrow.down") { workspace.showImport() }
                     .disabled(workspace.folderURL == nil)
-                Button("Open Samples", systemImage: "cup.and.saucer") { workspace.openSamples() }
+                Button("Browse Templates", systemImage: "square.grid.2x2") { workspace.openTemplates() }
                 Button("Reload Folder", systemImage: "arrow.clockwise") { workspace.reload() }
                 Button("Settings", systemImage: "gearshape") { workspace.presentedTool = PadTool(id: "settings") }
             }

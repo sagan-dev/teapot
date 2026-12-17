@@ -58,7 +58,14 @@ signed and need no provisioning profile. Switch to an Apple Development /
 Developer ID identity when distributing.
 
 On first launch choose **Open Folder…** (any folder with `.http` files) or
-**Open Samples** (copies `samples/` into the app container so it is editable).
+**Browse Templates**: the runnable examples of `samples/`, read-only (they run from a private
+copy that is refreshed from the app on every open). The sidebar lists the templates under any
+opened folder too (collapsed; hide them with × or View ▸ Show Templates). A click shows a
+template; **Use in This Folder** / **Copy to Folder…** copy the `.http` file (renamed `name 2.http`
+on a collision) with the files it references, and add the environments, variables and auth
+profiles it needs to `http-client.env.json` (only what is missing; never private values or
+secrets), with Undo. Samples copied and edited by 1.0 are offered once: **Save Edited
+Samples…** moves the old copy to a folder of yours.
 
 Debug launch arguments (used for screenshots):
 `-TeapotOpenSamples YES` opens the samples, `-TeapotAutoRun <name>` runs the

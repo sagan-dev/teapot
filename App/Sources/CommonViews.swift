@@ -64,7 +64,7 @@ struct WelcomeView: View {
                 HStack(spacing: 12) {
                     Button("Open Folder…", systemImage: "folder") { workspace.chooseFolder() }
                         .buttonStyle(.glassProminent)
-                    Button("Open Samples", systemImage: "cup.and.saucer") { workspace.openSamples() }
+                    Button("Browse Templates", systemImage: "square.grid.2x2") { workspace.openTemplates() }
                         .buttonStyle(.glass)
                 }
                 .controlSize(.large)
@@ -102,6 +102,7 @@ struct SettingsView: View {
     @AppStorage("requestTimeout") private var timeout = 30.0
     @AppStorage("maskCookieValues") private var maskCookieValues = true
     @AppStorage(APICollection.refreshOnOpenKey) private var refreshCollectionsOnOpen = true
+    @AppStorage(Workspace.showTemplatesKey) private var showTemplates = true
 
     var body: some View {
         #if os(macOS)
@@ -134,6 +135,7 @@ struct SettingsView: View {
 
     @ViewBuilder
     private var requests: some View {
+        Toggle("Show Templates in the sidebar", isOn: $showTemplates)
         Toggle("Refresh collections added by URL when a folder opens", isOn: $refreshCollectionsOnOpen)
         Text("Off: the cached copy in .teapot/cache/ is used until you choose Refresh.")
             .font(.caption).foregroundStyle(.secondary)

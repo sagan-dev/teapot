@@ -18,6 +18,7 @@ private struct StartSheetsModifier: ViewModifier {
                 case .newFile(let m): NewFileSheet(model: m)
                 case .newRequest(let m): NewRequestSheet(model: m)
                 case .newFolder(let m): NewFolderSheet(model: m)
+                case .template(let m): TemplatePreviewSheet(model: m)
                 case .newAPI, .findOpenAPI, .addOperation:
                     ContentUnavailableView("Coming soon", systemImage: "hammer",
                                            description: Text("This part of Start an API from zero is not finished yet."))
