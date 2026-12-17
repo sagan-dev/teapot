@@ -37,7 +37,7 @@ extension Workspace {
     func outgoingJWTs(_ request: HTTPRequestDefinition, in file: HTTPFileDocument) -> [OutgoingJWT] {
         guard let form = RequestForm(text: file.text, requestIndex: request.index) else { return [] }
         let r = resolver
-        let headers = form.headers.map { (name: r.resolve($0.name).text, value: r.resolve($0.value).text) }
+        let headers = form.headers.map { (name: r.resolve($0.name).text, value: r.resolve(knownAuthTokens(in: $0.value)).text) }
         let query = form.query.map { (name: r.resolve($0.name).text, value: r.resolve($0.value).text) }
         let body: String? = switch form.body {
         case .json(let fields): r.resolve("{" + fields.map { SpecValue.quote($0.name) + ":" + $0.rawValue }.joined(separator: ",") + "}").text
@@ -45,6 +45,27 @@ extension Workspace {
         case .none, .form, .readOnly: nil
         }
         return OutgoingJWT.find(headers: headers, query: query, body: body)
+    }
+}
+
+extension Workspace {
+    /// `{{$auth.token("id")}}` / `{{$auth.idToken("id")}}` replaced by the profile's current
+    /// token (signed in, or a Mock profile's), without signing in; others are left as written.
+    func knownAuthTokens(in value: String) -> String {
+        guard value.contains("$auth."),
+              let re = try? NSRegularExpression(pattern: #"\{\{\s*\$auth\.(token|idToken)\(\s*["']([^"']+)["']\s*\)\s*\}\}"#) else { return value }
+        let ns = value as NSString
+        var out = value
+        for m in re.matches(in: value, range: NSRange(location: 0, length: ns.length)).reversed() {
+            let isID = ns.substring(with: m.range(at: 1)) == "idToken"
+            let id = ns.substring(with: m.range(at: 2))
+            guard let status = authStatuses.first(where: { $0.id == id }) else { continue }
+            let c = status.config
+            let token = isID ? (status.token?.idToken ?? c.mockIDToken ?? c.mockToken) : (status.token?.accessToken ?? c.mockToken ?? c.mockIDToken)
+            guard let token, let range = Range(m.range, in: out) else { continue }
+            out.replaceSubrange(range, with: token)
+        }
+        return out
     }
 }
 
@@ -271,6 +292,7 @@ private struct AddPairRow: View {
                 .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 .accessibilityLabel(title)
         }
+        .labelsHidden()
     }
 
     private func commit() {

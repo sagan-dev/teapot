@@ -33,3 +33,13 @@ Authorization: Bearer {{$auth.idToken("tea-shop")}}
 # |  "code_challenge_methods_supported": ["S256"],
 # |  "grant_types_supported": ["authorization_code", "refresh_token"]}
 GET http://127.0.0.1:4180/realms/kettle/.well-known/openid-configuration
+
+### Mock profile on the mock server (mock environment)
+# The same fictional token, sent as a Bearer and answered by the mock server (⌥⌘M): the JWT
+# tab shows it on both sides.
+# @mock 200
+# | Content-Type: application/json
+# |
+# | {"authenticated": true, "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InRlYXBvdC1kZW1vIn0.eyJpc3MiOiJodHRwczovL2F1dGgudGVhc2hvcC5leGFtcGxlIiwic3ViIjoia2V0dGxlLTQyIiwiYXVkIjoidGVhLXNob3AtYXBpIiwibmFtZSI6IkVhcmwgR3JleSIsInNjb3BlIjoib3JkZXJzOnJlYWQgb3JkZXJzOndyaXRlIiwiaWF0IjoxNzk3NDAwMDAwLCJuYmYiOjE3OTc0MDAwMDAsImV4cCI6MTg5MzQ1NjAwMH0.OBd8xzLBhO-DKS03qYgZEoV9z_OUvuNPwounXLjELrc"}
+GET {{baseUrl}}/bearer
+Authorization: Bearer {{$auth.token("demo-mock")}}

@@ -68,6 +68,7 @@ struct NewAPISheet: View {
                     .disabled(model.environments.count == 1)
                     .accessibilityLabel("Remove \(row.name)")
                 }
+                .labelsHidden()
             }
             Button("Add Environment", systemImage: "plus") {
                 model.environments.append(.init(name: "", url: ""))

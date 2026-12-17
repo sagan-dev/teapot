@@ -142,6 +142,33 @@ enum DebugHooks {
                 for _ in 0..<100 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
             }
             try? await Task.sleep(for: .milliseconds(600))
+            // `-TeapotStartSheet newAPI | addOperation | <URL>`: a Start sheet for screenshots
+            // (a URL opens Find OpenAPI and starts the search).
+            if let sheet = UserDefaults.standard.string(forKey: "TeapotStartSheet") {
+                switch sheet {
+                case "newAPI":
+                    let model = NewAPIModel(workspace: workspace)
+                    model.name = "Kettle Fleet"
+                    model.environments = [.init(name: "dev", url: "http://127.0.0.1:8080"), .init(name: "staging", url: "https://staging.kettle.example")]
+                    model.authKind = .bearer
+                    model.token = "{{token}}"
+                    model.createOpenAPI = true
+                    workspace.startSheet = .newAPI(model)
+                case "addOperation":
+                    if let c = workspace.collections.first(where: { if case .file = $0.source { $0.document != nil } else { false } }) {
+                        workspace.presentAddOperation(to: c, tag: "kettles")
+                        if case .addOperation(let m)? = workspace.startSheet {
+                            m.method = "POST"
+                            m.path = "/kettles/{id}/descale"
+                            m.summary = "Descale a kettle"
+                            m.responseExample = #"{"id": "k-42", "status": "descaling"}"#
+                        }
+                    }
+                default:
+                    workspace.presentFindOpenAPI(sheet, autoStart: true)
+                }
+                try? await Task.sleep(for: .seconds(3))
+            }
             log("done")
             return
         }
