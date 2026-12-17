@@ -47,6 +47,20 @@ Pass when:
 - [ ] `GET /kettles → 200`, `GET /teas → 200` and the `mock.http` request answer.
 - [ ] The run ends with `done`.
 
+### Memory
+
+`-TeapotRegression soak` sends `mock.http` to the mock server until 500 requests have gone out, and logs the footprint every 60 requests. The app then stays open so `leaks` can run against it.
+
+```sh
+"…/Debug/418 Teapot.app/Contents/MacOS/418 Teapot" -TeapotRegression soak 2>&1 | grep TPREG &
+# after "TPREG done":
+leaks <pid> | grep "leaks for"
+```
+
+- [ ] `0 leaks for 0 total leaked bytes`.
+- [ ] The footprint levels off after the first ~150 requests instead of growing with every round.
+- [ ] Release build, Samples open, 10 s after launch: `footprint <pid>` under 80 MB on macOS. About 20 s after launch AppKit adds ~20 MB (the window snapshot for state restoration), which is expected.
+
 ## 3. Look at it (each platform)
 
 ### macOS
