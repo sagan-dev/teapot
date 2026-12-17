@@ -406,7 +406,7 @@ struct MockSampleTests {
         var problems: [MockRouteBuilder.Problem] = []
         var routes = MockRouteBuilder.routes(file: file, text: text, relativePath: "mock.http", baseDirectory: Self.samples, problems: &problems)
         #expect(problems.isEmpty)
-        #expect(routes.map { "\($0.method) \($0.pattern.template)" } == ["GET /teas", "POST /coffee", "GET /teas/99"])
+        #expect(routes.map { "\($0.method) \($0.pattern.template)" } == ["GET /teas", "POST /coffee", "GET /teas/99", "GET /teapot.html"])
         let spec = try OpenAPIParser().parse(fileAt: Self.samples.appendingPathComponent("teashop.openapi.yaml"))
         routes += MockRouteBuilder.routes(openAPI: spec, collection: "Tea Shop")
         let router = MockRouter(routes: routes)
@@ -415,6 +415,9 @@ struct MockSampleTests {
         #expect(teas.response.status == 200)
         #expect(try SpecValue.parseJSON(teas.response.bodyText).array?.count == 3)
         #expect(router.respond(to: MockRequest(method: "POST", target: "/coffee")).response.status == 418)
+        let page = router.respond(to: MockRequest(method: "GET", target: "/teapot.html"))
+        #expect(page.response.contentType == "text/html; charset=utf-8")
+        #expect(MarkupFormatter.format(page.response.bodyText)?.contains("\n    <title>418 I'm a teapot</title>\n") == true)
         let missing = router.respond(to: MockRequest(method: "GET", target: "/teas/99"))
         #expect(missing.response.status == 404)
         #expect(try SpecValue.parseJSON(missing.response.bodyText)["title"]?.string == "Tea not found")

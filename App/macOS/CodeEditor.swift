@@ -12,7 +12,7 @@ import TeapotCore
 /// first-class in AppKit and still awkward/expensive through TextEditor.
 
 struct CodeEditor: NSViewRepresentable {
-    enum Mode { case http, json, plain }
+    enum Mode { case http, json, markup, plain }
 
     @Binding var text: String
     var mode: Mode = .http
@@ -389,6 +389,7 @@ struct CodeEditor: NSViewRepresentable {
             let tokens: [SyntaxToken] = switch parent.mode {
             case .http: SyntaxHighlighter.tokens(for: text)
             case .json: SyntaxHighlighter.jsonTokens(for: text)
+            case .markup: MarkupFormatter.highlight(text)
             case .plain: []
             }
             for t in tokens where NSMaxRange(t.range) <= storage.length {

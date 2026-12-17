@@ -89,6 +89,13 @@ enum Theme {
         case .gqlLiteral: dynamic(light: 0x5F3DC4, dark: 0xB197FC)
         case .gqlComment: comment
         case .gqlPunctuation: dynamic(light: 0x868E96, dark: 0x909296)
+        case .markupTag: dynamic(light: 0x1971C2, dark: 0x74C0FC)
+        case .markupAttribute: dynamic(light: 0x9C36B5, dark: 0xDA77F2)
+        case .markupValue: jsonString
+        case .markupComment: comment
+        case .markupDeclaration: dynamic(light: 0x868E96, dark: 0x909296)
+        case .markupEntity: dynamic(light: 0xE8590C, dark: 0xFFA94D)
+        case .markupPunctuation: dynamic(light: 0x868E96, dark: 0x909296)
         }
     }
 

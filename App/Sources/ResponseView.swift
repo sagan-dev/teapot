@@ -114,7 +114,9 @@ struct ResponseView: View {
                                    accessibilityDetail: { accessibilityDetail(Tab(rawValue: $0), result: result) })
                 }
                 Spacer(minLength: 0)
-                if !showsRaw(result), effectiveTab(result) == .body, result.response?.isJSON == true {
+                if !showsRaw(result), effectiveTab(result) == .body, let response = result.response,
+                   response.isJSON || FormURLEncoded.isFormURLEncoded(response.contentType)
+                    || MarkupFormatter.dialect(contentType: response.contentType, body: String(decoding: response.body.prefix(512), as: UTF8.self)) != nil {
                     Toggle("Pretty", isOn: $pretty)
                         .toggleStyle(.switch)
                         .controlSize(.mini)
@@ -501,7 +503,11 @@ struct ResponseView: View {
         case .raw:
             CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false, scrollKey: scrollKey("raw"))
         default:
-            if r.isJSON, pretty, let formatted = JSONFormatter.prettyPrint(r.body) {
+            if !r.isJSON, !r.body.isEmpty, let dialect = MarkupFormatter.dialect(contentType: r.contentType, body: String(decoding: r.body.prefix(512), as: UTF8.self)) {
+                MarkupBodyView(response: r, dialect: dialect, pretty: pretty, scrollKey: scrollKey("markup"))
+            } else if !r.isJSON, pretty, FormURLEncoded.isFormURLEncoded(r.contentType) {
+                FormBodyTable(body: r.bodyText)
+            } else if r.isJSON, pretty, let formatted = JSONFormatter.prettyPrint(r.body) {
                 CodeEditor(text: .constant(formatted), mode: .json, isEditable: false, onInspectJWT: inspect,
                            contextActions: jsonActions(formatted), scrollKey: scrollKey("pretty"))
             } else if r.body.isEmpty {

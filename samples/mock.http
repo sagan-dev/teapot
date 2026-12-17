@@ -44,3 +44,11 @@ Accept: application/json
 
 ### Not documented anywhere: the mock answers 404 and lists its routes
 GET {{mockHost}}/kombucha
+
+### A teapot page (HTML: Pretty and Preview)
+# @mock 200
+# | Content-Type: text/html; charset=utf-8
+# |
+# | <!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>418 I'm a teapot</title><style>body{font:16px -apple-system,sans-serif;margin:2em}h1{color:#c2255c}</style></head><body><h1>418 I'm a teapot</h1><p>The requested entity body is <em>short and stout</em>.</p><ul><li>Tip me over</li><li>Pour me out</li></ul><p><a href="https://www.rfc-editor.org/rfc/rfc2324">RFC 2324</a> &middot; <a href="https://www.rfc-editor.org/rfc/rfc7168">RFC 7168</a></p><script>document.body.innerHTML = "scripts never run in the preview"</script></body></html>
+GET {{mockHost}}/teapot.html
+Accept: text/html

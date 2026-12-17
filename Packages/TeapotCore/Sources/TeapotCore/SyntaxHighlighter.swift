@@ -12,6 +12,8 @@ public struct SyntaxToken: Hashable, Sendable {
         case scriptDelimiter, script, filePath
         // GraphQL (GRAPHQL request bodies, .graphql files)
         case gqlKeyword, gqlType, gqlField, gqlArgument, gqlVariable, gqlDirective, gqlString, gqlNumber, gqlLiteral, gqlComment, gqlPunctuation
+        // HTML / XML response bodies
+        case markupTag, markupAttribute, markupValue, markupComment, markupDeclaration, markupEntity, markupPunctuation
     }
 
     public var kind: Kind
