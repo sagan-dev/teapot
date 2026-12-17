@@ -2,7 +2,8 @@ import SwiftUI
 import TeapotCore
 
 extension View {
-    /// Presents `workspace.startSheet` (New HTTP File, New Request, New Folder).
+    /// Presents `workspace.startSheet` (New HTTP File, New Request, New Folder, New API, Find OpenAPI,
+    /// Add Operation, a template preview).
     func startSheets(_ workspace: Workspace) -> some View {
         modifier(StartSheetsModifier(workspace: workspace))
     }
@@ -19,10 +20,9 @@ private struct StartSheetsModifier: ViewModifier {
                 case .newRequest(let m): NewRequestSheet(model: m)
                 case .newFolder(let m): NewFolderSheet(model: m)
                 case .template(let m): TemplatePreviewSheet(model: m)
-                case .newAPI, .findOpenAPI, .addOperation:
-                    ContentUnavailableView("Coming soon", systemImage: "hammer",
-                                           description: Text("This part of Start an API from zero is not finished yet."))
-                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { workspace.startSheet = nil } } }
+                case .newAPI(let m): NewAPISheet(model: m)
+                case .findOpenAPI(let m): FindOpenAPISheet(model: m)
+                case .addOperation(let m): AddOperationSheet(model: m)
                 }
             }
             .environment(workspace)

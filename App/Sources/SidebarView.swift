@@ -198,6 +198,9 @@ struct SidebarView: View {
                 Text("Collections")
                 Spacer()
                 Menu {
+                    Button("New API…", systemImage: "sparkles") { workspace.presentNewAPI() }
+                    Button("Find OpenAPI…", systemImage: "magnifyingglass") { workspace.presentFindOpenAPI() }
+                    Divider()
                     Button("Add Spec File…") { workspace.addSpecFile() }
                     Button("Add from URL…") { addingURL = true }
                     Divider()
@@ -505,6 +508,9 @@ private struct CollectionOutlineRow: View {
                 Divider()
             }
             Button("Refresh", systemImage: "arrow.clockwise") { workspace.refreshCollection(collection) }
+            if case .file = collection.source, collection.document != nil {
+                Button("Add Operation…", systemImage: "plus.square") { workspace.presentAddOperation(to: collection) }
+            }
             if case .file(let url) = collection.source, Platform.canReveal {
                 Button("Show in Finder") { Platform.reveal([url]) }
             }

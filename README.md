@@ -1376,6 +1376,20 @@ file keeps its layout.
 - Fixes from the iPad 1.0 build (response header, `/private` paths, variables sheet, samples on
   the mock server, compact list density).
 
+## Done in M12
+
+- **Start an API from zero.** Each of these is in the HTTP Files "+" menu, the Collections "+" menu, File ▸ New or the context menu of a collection:
+  - **New Request** (⌘T): from a URL or a pasted cURL command, with `{{variable}}` and path completion.
+  - **New HTTP File** (⌘N) and **New Folder**.
+  - **New API…**: a `.http` file, environments with a URL variable, authentication (Bearer, Basic, API key, OAuth 2) with its secrets in the private env file or the Keychain, and optionally an empty OpenAPI spec. Every file it creates or changes is listed before Create.
+  - **Find OpenAPI…**: from a docs page, base URL or spec URL to the spec, then Add by URL or Save to Folder. See [docs/openapi-discovery.md](docs/openapi-discovery.md).
+  - **Add Operation…**: method, path, tag and JSON examples written into a spec file, with the rest of the file kept as it is.
+- **Templates** replace Open Samples: read-only, runnable, with Use in This Folder / Copy to Folder.
+- **HTML / XML responses**: Pretty with highlighting and a sandboxed Preview (no scripts, network or cookies).
+- **OpenID Connect setup** from the issuer's discovery document (Keycloak preset).
+
+![New OpenID Connect profile from a discovery document](docs/m13-oidc-signin.png)
+
 ## Not done yet / known limitations
 
 - iPhone (M11):
