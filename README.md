@@ -1,6 +1,6 @@
 # 418 Teapot
 
-A native HTTP client for macOS (iPadOS later) that speaks the JetBrains HTTP Client
+A native HTTP client for macOS and iPadOS that speaks the JetBrains HTTP Client
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
@@ -8,7 +8,7 @@ locks them into a database.
 
 ## Requirements
 
-- macOS 26 or later (Liquid Glass UI, no back-deployment), iPadOS 26 later
+- macOS 26 or later (Liquid Glass UI, no back-deployment); iPadOS 26 or later for the iPad app (iPad only)
 - Xcode 26+ (built with Xcode 27.2 / Swift 6.4), Swift 6 language mode, strict concurrency
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) — the `.xcodeproj` is generated, not committed
 
@@ -39,6 +39,15 @@ open ".build-dd/xc/Build/Products/Debug/418 Teapot.app"
 
 Or open `Teapot.xcodeproj` in Xcode and press ⌘R.
 
+```sh
+# iPad app (Simulator; scheme TeapotPad, same bundle id dev.sagan.teapot as the Mac app)
+xcodebuild -project Teapot.xcodeproj -scheme TeapotPad -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath .build-dd/xc \
+  CODE_SIGNING_ALLOWED=NO build
+xcrun simctl install <ipad-udid> ".build-dd/xc/Build/Products/Debug-iphonesimulator/418 Teapot.app"
+xcrun simctl launch <ipad-udid> dev.sagan.teapot -TeapotOpenSamples YES
+```
+
 Signing: the project uses automatic signing with team `7B8BP7RMGN`, but
 `CODE_SIGN_IDENTITY = "-"` ("Sign to Run Locally"), so local builds are ad-hoc
 signed and need no provisioning profile. Switch to an Apple Development /
@@ -54,10 +63,13 @@ a response tab, `-TeapotOpenOperation placeOrder` opens an OpenAPI operation by
 operationId (with `-TeapotOperationTab Form|.http|…`, `-TeapotFillExample YES`,
 `-TeapotSendOperation YES`), `-TeapotSearch "post"` prefills the sidebar search,
 `-TeapotOpenWindow schema` opens the Schema Explorer (with `-TeapotExplorerType Tea`),
-`-TeapotEditorTab Data` opens the Data tab.
+`-TeapotEditorTab Data` opens the Data tab, `-TeapotOpenWindow mock` opens the Mock Server
+(a sheet on iPad). These work on iPad too.
 Debug builds only: `-TeapotSnapshot <name>` writes PNGs of the open windows to the app
 container's `tmp` folder and quits (`-TeapotSnapshotDelay <s>`); `-TeapotDemoRepo YES` builds a
-fictional git repository in the container's `tmp` folder and opens it.
+fictional git repository in the container's `tmp` folder and opens it; `-TeapotStartMock YES` starts
+the mock server before `-TeapotAutoRun`, and `-TeapotRunAll YES` then runs the whole file (both
+apps). The iPad screenshots are taken with `xcrun simctl io <udid> screenshot`.
 The snapshots are drawn with `cacheDisplay` inside the app (no screen-recording permission), which
 cannot draw Liquid Glass surfaces and the main window's list rows: the sidebar, the iterations list
 and the status pill come out empty although they render normally on screen.
@@ -65,7 +77,8 @@ and the status pill come out empty although they render normally on screen.
 ## Layout
 
 ```
-project.yml                       XcodeGen spec (app target "418 Teapot", bundle id dev.sagan.teapot)
+project.yml                       XcodeGen spec: targets Teapot (macOS) and TeapotPad (iPadOS), both "418 Teapot",
+                                  bundle id dev.sagan.teapot (universal purchase)
 Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS 26)
   Sources/TeapotCore/
     Models.swift                  HTTPFile, HTTPRequestDefinition, BodyPart, RequestScript, SourceRange
@@ -141,6 +154,11 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
       GitDiff.swift               unified diff parser, untracked files as additions
       GitSafety.swift             secret files (private env, cookies, keys), secret patterns, .gitignore edits
       GitClient.swift             runs the system git (macOS): status, diff, stage / unstage, commit
+    Mock/
+      MockRoute.swift             mock responses, path patterns ({{var}} / {param} / partial segments), routes
+      MockRouteBuilder.swift      routes from `# @mock` / `<>` response files of .http files and from OpenAPI
+      MockRouter.swift            matching (specificity, Prefer: code / example), OpenAPI example / schema answers, CORS
+      MockServer.swift            NWListener HTTP/1.1 server on 127.0.0.1 with a request log
     Import/
       HTTPWriter.swift            imported requests → .http text
       CurlImporter.swift          cURL (bash / cmd quoting) → request
@@ -150,13 +168,16 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
   Sources/teapot-graphql-demo/    `swift run teapot-graphql-demo [port]`
   Tests/TeapotCoreTests/          Swift Testing suites + local NWListener test servers
 App/
-  Sources/                        SwiftUI macOS app
-    TeapotApp.swift               scene, menus (⌘↩ run, ⇧⌘O open folder), Settings
+  Sources/                        SwiftUI views and models shared by the macOS and iPad apps
+    Platform.swift                pasteboard / open URL / file picker / split views / control styles per platform
     Workspace.swift               @Observable state: folder, files, envs, running, history
-    ContentView.swift             NavigationSplitView, toolbar, environment picker, welcome
+    CommonViews.swift             environment picker, welcome screen, mock toolbar button, Settings
+    EditorCommand.swift           programmatic editor edits, line / offset helpers (both editors)
+    MockServerModel.swift         mock server state: routes from the folder, start / stop, request log
+    MockServerView.swift          Mock Server window / sheet (port, routes, log)
+    DebugHooks.swift              Debug-only launch arguments (start the mock, run a whole file)
     SidebarView.swift             HTTP FILES list (files → requests), filter, history
     EditorPane.swift              request bar, editor, status bar
-    CodeEditor.swift              NSTextView editor + gutter (line numbers, ▶ Run markers)
     ResponseView.swift            Iterations list, status, Body / Headers / Raw / Tests / Console, contract badge
     CollectionsModel.swift        collections (load, add file/URL, settings), operation sessions, runs
     OperationView.swift           operation request bar, tabs, server picker, .http preview
@@ -171,25 +192,35 @@ App/
     Workspace+GraphQL.swift       Refresh Schema, Prettify, error locations, _entities request
     GraphQLViews.swift            operation picker, schema status, Errors tab, subscription stream
     SchemaExplorerView.swift      Schema Explorer window (types, entities, Insert field path)
-    CompletionPopup.swift         completion list under the caret
     Workspace+Essentials.swift    cookie jars, network settings, code export, import entry points
     EssentialsViews.swift         Cookies, Timeline, Events (SSE) and WebSocket response views
     EssentialsWindows.swift       Cookie Jar and Network Settings windows
     ImportView.swift              File ▸ Import… sheet (Postman, cURL) with preview and report
     Workspace+Data.swift          iteration previews, CSV binding, row runs and row results
     DataView.swift                Data tab: iteration table, pass / fail per row, Run Failed / Run Row
-    GitModel.swift                status, diffs, staging, commit with secret checks
-    GitView.swift                 Source Control window (changes, diff, commit box)
-    DebugDemoRepo.swift           Debug-only fictional git repository for screenshots
-    DebugSnapshot.swift           Debug-only window snapshots for docs
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
     Theme.swift                   colours from the Figma file, formatting helpers
+  macOS/                          macOS only
+    TeapotApp.swift               scene, windows, menus (⌘↩ run, ⇧⌘O open folder)
+    ContentView.swift             NavigationSplitView, toolbar, git button, windows for tools
+    CodeEditor.swift              NSTextView editor + gutter (line numbers, ▶ Run markers)
+    CompletionPopup.swift         completion list under the caret
+    GitModel.swift / GitView.swift  Source Control (status, diff, staging, commit with secret checks)
+    DebugDemoRepo.swift           Debug-only fictional git repository for screenshots
+    DebugSnapshot.swift           Debug-only window snapshots for docs
+    Info.plist, Teapot.entitlements
+  iOS/                            iPad only
+    TeapotPadApp.swift            scene, menu bar commands and keyboard shortcuts, tools as sheets
+    PadContentView.swift          sidebar + editor / response (side by side or stacked), sheets, document picker
+    CodeEditor.swift              UITextView editor with the same highlighting and editor commands
+    Info.plist
   Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
 samples/                          demo.http, scripts.http, loops.http (httpbin.org), local.http, auth.http, env files,
                                   teashop.openapi.yaml (3.1), kettle.openapi.json (3.0), shared/problem.yaml,
                                   graphql.http + graphql/ (Tea Shop schema, two federation subgraphs, a query file),
                                   essentials.http (cookies, redirects, SSE, WebSocket against the demo server),
-                                  data.http + data/orders.csv (data-driven orders against the demo server)
+                                  data.http + data/orders.csv (data-driven orders against the demo server),
+                                  mock.http + mock/ (requests answered by the built-in mock server)
 docs/roadmap.md                   milestones
 docs/postman-compatibility.md     Postman import results against public collections
 ```
@@ -197,7 +228,12 @@ docs/postman-compatibility.md     Postman import results against public collecti
 ## Architecture
 
 - **TeapotCore** has no UI and no AppKit dependency, so the iPad app (M8) reuses
-  parser, environments, variable resolution, execution and the tokenizer as-is.
+  parser, environments, variable resolution, execution, scripts, OpenAPI, GraphQL, data and the
+  mock server as-is (git is the only macOS-only part).
+- **Two app targets, one set of views**: `App/Sources` is compiled into both apps; the few
+  platform differences (pasteboard, open / save panels vs. the document picker, split views,
+  checkbox / link styles, windows vs. sheets) go through `Platform.swift` and an `openTool`
+  environment action; `#if os(macOS)` is used only where an API does not exist on iPadOS.
 - **Parser** is a line-based state machine (preamble → request line → headers →
   body → handlers) per `###` block. Every request keeps its block range and the
   exact range of its request line, which the editor uses for gutter Run markers
@@ -217,9 +253,10 @@ docs/postman-compatibility.md     Postman import results against public collecti
   `TextEditor` + `AttributedString`. Reason: recolouring on every keystroke, a
   ruler with clickable Run markers, caret-line tracking and programmatic caret
   moves are first-class in AppKit and still awkward/expensive in `TextEditor`.
-  The tokenizer lives in TeapotCore so a UITextView editor on iPad can share it.
+  The tokenizer lives in TeapotCore; the iPad editor is a `UITextView` with the same colours
+  and editor commands.
 - **Sandbox**: the app is sandboxed (`network.client`, `network.server` for the
-  loopback OAuth redirect listener, `files.user-selected.read-write`). The opened folder is remembered with a
+  loopback OAuth redirect listener and the mock server, `files.user-selected.read-write`). The opened folder is remembered with a
   security-scoped bookmark. ATS allows arbitrary loads — an HTTP client has to
   reach plain-http and local servers.
 - **Files** autosave 0.8 s after the last edit (and on ⌘S / quit); the folder is
@@ -246,6 +283,8 @@ docs/postman-compatibility.md     Postman import results against public collecti
 | `# @no-cookie-jar`, `http-client.cookies` | ✅ (M6) |
 | `SSLConfiguration` in the private env file | ✅ PKCS#12 (M6) |
 | `# @data ./file.csv` (Teapot extension, a comment) | ✅ (M7, see below) |
+| `<> ./2026-01-01T120000.200.json` response references | ✅ served by the mock server (M8) |
+| `# @mock 200` + `# \|` inline response (Teapot extension, a comment) | ✅ (M8, see below) |
 | `GRPC` | parsed, not runnable |
 
 ## JetBrains compatibility
@@ -255,7 +294,7 @@ IntelliJ IDEA / WebStorm etc. To run them in CI today, use JetBrains' official
 [`ijhttp`](https://www.jetbrains.com/help/idea/http-client-cli.html) CLI
 (`ijhttp --env-file http-client.env.json --env dev requests.http`). Teapot-only extensions
 are not available there: `# @apq`, `# @batch`, `# @operation`, `# @schema`,
-`# @ws-protocol`, `# @data` (sends the request once), Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
+`# @ws-protocol`, `# @data` (sends the request once), `# @mock` (a comment, nothing is mocked), Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
 GraphQL tags are comments, so other clients ignore them and send a normal GraphQL request.
 
 ## Scripts (M2)
@@ -699,7 +738,7 @@ run would plan it.
   the delimiter is detected from the header row (`,`, `;` as exported by Excel / Numbers in many
   locales, tab, `|`), `.tsv` is always tab-separated. Empty lines are skipped; short rows are
   padded and long rows cut, with a warning; empty or duplicate header names are renamed.
-  Values are strings. Apple Numbers documents are not read yet (export as CSV; `.numbers` is M8).
+  Values are strings. Apple Numbers documents are not read (see M8: export them as CSV).
 - **Per-row results**: the table shows ✓ / ✗, status, tests passed and time per row and keeps the
   latest result of every row across runs. *Failed only* filters, **Run Failed** resends only the
   failed rows, the ▶ in a row (or its context menu) runs that single row, *Run All Rows* (⌘↩)
@@ -736,6 +775,100 @@ files or all, and commits with a message. **Commit only** — no push, pull, bra
   that is missing the commit box asks for it (optionally saved with `git config` in the
   repository) — git is never allowed to guess an identity from the host name. Commit signing
   configured only in `~/.gitconfig` does not apply.
+
+## iPad, mock server and Numbers (M8)
+
+### iPad app
+
+![M8: the iPad app with a request answered by the built-in mock server](docs/m8-ipad.png)
+
+The same app on iPadOS 26 (iPad only, bundle id `dev.sagan.teapot` like the Mac app, so one
+purchase covers both). All SwiftUI views and models are shared with the Mac app; TeapotCore
+runs unchanged (JavaScriptCore scripts, OpenAPI, GraphQL, cookies, data, mock server).
+
+- **Files**: *Open Folder…* shows the document picker for a folder in iCloud Drive, On My iPad
+  or any file provider (for example a git client that exposes its repositories in Files). The
+  folder is kept with a bookmark and reopened at launch (URLs from the picker are security
+  scoped; on iPadOS the bookmark needs no `.withSecurityScope` option). iCloud placeholders of
+  `.http` files are downloaded on open; files autosave and are saved when the app goes to the
+  background. The app's own Documents folder is visible in Files too.
+- **Editor, Send, responses, environments, Data tab** work as on the Mac. The editor is a
+  `UITextView` with the same highlighting, Find (⌘F) and cURL paste; editor and response sit side
+  by side in wide layouts and stacked in portrait / Split View. Tools (Environments & Variables,
+  Auth Profiles, JWT Inspector, Cookie Jar, Network Settings, Schema Explorer, Mock Server,
+  Settings) open as sheets from the Tools menu in the toolbar.
+- **Keyboard** (iPadOS menu bar / hold ⌘): ⌘↩ run, ⇧⌘↩ run all, ⌘. stop, ⇧⌘O open folder,
+  ⇧⌘I import, ⌘S save, ⇧⌘R reload, ⌥⌘1 / ⌥⌘2 request / Data tab, ⌥⌘C copy as cURL,
+  ⌥⌘E variables, ⇧⌥⌘A auth profiles, ⌥⌘J JWT, ⌥⌘K cookies, ⌥⌘N network, ⌥⌘M mock server,
+  ⌥⌘G schema explorer, ⌥⌘R refresh schema, ⇧⌥⌘F prettify GraphQL, ⌘, settings.
+- **No Source Control on iPad**: there is no `git` executable on iPadOS (and no `Process`), so
+  the Source Control window and the branch button exist only on the Mac. On iPad, open the
+  repository folder that a git client app exposes in Files and commit / push there.
+- **OAuth sign-in** uses `ASWebAuthenticationSession` on both platforms. Custom-scheme redirects
+  (e.g. `dev.sagan.teapot.auth:/callback`) are the recommended choice on iPad. The loopback
+  redirect `http://127.0.0.1:41800/callback` uses the same `NWListener` as on the Mac and should
+  work while the sign-in sheet is shown (the app stays in the foreground), but it is not verified
+  against a real identity provider on iPad; device flow and client credentials need no redirect.
+- Not on iPad yet: the editor gutter with ▶ markers (use Send / ⌘↩), GraphQL completion popup,
+  exporting the cookie jar to a file (it is copied to the pasteboard instead), Reveal in Finder /
+  Open in default app, multiple windows.
+
+### Mock server (⌥⌘M)
+
+![M8: Mock Server window with routes from mock.http and two OpenAPI collections, and the request log](docs/m8-mock.png)
+
+A local HTTP/1.1 server in TeapotCore (`NWListener`), bound to **127.0.0.1 only** on a port you
+choose (default 4180; 0 picks a free one). Start / Stop in the Mock Server window (a sheet on
+iPad) or the toolbar button; routes are rebuilt when files are saved or collections load; the
+request log shows time, method, path, status and what answered.
+
+Routes come from:
+
+- **`# @mock` (Teapot extension, a comment the JetBrains client ignores)** above a request:
+  `# @mock 404`, `# @mock 200 ./mocks/tea.json` (a file next to the `.http` file), or an inline
+  response in `# |` lines — optional `Name: value` header lines, an empty `# |`, then the body
+  (JSON bodies get `Content-Type: application/json`):
+
+  ```http
+  ### Get a tea
+  # @mock 200
+  # | Content-Type: application/json
+  # |
+  # | {"id": 1, "name": "Sencha"}
+  GET {{host}}/teas/{{id}}
+  ```
+
+- **JetBrains response references** `<> 2026-01-01T120000.200.json` below a request: the file's
+  content is the body, the status comes from the file name, the content type from the extension;
+  the file is looked up next to the `.http` file and in `.idea/httpRequests/`. `# @mock` wins
+  over `<>`; of several references the first is used.
+- **OpenAPI collections**: every operation, at its path and also below the path of its first
+  server (`/v1/teas/{teaId}`). The answer is the first 2xx response (else `default`), its media
+  type picked by `Accept` (else JSON), with the named example, the example, the first of
+  `examples`, or a sample generated from the schema.
+
+The request URL becomes a path pattern: known variables (environment, file `@vars`) are
+substituted, scheme / host or a leading `{{host}}` dropped, unknown `{{vars}}` and `{params}`
+match one segment (also inside a segment: `tea-{{id}}`). The most specific route wins (literal
+segments first), `.http` routes before OpenAPI ones. A `Prefer: code=404` header picks a
+documented status (or the `.http` route with that status), `Prefer: example=gyokuro` a named
+example — the convention of common mock servers. `HEAD` uses `GET` routes, CORS preflights are
+answered and every response carries `Access-Control-Allow-Origin` and `X-Teapot-Mock: 1`.
+Unknown paths get a 404 JSON listing the routes. Try `samples/mock.http`.
+
+On iPad the server runs only while the app is in the foreground (it stops when the app goes
+to the background). The macOS app already had the `network.server` entitlement (OAuth loopback).
+
+### Numbers documents — decision: not read, export to CSV
+
+`.numbers` files are ZIP archives (or packages) of Snappy-compressed protobuf "IWA" streams whose
+message schema is private, undocumented and changes between Numbers versions. Reading them would
+need a ZIP reader, a Snappy decoder and a reverse-engineered table schema — far more code and
+risk than a data-source feature is worth, and no public Apple API reads them. Driving Numbers
+through AppleScript would need the Apple Events entitlement plus a sandbox exception, so it is
+not used either. Instead Teapot detects Numbers documents: they can be picked in *Bind CSV…*,
+and the Data tab then explains **File ▸ Export To ▸ CSV…**, offers *Open in Numbers* (Mac) and
+binds the exported `name.csv` with one click once it exists next to the document.
 
 ## Done in M1
 
@@ -818,11 +951,30 @@ files or all, and commits with a message. **Commit only** — no push, pull, bra
 - Samples: `data.http` with `data/orders.csv`; the demo server gained `/essentials/orders` and
   sends real reason phrases (`200 OK` instead of `200 No Error`)
 
+## Done in M8
+
+- TeapotCore: mock server (routes from `# @mock` and `<>` response files, OpenAPI examples and
+  schema samples, path patterns, `Prefer: code / example`, CORS, `NWListener` on 127.0.0.1 with a
+  request log), Numbers documents detected with export advice; 429 Swift Testing tests in total
+  (including a real server on a free port answered over `URLSession`)
+- iPad app (`TeapotPad` target, iPadOS 26, iPad only, same bundle id): shared views, document
+  picker folders with bookmarks, `UITextView` editor, tools as sheets, menu bar shortcuts; the Mac
+  app's sources were split into `App/Sources` (shared), `App/macOS` and `App/iOS`
+- Both apps: Mock Server window / sheet and toolbar button; Numbers fallback in the Data tab
+- Samples: `mock.http` and `mock/2026-01-01T120000.404.json`
+
 ## Not done yet / known limitations
+
+- iPad: no Source Control (no git on iPadOS), no editor gutter / GraphQL completion popup, one
+  window; OAuth loopback redirects not verified on a device; built and run in the Simulator only.
+- Mock server: HTTP/1.1 with `Connection: close` (no keep-alive, no TLS, no chunked request
+  bodies, no WebSocket / SSE / GraphQL mocking); responses are static (no templating of request
+  values); `# @mock` lines must stand in the comment block above the request line.
 
 - Data: pre-request scripts still run once per request, not per row (row values are visible in
   URL / headers / body and in response handlers); CSV values are strings; no editing of CSV
-  cells in the app; the Data tab shows the first 1000 rows; `.numbers` / `.xlsx` are not read.
+  cells in the app; the Data tab shows the first 1000 rows; `.numbers` / `.xlsx` are not read
+  (export them as CSV).
 - Git: commit only (no push / pull / branches / history / amend / partial staging of hunks);
   open the repository root (a sub-folder of a repository is expected to fail in the sandbox); `~/.gitconfig`,
   credential helpers and global hooks are not visible to the sandboxed git; the secret scan is a

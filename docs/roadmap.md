@@ -118,15 +118,30 @@ in the timeline.
    *Stop Tracking* for them; staged lines are scanned for secrets. No push / pull.
 3. Demo server status lines use RFC 9110 reason phrases (`200 OK`).
 
-Left for later: Numbers / Excel data sources (M8), editing CSV cells in the app, pre-request
+Left for later: Numbers / Excel data sources (M8: Numbers declined, see there), editing CSV cells in the app, pre-request
 scripts per row, push / pull / branches / history, hunk staging, repositories whose root is
 above the opened folder.
 
-## M8 — iPad and extras
+## M8 — iPad and extras (done)
 
-- iPadOS app reusing TeapotCore, with a git repository as the source of files.
-- Built-in mock server from `.http` examples / OpenAPI.
-- `.numbers` data sources (Apple Numbers documents for the Data tab).
+1. **iPad app** (iPadOS 26, iPad only, bundle id shared with the Mac app): the Mac app's SwiftUI
+   views and models compiled for both platforms (`App/Sources`, plus `App/macOS` and `App/iOS`);
+   folders from the document picker (iCloud Drive, On My iPad, file providers such as git client
+   apps) kept with bookmarks; `UITextView` editor with the shared highlighter; editor, Send,
+   response tabs, environments, Data tab; tools as sheets; menu bar keyboard shortcuts.
+   No Source Control on iPad (no git executable on iPadOS); OAuth via `ASWebAuthenticationSession`
+   (custom-scheme redirects recommended, loopback not verified on iPad).
+2. **Built-in mock server**: `NWListener` on 127.0.0.1 and a user-chosen port, routes from
+   `# @mock` inline responses / files and JetBrains `<>` response references in `.http` files and
+   from OpenAPI examples or schema samples; `Prefer: code=…, example=…`; CORS; start / stop and a
+   request log in both apps.
+3. **Numbers data sources — not feasible cleanly**: `.numbers` is a private IWA (Snappy + protobuf)
+   format and AppleScript would need extra entitlements; documents are detected and the Data tab
+   explains the CSV export and binds the exported file.
+
+Left for later: git on iPad (a pure-Swift git or a hand-off to a git client app), editor gutter
+and completion popup on iPad, keep-alive / TLS / templated responses in the mock server,
+recording real responses into `<>` files, Excel import.
 
 ## Later / ideas
 
