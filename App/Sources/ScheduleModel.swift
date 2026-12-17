@@ -151,8 +151,19 @@ final class ScheduleModel {
         if isActive { startLoop() }
     }
 
+    /// The schedule model that runs a folder's timer when several windows (scenes) opened it.
+    private static var timerOwners: [String: () -> ScheduleModel?] = [:]
+
+    /// Only one window runs a folder's schedules (the first active one), so a run is never started twice.
+    private func ownsTimer() -> Bool {
+        guard let key = directory?.path else { return false }
+        if let owner = Self.timerOwners[key]?(), owner !== self, owner.isActive, owner.directory?.path == key { return false }
+        Self.timerOwners[key] = { [weak self] in self }
+        return true
+    }
+
     private func tick() {
-        guard isActive, workspace?.folderURL != nil else { return }
+        guard isActive, workspace?.folderURL != nil, ownsTimer() else { return }
         let due = scheduler.tick(running: running)
         if !due.isEmpty { save() }
         for s in due { run(s, trigger: .schedule) }

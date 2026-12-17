@@ -50,7 +50,7 @@ extension Workspace {
     func bindDataFile(_ picked: URL, to request: HTTPRequestDefinition, in file: HTTPFileDocument) {
         let directory = file.url.deletingLastPathComponent()
         var url = picked
-        if let folderURL, !picked.standardizedFileURL.path.hasPrefix(folderURL.standardizedFileURL.path + "/") {
+        if let folderURL, !FolderPath.contains(picked, in: folderURL) {
             var target = directory.appendingPathComponent(picked.lastPathComponent)
             var n = 2
             while FileManager.default.fileExists(atPath: target.path) {

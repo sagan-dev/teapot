@@ -12,8 +12,14 @@ struct ResponseView: View {
 
     @Environment(\.openTool) private var openWindow
 
-    // `-TeapotResponseTab Tests` preselects a tab (used for screenshots).
-    @State private var tab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "TeapotResponseTab") ?? "") ?? .body
+    @Environment(\.compactLayout) private var compact
+
+    /// Kept in the workspace so it survives layout changes (iPhone Duo fold / unfold).
+    /// `-TeapotResponseTab Tests` preselects a tab (used for screenshots).
+    private var tab: Tab {
+        get { Tab(rawValue: workspace.responseTab) ?? .body }
+        nonmutating set { workspace.responseTab = newValue.rawValue }
+    }
     @State private var pretty = true
 
     var body: some View {
@@ -83,29 +89,35 @@ struct ResponseView: View {
                     .help(scriptError.description)
             }
             HStack {
-                Picker("Response view", selection: Binding(get: { effectiveTab(result) }, set: { tab = $0 })) {
-                    ForEach(availableTabs(result)) { t in
-                        Text(title(for: t, result: result)).tag(t)
+                // Segments when they fit (wide panes), otherwise a menu: the tab bar never clips.
+                ViewThatFits(in: .horizontal) {
+                    if !compact {
+                        tabPicker(result).pickerStyle(.segmented).fixedSize()
                     }
+                    tabPicker(result).pickerStyle(.menu).fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer()
+                Spacer(minLength: 0)
                 if effectiveTab(result) == .body, result.response?.isJSON == true {
                     Toggle("Pretty", isOn: $pretty)
                         .toggleStyle(.switch)
                         .controlSize(.mini)
+                        .fixedSize()
                 }
             }
-            if let unresolved = result.prepared?.unresolvedVariables, !unresolved.isEmpty {
-                Label("Unresolved: " + unresolved.joined(separator: ", "), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
+            // Unresolved variables are shown next to the request (request bar / card), for the
+            // current request only, not over the response.
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private func tabPicker(_ result: ExchangeResult) -> some View {
+        Picker("Response view", selection: Binding(get: { effectiveTab(result) }, set: { tab = $0 })) {
+            ForEach(availableTabs(result)) { t in
+                Text(title(for: t, result: result)).tag(t)
+            }
+        }
+        .labelsHidden()
     }
 
     private func availableTabs(_ result: ExchangeResult) -> [Tab] {
@@ -128,58 +140,93 @@ struct ResponseView: View {
         return tabs.contains(tab) ? tab : tabs[0]
     }
 
+    /// Status, time and size always stay on the first row; the badges (contract check, GraphQL,
+    /// JWT, redirects) share it when the pane is wide and move to a second, truncating row when it
+    /// is narrow. Nothing is squeezed: a squeezed status pill used to wrap into a tall glass capsule
+    /// that floated over the request pane on iPad.
     private func summary(_ r: HTTPResponseRecord, graphQL: [GQLResponse]?) -> some View {
-        HStack(spacing: 12) {
-            StatusPill(code: r.statusCode, text: "\(r.statusCode) \(r.reasonPhrase)")
-            Label(Format.duration(r.duration), systemImage: "clock")
-                .help("Total time")
-            Label(Format.size(r.totalSize), systemImage: "arrow.down.circle")
-                .help("Body \(Format.size(r.bodySize)) + headers \(Format.size(r.headersSize))")
-            if let graphQL {
-                GraphQLResponseBadges(responses: graphQL)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                metrics(r)
+                badges(r, graphQL: graphQL)
+                Spacer(minLength: 8)
+                copyMenu(r)
             }
-            ContractBadge(response: r)
-            if !r.jwtCandidates.isEmpty {
-                Button {
-                    tab = .jwt
-                } label: {
-                    Label("JWT", systemImage: "key.viewfinder")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(nsColor: Theme.variable))
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Color(nsColor: Theme.variable).opacity(0.12), in: .capsule)
-                        .fixedSize()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    metrics(r)
+                    Spacer(minLength: 8)
+                    copyMenu(r)
                 }
-                .buttonStyle(.plain)
-                .help("The response contains \(r.jwtCandidates.count) JWT-looking token(s) — inspect them")
+                HStack(spacing: 8) { badges(r, graphQL: graphQL) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
             }
-            if !r.redirects.isEmpty {
-                Label("\(r.redirects.count)", systemImage: "arrow.triangle.turn.up.right.diamond")
-                    .help("Redirects:\n" + r.redirects.map(\.absoluteString).joined(separator: "\n"))
-            }
-            Spacer()
-            Menu {
-                Button("Copy as cURL (Including Secrets)") {
-                    Platform.copy(r.request.curlCommand)
-                }
-                Divider()
-                ForEach(CodeLanguage.allCases.filter { $0 != .curl }) { language in
-                    Button("Copy as \(language.rawValue)") {
-                        workspace.copy(CodeExporter.generate(r.request, language: language, redactor: workspace.redactor, includeSecrets: false))
-                    }
-                }
-            } label: {
-                Text("Copy as cURL")
-            } primaryAction: {
-                Platform.copy(r.request.curlCommand(redactor: workspace.redactor))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Credentials and secret variables are masked; the menu copies them unmasked")
         }
         .font(.callout)
         .foregroundStyle(.secondary)
         .labelStyle(.titleAndIcon)
+    }
+
+    private func metrics(_ r: HTTPResponseRecord) -> some View {
+        HStack(spacing: 12) {
+            StatusPill(code: r.statusCode, text: "\(r.statusCode) \(r.reasonPhrase)")
+            Label(Format.duration(r.duration), systemImage: "clock")
+                .help("Total time")
+                .fixedSize()
+            Label(Format.size(r.totalSize), systemImage: "arrow.down.circle")
+                .help("Body \(Format.size(r.bodySize)) + headers \(Format.size(r.headersSize))")
+                .fixedSize()
+        }
+        .lineLimit(1)
+    }
+
+    @ViewBuilder
+    private func badges(_ r: HTTPResponseRecord, graphQL: [GQLResponse]?) -> some View {
+        if let graphQL {
+            GraphQLResponseBadges(responses: graphQL)
+        }
+        ContractBadge(response: r)
+        if !r.jwtCandidates.isEmpty {
+            Button {
+                tab = .jwt
+            } label: {
+                Label("JWT", systemImage: "key.viewfinder")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(nsColor: Theme.variable))
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Color(nsColor: Theme.variable).opacity(0.12), in: .capsule)
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+            .help("The response contains \(r.jwtCandidates.count) JWT-looking token(s) — inspect them")
+        }
+        if !r.redirects.isEmpty {
+            Label("\(r.redirects.count)", systemImage: "arrow.triangle.turn.up.right.diamond")
+                .fixedSize()
+                .help("Redirects:\n" + r.redirects.map(\.absoluteString).joined(separator: "\n"))
+        }
+    }
+
+    private func copyMenu(_ r: HTTPResponseRecord) -> some View {
+        Menu {
+            Button("Copy as cURL (Including Secrets)") {
+                Platform.copy(r.request.curlCommand)
+            }
+            Divider()
+            ForEach(CodeLanguage.allCases.filter { $0 != .curl }) { language in
+                Button("Copy as \(language.rawValue)") {
+                    workspace.copy(CodeExporter.generate(r.request, language: language, redactor: workspace.redactor, includeSecrets: false))
+                }
+            }
+        } label: {
+            Text(compact ? "cURL" : "Copy as cURL")
+        } primaryAction: {
+            Platform.copy(r.request.curlCommand(redactor: workspace.redactor))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Credentials and secret variables are masked; the menu copies them unmasked")
     }
 
     /// Tests and Console aggregate the whole run; Body / Headers / Raw show the selected exchange.
@@ -290,18 +337,27 @@ struct ResponseView: View {
                 .padding(12)
             }
         case .raw:
-            CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false)
+            CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false, scrollKey: scrollKey("raw"))
         default:
             if r.isJSON, pretty, let formatted = JSONFormatter.prettyPrint(r.body) {
-                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false, onInspectJWT: inspect)
+                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false, onInspectJWT: inspect, scrollKey: scrollKey("pretty"))
             } else if r.body.isEmpty {
                 ContentUnavailableView("Empty body", systemImage: "doc")
             } else {
-                CodeEditor(text: .constant(r.bodyText), mode: r.isJSON ? .json : .plain, isEditable: false, onInspectJWT: inspect)
+                CodeEditor(text: .constant(r.bodyText), mode: r.isJSON ? .json : .plain, isEditable: false, onInspectJWT: inspect,
+                           scrollKey: scrollKey("body"))
             }
         }
     }
 }
+
+extension ResponseView {
+    /// The response body keeps its scroll position per exchange when the layout changes.
+    fileprivate func scrollKey(_ view: String) -> String {
+        "response-\(workspace.selectedResult.map { String(describing: $0.id) } ?? "-")-\(view)"
+    }
+}
+
 
 private struct StatusPill: View {
     let code: Int
@@ -313,7 +369,10 @@ private struct StatusPill: View {
             .foregroundStyle(Theme.statusColor(code))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
+            .lineLimit(1)
+            .fixedSize()
             .glassEffect(.regular.tint(Theme.statusColor(code).opacity(0.25)), in: .capsule)
+            .layoutPriority(2)
     }
 }
 
@@ -510,7 +569,7 @@ private struct ContractBadge: View {
                 Label(check.title, systemImage: check.passed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
                     .font(.caption.weight(.semibold))
                     .lineLimit(1)
-                    .fixedSize()
+                    .truncationMode(.tail)
                     .foregroundStyle(check.passed ? Theme.statusColor(200) : .orange)
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background((check.passed ? Theme.statusColor(200) : Color.orange).opacity(0.14), in: .capsule)

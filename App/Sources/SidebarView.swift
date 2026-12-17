@@ -71,7 +71,9 @@ struct SidebarView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 TextField("https://api.example.com/openapi.json", text: $specURL)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 420)
+                    .codeInput(ascii: true)
+                    .keyboardTypeURL()
+                    .onMac { $0.frame(width: 420) }
                 HStack {
                     Spacer()
                     Button("Cancel") { addingURL = false }.keyboardShortcut(.cancelAction)

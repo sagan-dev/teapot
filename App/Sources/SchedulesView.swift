@@ -11,7 +11,7 @@ struct SchedulesView: View {
         VStack(spacing: 0) {
             SplitHStack {
                 ScheduleList()
-                    .frame(minWidth: 280, idealWidth: 320, maxWidth: 420, maxHeight: .infinity)
+                    .frame(minWidth: Platform.macMin(280) ?? 240, idealWidth: 320, maxWidth: 420, maxHeight: .infinity)
                 Group {
                     if let s = model.selected {
                         ScheduleDetail(schedule: s).id(s.id)
@@ -20,7 +20,7 @@ struct SchedulesView: View {
                                                description: Text("Add a schedule to run an .http file as a scenario every few minutes, hourly or daily."))
                     }
                 }
-                .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: Platform.macMin(520), maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             Text(footnote)

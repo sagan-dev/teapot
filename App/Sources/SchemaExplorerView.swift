@@ -38,7 +38,7 @@ struct SchemaExplorerView: View {
                                                description: Text("\(entry.schema.userTypes.count) types · \(entry.source)"))
                     }
                     }
-                    .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: Platform.macMin(480), maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .onAppear { if selected == nil { selected = entry.schema.queryType; trailRoot = selected } }
             } else {
@@ -62,7 +62,7 @@ struct SchemaExplorerView: View {
         }
         .navigationTitle("Schema Explorer")
         .navigationSubtitle(graphQL.explorerEntry.map { "\($0.source) · \($0.note)" } ?? "")
-        .frame(minWidth: 760, minHeight: 460)
+        .toolWindowFrame(minWidth: 760, minHeight: 460)
         .onChange(of: graphQL.explorerKey) { _, _ in
             selected = graphQL.explorerEntry?.schema.queryType
             trailRoot = selected

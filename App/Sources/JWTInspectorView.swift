@@ -28,7 +28,7 @@ struct JWTToolView: View {
                 JWTInspectorView(token: token)
             }
         }
-        .frame(minWidth: 760, minHeight: 560)
+        .toolWindowFrame(minWidth: 760, minHeight: 560)
     }
 }
 
@@ -41,6 +41,7 @@ struct JWTInspectorView: View {
     @State private var fetchStatus: String?
     @State private var fetching = false
     @State private var showJSON = false
+    @Environment(\.compactLayout) private var compact
 
     var body: some View {
         switch Result(catching: { try JWT(token) }) {
@@ -181,12 +182,14 @@ struct JWTInspectorView: View {
                 .linkButtonStyle()
             }
             if showJSON {
-                HStack(alignment: .top, spacing: 12) {
+                let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                layout {
                     jsonBox("Header", jwt.headerText)
                     jsonBox("Payload", jwt.payloadText)
                 }
             } else {
-                let columns = [ZebraColumn(title: "Claim", width: 170), ZebraColumn(title: "Value"), ZebraColumn(title: "Meaning", width: 210)]
+                let columns = compact ? [ZebraColumn(title: "Claim", width: 110), ZebraColumn(title: "Value")]
+                    : [ZebraColumn(title: "Claim", width: 170), ZebraColumn(title: "Value"), ZebraColumn(title: "Meaning", width: 210)]
                 ZebraTable(columns: columns) {
                     let rows = (jwt.header.objectPairs ?? []).map { ("header", $0.0, $0.1) } + (jwt.payload.objectPairs ?? []).map { ("payload", $0.0, $0.1) }
                     ForEach(Array(rows.enumerated()), id: \.offset) { i, r in

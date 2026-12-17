@@ -26,6 +26,12 @@ struct CodeEditor: UIViewRepresentable {
     var completion: ((_ text: String, _ offset: Int, _ manual: Bool) -> EditorCompletion?)?
     var onPasteText: ((String) -> String?)?
     var showsGutter = true
+    /// The scroll position is remembered under this key and restored when an editor with the
+    /// same key appears again (the layout switching on an iPhone Duo fold / unfold).
+    var scrollKey: String?
+
+    /// Scroll offsets by `scrollKey` (this app session only).
+    static var savedOffsets: [String: CGPoint] = [:]
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -64,6 +70,7 @@ struct CodeEditor: UIViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.lastCommandToken = command?.token ?? 0
         context.coordinator.highlight()
+        context.coordinator.restoreScroll(for: scrollKey)
         return view
     }
 
@@ -94,6 +101,7 @@ struct CodeEditor: UIViewRepresentable {
             c.lastCommandToken = command.token
             c.apply(command.command)
         }
+        if scrollKey != c.scrollKey { c.restoreScroll(for: scrollKey) }
     }
 
     @MainActor
@@ -106,6 +114,30 @@ struct CodeEditor: UIViewRepresentable {
         private var isHighlighting = false
 
         init(_ parent: CodeEditor) { self.parent = parent }
+
+        // MARK: Scroll position
+
+        private(set) var scrollKey: String?
+        private var isRestoring = false
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard let scrollKey, !isRestoring else { return }
+            CodeEditor.savedOffsets[scrollKey] = scrollView.contentOffset
+        }
+
+        /// Scrolls to the offset saved for `key` once the text is laid out.
+        func restoreScroll(for key: String?) {
+            scrollKey = key
+            guard let key, let saved = CodeEditor.savedOffsets[key] else { return }
+            isRestoring = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let view = self.textView, self.scrollKey == key else { self?.isRestoring = false; return }
+                view.layoutIfNeeded()
+                let maxY = max(-view.adjustedContentInset.top, view.contentSize.height - view.bounds.height + view.adjustedContentInset.bottom)
+                view.setContentOffset(CGPoint(x: saved.x, y: min(saved.y, maxY)), animated: false)
+                self.isRestoring = false
+            }
+        }
 
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text

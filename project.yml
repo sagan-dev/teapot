@@ -73,7 +73,7 @@ targets:
         ENABLE_PREVIEWS: YES
         COMBINE_HIDPI_IMAGES: YES
 
-  # iPad app (M8): same bundle id as the macOS app (universal purchase), iPad only.
+  # iPad and iPhone app (M8, M11): same bundle id as the macOS app (universal purchase).
   TeapotPad:
     type: application
     platform: iOS
@@ -98,7 +98,13 @@ targets:
         LSApplicationCategoryType: public.app-category.developer-tools
         NSHumanReadableCopyright: "© 2026 sagan.dev"
         UILaunchScreen: {}
-        UIApplicationSupportsMultipleScenes: false
+        # Several windows on iPad and on iPhone Duo (Split View); each scene has its own workspace.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UISupportedInterfaceOrientations~iphone:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -117,7 +123,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.sagan.teapot
         PRODUCT_MODULE_NAME: Teapot
         INFOPLIST_KEY_CFBundleDisplayName: "418 Teapot"
-        TARGETED_DEVICE_FAMILY: "2"
+        # iPhone (incl. iPhone Duo) and iPad.
+        TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO

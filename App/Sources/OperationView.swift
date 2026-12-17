@@ -26,6 +26,13 @@ struct OperationView: View {
         }
     }
 
+    private var tabPicker: some View {
+        Picker("Request view", selection: $tab) {
+            ForEach(OperationTab.allCases) { t in Text(title(t)).tag(t) }
+        }
+        .labelsHidden()
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -48,12 +55,11 @@ struct OperationView: View {
             if let d = session.operation.description {
                 Text(d).font(.callout).foregroundStyle(.secondary).lineLimit(2).help(d)
             }
-            Picker("Request view", selection: $tab) {
-                ForEach(OperationTab.allCases) { t in Text(title(t)).tag(t) }
+            ViewThatFits(in: .horizontal) {
+                tabPicker.pickerStyle(.segmented).fixedSize()
+                tabPicker.pickerStyle(.menu).fixedSize()
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
+            MockServerHint()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

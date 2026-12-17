@@ -49,9 +49,22 @@ final class HTTPFileDocument: Identifiable {
         do {
             try text.write(to: url, atomically: true, encoding: .utf8)
             isDirty = false
+            // Other windows (iPad / iPhone Duo scenes) showing the same file pick the text up.
+            NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["url": url, "text": text])
         } catch {
             NSLog("Teapot: save failed for \(url.path): \(error)")
         }
+    }
+
+    /// Posted after a document was written; `userInfo` has the `url` and the saved `text`.
+    static let didSave = Notification.Name("TeapotDocumentDidSave")
+
+    /// Takes the text another window saved, unless this copy has unsaved edits of its own.
+    func adoptSavedText(_ newText: String) {
+        guard !isDirty, newText != text else { return }
+        text = newText
+        saveTask?.cancel()
+        isDirty = false
     }
 }
 
@@ -178,6 +191,23 @@ final class Workspace {
     var presentedTool: PadTool?
     #endif
 
+    // iPhone and iPhone Duo (M11)
+    /// The window shows the compact layout (set by the iOS root view on every size-class change).
+    var isCompactLayout = false
+    /// The compact layout's navigation stack (kept while the layout switches, e.g. Duo fold / unfold).
+    var compactPath: [CompactRoute] = []
+    /// The response tab (kept across layouts). `-TeapotResponseTab Tests` preselects one.
+    /// The unresolved variable whose inline "Add Variable" form is open (request bar / card).
+    var inlineVariable: String?
+    var responseTab: String = UserDefaults.standard.string(forKey: "TeapotResponseTab") ?? "Body"
+    /// The request card's section (Response, Form, Data, .http).
+    var cardTab: CardTab = CardTab(rawValue: UserDefaults.standard.string(forKey: "TeapotCardTab") ?? "") ?? .response
+    /// A request pasted as a single cURL command (not saved until added to a file).
+    var quickRequest: QuickRequest?
+    /// Scroll offsets of compact screens by key, restored when a screen comes back.
+    @ObservationIgnored var scrollOffsets: [String: CGFloat] = [:]
+    @ObservationIgnored private var saveObserver: NSObjectProtocol?
+
     // Editor state
     var cursorLine = 1
     /// Bumped to ask the editor to move the caret to a line (e.g. sidebar click).
@@ -226,6 +256,22 @@ final class Workspace {
         secrets = UserDefaults.standard.bool(forKey: "TeapotDemoSecrets") ? InMemorySecretStore() : KeychainSecretStore()
         authManager = AuthManager(cache: TokenCache(store: secrets, prefix: "none"))
         connectAuthManager()
+        observeOtherWindows()
+    }
+
+    /// Several windows (scenes) each have a workspace; a file saved in one is reloaded in the
+    /// others unless they have unsaved edits of their own.
+    private func observeOtherWindows() {
+        saveObserver = NotificationCenter.default.addObserver(forName: HTTPFileDocument.didSave, object: nil, queue: .main) { [weak self] note in
+            guard let url = note.userInfo?["url"] as? URL, let text = note.userInfo?["text"] as? String else { return }
+            let sender = (note.object as? HTTPFileDocument).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for file in self.files where file.url.standardizedFileURL == url.standardizedFileURL && ObjectIdentifier(file) != sender {
+                    file.adoptSavedText(text)
+                }
+            }
+        }
     }
 
     private func connectAuthManager() {
@@ -327,7 +373,44 @@ final class Workspace {
                 try? fm.copyItem(at: bundled.appendingPathComponent(name), to: dest)
             }
         }
+        // Folders copied by an earlier version miss new files in subfolders (`.teapot/…`).
+        copyMissing(from: bundled, to: target)
         open(folder: target, saveBookmark: true)
+        prepareSampleMockEnvironment()
+    }
+
+    private func copyMissing(from source: URL, to target: URL) {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: source.path)) ?? [] {
+            let from = source.appendingPathComponent(name), to = target.appendingPathComponent(name)
+            var isDirectory: ObjCBool = false
+            fm.fileExists(atPath: from.path, isDirectory: &isDirectory)
+            if !fm.fileExists(atPath: to.path) {
+                try? fm.copyItem(at: from, to: to)
+            } else if isDirectory.boolValue {
+                copyMissing(from: from, to: to)
+            }
+        }
+    }
+
+    /// The Kettle and Tea Shop collections of the samples have no public server: they run against
+    /// the built-in mock server (`mock` environment, `baseUrl` = 127.0.0.1:4180). Samples copied
+    /// by 1.0 get the environment added (one member, the rest of the file untouched). On iOS —
+    /// without the Mac's demo server — Open Samples selects it and starts the mock server; on the
+    /// Mac the selection stays and the operation shows a Start hint while the mock is stopped.
+    func prepareSampleMockEnvironment() {
+        let base = "http://127.0.0.1:\(mock.port)"
+        if !envStore.environmentNames.contains("mock") {
+            addVariable("baseUrl", env: "mock", value: base, location: .publicFile)
+        }
+        #if os(iOS)
+        selectedEnvironment = "mock"
+        if !mock.isRunning { mock.start(self) }
+        #endif
+        #if DEBUG
+        // `-TeapotSampleEnvironment httpbin`: screenshots of another environment of the samples.
+        if let env = UserDefaults.standard.string(forKey: "TeapotSampleEnvironment") { selectedEnvironment = env }
+        #endif
     }
 
     func open(folder url: URL, saveBookmark: Bool) {
@@ -362,7 +445,7 @@ final class Workspace {
         files = Self.scan(folderURL).compactMap { fileURL in
             do {
                 let text = try String(contentsOf: fileURL, encoding: .utf8)
-                let rel = fileURL.path.replacingOccurrences(of: folderURL.path + "/", with: "")
+                let rel = FolderPath.display(fileURL, in: folderURL)
                 return HTTPFileDocument(url: fileURL, relativePath: rel, text: text)
             } catch {
                 folderError = "Could not read \(fileURL.lastPathComponent): \(error.localizedDescription)"
@@ -512,8 +595,7 @@ final class Workspace {
         // Scenario runs go to the folder's run history (.teapot/runs/) like scheduled ones.
         var finish: (([ExchangeResult], Date) -> Void)?
         if directive != nil, let folder = folderURL {
-            let relative = file.url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
-                ? String(file.url.standardizedFileURL.path.dropFirst(folder.standardizedFileURL.path.count + 1)) : file.name
+            let relative = FolderPath.relative(file.url, to: folder) ?? file.name
             let environment = selectedEnvironment
             let count = file.parsed.requests.filter { $0.method != "GRPC" }.count
             let redactor = redactor
@@ -690,6 +772,8 @@ final class Workspace {
                 selectedFileURL = file.url
                 sidebarSelection = .request(file.url, req.index)
                 reveal(line: req.requestLineRange.startLine)
+                // The compact layout shows the request's card.
+                compactPath = [.file(file.url), .request(RequestReference(fileURL: file.url, request: req))]
                 run(req, in: file)
                 return
             }

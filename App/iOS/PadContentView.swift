@@ -26,41 +26,6 @@ struct PadContentView: View {
                 .toolbar { toolbar }
         }
         .navigationSplitViewStyle(.balanced)
-        .environment(\.openTool, OpenToolAction { id in
-            if id == "schema" { workspace.prepareSchemaExplorer() }
-            workspace.presentedTool = PadTool(id: id)
-        })
-        .onChange(of: workspace.files.filter(\.isDirty).count) {
-            if workspace.mock.isRunning { workspace.mock.refreshRoutes(workspace) }
-        }
-        .onChange(of: workspace.collections.filter { $0.document != nil }.count) {
-            if workspace.mock.isRunning { workspace.mock.refreshRoutes(workspace) }
-        }
-        .sheet(item: $workspace.presentedTool) { tool in
-            ToolSheet(tool: tool)
-                .environment(workspace)
-        }
-        .sheet(item: Binding(get: { workspace.importModel }, set: { workspace.importModel = $0 })) { model in
-            NavigationStack {
-                ImportView(model: model)
-                    .navigationTitle("Import")
-                    .navigationBarTitleDisplayMode(.inline)
-            }
-            .environment(workspace)
-        }
-        .fileImporter(
-            isPresented: Binding(get: { workspace.fileRequest != nil }, set: { if !$0 { workspace.fileRequest = nil } }),
-            allowedContentTypes: workspace.fileRequest?.types ?? [.item]
-        ) { result in
-            let request = workspace.fileRequest
-            workspace.fileRequest = nil
-            guard let request, case .success(let url) = result else { return }
-            // Document picker URLs are security-scoped: hold access while the handler reads.
-            let scoped = url.startAccessingSecurityScopedResource()
-            request.handler(url)
-            if scoped { url.stopAccessingSecurityScopedResource() }
-        }
-        .task { await debugHooks() }
     }
 
     private var detailTitle: String {
@@ -132,23 +97,12 @@ struct PadContentView: View {
             }
         }
     }
-
-    /// Launch arguments for demos and screenshots: `-TeapotOpenWindow mock` opens a tool.
-    private func debugHooks() async {
-        let d = UserDefaults.standard
-        #if DEBUG
-        await DebugHooks.demoSchedulesIfRequested(workspace)
-        #endif
-        if let id = d.string(forKey: "TeapotOpenWindow") {
-            try? await Task.sleep(for: .milliseconds(600))
-            if id == "schema" { workspace.prepareSchemaExplorer() }
-            workspace.presentedTool = PadTool(id: id)
-        }
-    }
 }
 
-/// A tool in a sheet with a Done button.
-private struct ToolSheet: View {
+/// A tool in a sheet with a Done button. The compact layout gets read-only variants (variables,
+/// network settings) and a cookie list with Clear only; Mock Server and Schedules are not offered there.
+struct ToolSheet: View {
+    @Environment(\.compactLayout) private var compact
     @Environment(Workspace.self) private var workspace
     @Environment(\.dismiss) private var dismiss
     let tool: PadTool
@@ -176,14 +130,19 @@ private struct ToolSheet: View {
     @ViewBuilder
     private var content: some View {
         switch tool.id {
-        case "variables": VariablesView()
+        case "variables": if compact { CompactVariablesView() } else { VariablesView() }
         case "auth": AuthProfilesView()
         case "jwt": JWTToolView()
-        case "cookies": CookieJarView()
-        case "network": NetworkSettingsView()
+        case "cookies": if compact { CompactCookiesView() } else { CookieJarView() }
+        case "network": if compact { CompactNetworkView() } else { NetworkSettingsView() }
+        case "mock", "schedules" where compact:
+            ContentUnavailableView(tool.title, systemImage: "rectangle.expand.vertical",
+                                   description: Text(tool.id == "mock"
+                                       ? "The mock server is offered in regular width (iPad, unfolded iPhone Duo) and on the Mac."
+                                       : "Schedules run on the Mac. The iPhone shows their run history and can run a file now."))
         case "mock": MockServerView()
         case "schedules": SchedulesView()
-        case "schema": SchemaExplorerView()
+        case "schema": if compact { CompactSchemaExplorerView() } else { SchemaExplorerView() }
         case "settings": SettingsView()
         default: ContentUnavailableView(tool.title, systemImage: "questionmark")
         }

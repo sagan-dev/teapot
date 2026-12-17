@@ -14,6 +14,11 @@ struct EditorPane: View {
         let showData = workspace.editorTab == .data && request != nil
         VStack(spacing: 0) {
             RequestBar(file: file)
+            if let request {
+                UnresolvedVariablesBar(file: file, request: request) { workspace.runAtCursor() }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
+            }
             EditorTabBar(request: request)
             Divider()
             ZStack {
@@ -37,7 +42,8 @@ struct EditorPane: View {
                 completion: { text, offset, manual in
                     graphQL.completion(fileText: text, offset: offset, file: file, resolver: resolver, manual: manual)
                 },
-                onPasteText: { workspace.httpTextForPaste($0) }
+                onPasteText: { workspace.httpTextForPaste($0) },
+                scrollKey: "editor-" + file.url.path
             )
             .id(file.url)
             .opacity(showData ? 0 : 1)
@@ -87,13 +93,19 @@ private struct RequestBar: View {
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 if let request {
+                    let unresolved = workspace.unresolved(in: request, file: file)
                     MethodBadge(method: request.method)
-                    Text(Self.highlighted(request.url))
+                    Text(Self.highlighted(request.url, unresolved: Set(unresolved)))
                         .font(.system(size: 12.5, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                         .help(resolvedPreview(request))
+                        .onTapGesture {
+                            // A red {{token}}: add its value inline.
+                            let inURL = VariableResolver.variableNames(in: request.url).filter(unresolved.contains)
+                            if let first = inURL.first { workspace.inlineVariable = first }
+                        }
                 } else {
                     Text("Place the cursor in a request — ⌘↩ runs it")
                         .foregroundStyle(.secondary)
@@ -134,13 +146,15 @@ private struct RequestBar: View {
         return r.unresolved.isEmpty ? r.text : r.text + "\nUnresolved: " + r.unresolved.joined(separator: ", ")
     }
 
-    static func highlighted(_ url: String) -> AttributedString {
+    /// `{{variables}}` in the variable colour; unresolved ones in red.
+    static func highlighted(_ url: String, unresolved: Set<String> = []) -> AttributedString {
         var out = AttributedString()
         var rest = url[...]
         while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
             out += AttributedString(String(rest[..<open.lowerBound]))
             var v = AttributedString(String(rest[open.lowerBound..<close.upperBound]))
-            v.foregroundColor = Color(nsColor: Theme.variable)
+            let name = rest[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespaces)
+            v.foregroundColor = unresolved.contains(name) ? .red : Color(nsColor: Theme.variable)
             out += v
             rest = rest[close.upperBound...]
         }

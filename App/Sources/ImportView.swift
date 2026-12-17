@@ -241,12 +241,12 @@ struct ImportView: View {
                     .frame(minWidth: model.isRecording ? 400 : 300, idealWidth: model.isRecording ? 470 : 330,
                            maxWidth: model.isRecording ? 560 : 380)
                 preview
-                    .frame(minWidth: 420)
+                    .frame(minWidth: Platform.macMin(420))
             }
             Divider()
             footer
         }
-        .frame(minWidth: 940, idealWidth: model.isRecording ? 1240 : 1040, minHeight: 600, idealHeight: model.isRecording ? 780 : 680)
+        .onMac { $0.frame(minWidth: 940, idealWidth: model.isRecording ? 1240 : 1040, minHeight: 600, idealHeight: model.isRecording ? 780 : 680) }
     }
 
     private var header: some View {

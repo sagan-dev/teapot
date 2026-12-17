@@ -89,9 +89,9 @@ struct CookieJarView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(16)
-        .frame(minWidth: 900, minHeight: 360)
+        .toolWindowFrame(minWidth: 900, minHeight: 360)
         .onAppear { environment = workspace.selectedEnvironment }
-        .sheet(item: $editing) { cookie in
+        .dialog(item: $editing) { cookie in
             CookieEditor(original: cookie) { updated in
                 guard let jar else { return }
                 if cookie.name.isEmpty { jar.insert(updated) } else { jar.update(id: cookie.id, with: updated) }
@@ -119,18 +119,19 @@ private struct CookieEditor: View {
 
     var body: some View {
         Form {
-            TextField("Name", text: $cookie.name)
-            TextField("Value", text: $cookie.value)
-            TextField("Domain", text: $cookie.domain)
+            TextField("Name", text: $cookie.name).codeInput(ascii: true)
+            TextField("Value", text: $cookie.value).codeInput()
+            TextField("Domain", text: $cookie.domain).codeInput(ascii: true)
             Toggle("Host only (no subdomains)", isOn: $cookie.hostOnly)
-            TextField("Path", text: $cookie.path)
+            TextField("Path", text: $cookie.path).codeInput(ascii: true)
             Toggle("Session cookie", isOn: $session)
             if !session { DatePicker("Expires", selection: $expires) }
             Toggle("Secure", isOn: $cookie.secure)
             Toggle("HttpOnly", isOn: $cookie.httpOnly)
         }
         .formStyle(.grouped)
-        .frame(width: 420)
+        .onMac { $0.frame(width: 420) }
+        .navigationTitle(original.name.isEmpty ? "Add Cookie" : "Edit Cookie")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
@@ -276,7 +277,7 @@ struct NetworkSettingsView: View {
                 .padding(12)
             }
         }
-        .frame(minWidth: 620, minHeight: 560)
+        .toolWindowFrame(minWidth: 620, minHeight: 560)
         .onAppear {
             environment = workspace.selectedEnvironment ?? workspace.envStore.environmentNames.first ?? ""
             load()
@@ -307,8 +308,8 @@ struct NetworkSettingsView: View {
         let folderURL = workspace.folderURL
         workspace.pickFile(types: extensions.compactMap { UTType(filenameExtension: $0) }, directory: folderURL,
                            message: "Choose a certificate file inside the opened folder") { url in
-            if let folder = folderURL?.standardizedFileURL.path, url.standardizedFileURL.path.hasPrefix(folder + "/") {
-                use(String(url.standardizedFileURL.path.dropFirst(folder.count + 1)))
+            if let folderURL, let inside = FolderPath.relative(url, to: folderURL) {
+                use(inside)
             } else {
                 use(url.path)
             }

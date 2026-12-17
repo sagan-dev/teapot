@@ -33,7 +33,7 @@ struct VariablesView: View {
                     }
                     .padding(16)
                 }
-                .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: Platform.macMin(560), maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
                 VariableInspector(row: selection.flatMap { catalog.row($0) }, env: env, revealed: $revealed)
                     .frame(width: 300)
@@ -41,26 +41,27 @@ struct VariablesView: View {
             Divider()
             footer
         }
-        .frame(minWidth: 900, minHeight: 520)
-        .sheet(item: $adding) { item in
+        .toolWindowFrame(minWidth: 900, minHeight: 520)
+        .dialog(item: $adding) { item in
             AddVariableSheet(item: item, environments: [EnvironmentSet.sharedKey] + workspace.envStore.environmentNames) { v in
                 workspace.addVariable(v.name, env: v.scope, value: v.value, location: v.location)
                 selection = v.name
             }
         }
-        .alert("New environment", isPresented: $showNewEnvironment) {
-            TextField("Name", text: $newEnvironment)
-            Button("Add") {
-                workspace.addEnvironment(newEnvironment)
-                environment = newEnvironment
-                newEnvironment = ""
+        .dialog(isPresented: $showNewEnvironment) {
+            AddEnvironmentPage(existing: workspace.envStore.environmentNames) { name in
+                workspace.addEnvironment(name)
+                environment = name
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Adds an empty environment to http-client.env.json.")
         }
         .onAppear {
             if let name = UserDefaults.standard.string(forKey: "TeapotSelectVariable") { selection = name }
+            #if DEBUG
+            // `-TeapotAddVariable password`: the Add Variable page (screenshots).
+            if let name = UserDefaults.standard.string(forKey: "TeapotAddVariable") {
+                adding = NewVariable(name: name, scope: env ?? EnvironmentSet.sharedKey)
+            }
+            #endif
         }
     }
 
@@ -238,12 +239,14 @@ private struct VariableValueCell: View {
                 Text(candidate.value ?? "").font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
             } else if masked {
                 SecureField("value", text: $text)
+                    .codeInput()
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
                     .focused($focused)
                     .onSubmit { commit(text) }
             } else {
                 TextField("value", text: $text)
+                    .codeInput()
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(Color(nsColor: Theme.jsonString))
@@ -509,6 +512,19 @@ struct NewVariable: Identifiable {
     var value = ""
     var scope: String
     var location: EnvironmentStore.Location = .publicFile
+
+    init(name: String = "", value: String = "", scope: String) {
+        self.name = name
+        self.value = value
+        self.scope = scope
+        location = VariableCatalog.suggestedLocation(for: name)
+    }
+
+    /// No spaces, braces or quotes, and not a `$dynamic` name.
+    static func isValidName(_ name: String) -> Bool {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        return !n.isEmpty && !n.hasPrefix("$") && n.rangeOfCharacter(from: CharacterSet(charactersIn: "{}\" \t")) == nil
+    }
 }
 
 private struct AddVariableSheet: View {
@@ -516,31 +532,85 @@ private struct AddVariableSheet: View {
     @State var item: NewVariable
     let environments: [String]
     let save: (NewVariable) -> Void
+    /// The location follows the name (secret-looking names go to the Keychain) until it is picked.
+    @State private var locationPicked = false
 
     var body: some View {
         Form {
-            TextField("Name", text: $item.name).font(.system(.body, design: .monospaced))
-            if item.location == .publicFile || item.location == .privateFile {
-                TextField("Value", text: $item.value).font(.system(.body, design: .monospaced))
-            } else {
-                SecureField("Value", text: $item.value)
+            Section {
+                TextField("Name", text: $item.name)
+                    .font(.system(.body, design: .monospaced))
+                    .codeInput(ascii: true)
+                    .onChange(of: item.name) { _, name in
+                        if !locationPicked { item.location = VariableCatalog.suggestedLocation(for: name) }
+                    }
+                if item.location == .publicFile || item.location == .privateFile {
+                    TextField("Value", text: $item.value)
+                        .font(.system(.body, design: .monospaced))
+                        .codeInput()
+                } else {
+                    SecureField("Value", text: $item.value)
+                        .codeInput()
+                }
+            } footer: {
+                if !item.name.isEmpty, !NewVariable.isValidName(item.name) {
+                    Text("A name has no spaces or braces and does not start with $.").foregroundStyle(.red)
+                }
             }
-            Picker("Environment", selection: $item.scope) {
-                ForEach(environments, id: \.self) { Text($0).tag($0) }
-            }
-            Picker("Store in", selection: $item.location) {
-                Text("http-client.env.json (shared, committed)").tag(EnvironmentStore.Location.publicFile)
-                Text("http-client.private.env.json (git-ignored)").tag(EnvironmentStore.Location.privateFile)
-                Text("Keychain (this Mac)").tag(EnvironmentStore.Location.keychain(synchronizable: false))
-                Text("iCloud Keychain").tag(EnvironmentStore.Location.keychain(synchronizable: true))
+            Section {
+                Picker("Environment", selection: $item.scope) {
+                    ForEach(environments, id: \.self) { Text($0).tag($0) }
+                }
+                Picker("Store in", selection: Binding(get: { item.location }, set: { item.location = $0; locationPicked = true })) {
+                    Text("http-client.env.json (shared, committed)").tag(EnvironmentStore.Location.publicFile)
+                    Text("http-client.private.env.json (git-ignored)").tag(EnvironmentStore.Location.privateFile)
+                    Text("Keychain (this device)").tag(EnvironmentStore.Location.keychain(synchronizable: false))
+                    Text("iCloud Keychain").tag(EnvironmentStore.Location.keychain(synchronizable: true))
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .onMac { $0.frame(width: 460) }
+        .navigationTitle("Add Variable")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Add") { save(item); dismiss() }.disabled(item.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Add") { save(item); dismiss() }.disabled(!NewVariable.isValidName(item.name))
+            }
+        }
+    }
+}
+
+/// Adds an empty environment to `http-client.env.json`.
+private struct AddEnvironmentPage: View {
+    @Environment(\.dismiss) private var dismiss
+    let existing: [String]
+    let add: (String) -> Void
+    @State private var name = ""
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
+    private var isValid: Bool {
+        !trimmed.isEmpty && trimmed != EnvironmentSet.sharedKey && !existing.contains(trimmed)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Name", text: $name, prompt: Text("staging"))
+                    .font(.system(.body, design: .monospaced))
+                    .codeInput(ascii: true)
+                    .onSubmit { if isValid { add(trimmed); dismiss() } }
+            } footer: {
+                Text(existing.contains(trimmed) ? "An environment with this name exists." : "Adds an empty environment to http-client.env.json.")
+            }
+        }
+        .formStyle(.grouped)
+        .onMac { $0.frame(width: 380) }
+        .navigationTitle("Add Environment")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add") { add(trimmed); dismiss() }.disabled(!isValid)
             }
         }
     }

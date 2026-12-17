@@ -53,7 +53,7 @@ struct WelcomeView: View {
             #endif
             Text("418 Teapot").font(.largeTitle.weight(.semibold))
             Text(Platform.isPad
-                 ? "Open a folder with JetBrains-style .http files — from iCloud Drive, On My iPad or a git client's repositories in Files.\nEnvironments are read from http-client.env.json and http-client.private.env.json."
+                 ? "Open a folder with JetBrains-style .http files — from iCloud Drive, \(Platform.isPhone ? "On My iPhone" : "On My iPad") or a git client's repositories in Files.\nEnvironments are read from http-client.env.json and http-client.private.env.json."
                  : "Open a folder with JetBrains-style .http files.\nEnvironments are read from http-client.env.json and http-client.private.env.json.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
@@ -118,5 +118,28 @@ struct SettingsView: View {
         .frame(width: 420)
         .padding()
         #endif
+    }
+}
+
+/// Under an OpenAPI operation: the environment's `baseUrl` points at the built-in mock server
+/// (127.0.0.1 / localhost on its port), which is stopped — start it here instead of getting a
+/// connection error or another server's 404 page.
+struct MockServerHint: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        let mock = workspace.mock
+        if !mock.isRunning, let base = workspace.environments.variables(for: workspace.selectedEnvironment)["baseUrl"],
+           let url = URL(string: base), ["127.0.0.1", "localhost"].contains(url.host ?? ""), url.port == mock.port {
+            HStack(spacing: 8) {
+                Label("\(base) is the built-in mock server, which is stopped.", systemImage: "theatermasks")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Button("Start") { mock.start(workspace) }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+            }
+        }
     }
 }

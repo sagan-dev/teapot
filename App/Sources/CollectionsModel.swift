@@ -124,7 +124,7 @@ extension Workspace {
             }
         }
         for url in Self.scanSpecs(folderURL) {
-            let rel = url.path.replacingOccurrences(of: folderURL.path + "/", with: "")
+            let rel = FolderPath.display(url, in: folderURL)
             guard !seen.contains(rel), !hidden.contains(rel) else { continue }
             list.append(APICollection(id: rel, source: .file(url), isExplicit: false))
         }
@@ -183,9 +183,8 @@ extension Workspace {
 
     private func addSpecFile(_ url: URL, folderURL: URL) {
         var relative: String
-        let folderPath = folderURL.standardizedFileURL.path + "/"
-        if url.standardizedFileURL.path.hasPrefix(folderPath) {
-            relative = String(url.standardizedFileURL.path.dropFirst(folderPath.count))
+        if let inside = FolderPath.relative(url, to: folderURL) {
+            relative = inside
         } else {
             let dir = folderURL.appendingPathComponent(CollectionsConfig.directoryName).appendingPathComponent("specs", isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

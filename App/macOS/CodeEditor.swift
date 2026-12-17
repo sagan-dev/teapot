@@ -33,6 +33,8 @@ struct CodeEditor: NSViewRepresentable {
     var onPasteText: ((String) -> String?)?
     /// Line numbers and run markers (off for read-only previews).
     var showsGutter = true
+    /// Keeps the scroll position under this key (used by the iOS layouts; unused on the Mac).
+    var scrollKey: String?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

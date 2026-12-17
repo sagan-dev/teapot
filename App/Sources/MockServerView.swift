@@ -12,9 +12,9 @@ struct MockServerView: View {
             Divider()
             SplitHStack {
                 ScrollView { MockRoutesList() }
-                    .frame(minWidth: 380, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: Platform.macMin(380), idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
                 ScrollView { MockRequestLog() }
-                    .frame(minWidth: 380, idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: Platform.macMin(380), idealWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             Text("Routes: `# @mock 200` with inline `# |` lines or a file, JetBrains `<> response.200.json` references, OpenAPI examples. Header `Prefer: code=404` or `example=name` picks a response.")

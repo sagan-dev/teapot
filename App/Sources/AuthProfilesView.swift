@@ -39,14 +39,14 @@ struct AuthProfilesView: View {
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minWidth: 640, minHeight: 420)
+        .toolWindowFrame(minWidth: 640, minHeight: 420)
         .task {
             while !Task.isCancelled {
                 await workspace.refreshAuthStatuses()
                 try? await Task.sleep(for: .seconds(15))
             }
         }
-        .sheet(isPresented: Binding(get: { workspace.deviceCode != nil }, set: { if !$0 { workspace.deviceCode = nil } })) {
+        .dialog(isPresented: Binding(get: { workspace.deviceCode != nil }, set: { if !$0 { workspace.deviceCode = nil } })) {
             if let dc = workspace.deviceCode { DeviceCodeSheet(profile: dc.profile, device: dc.device) }
         }
     }
@@ -169,6 +169,7 @@ private struct DeviceCodeSheet: View {
             .linkButtonStyle()
         }
         .padding(24)
-        .frame(width: 380)
+        .onMac { $0.frame(width: 380) }
+        .navigationTitle("Sign In")
     }
 }
