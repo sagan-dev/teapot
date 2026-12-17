@@ -50,6 +50,51 @@ enum DebugHooks {
         model.selectedID = shop.id
     }
 
+    /// A fresh copy of the bundled samples in the container's tmp folder, opened without saving a
+    /// bookmark (the user's own Samples folder is not touched).
+    static func openFreshSamples(_ workspace: Workspace, name: String) async -> Bool {
+        guard let bundled = Bundle.main.url(forResource: "samples", withExtension: nil) else { return false }
+        for _ in 0..<30 where workspace.folderURL == nil { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .milliseconds(300))
+        let fm = FileManager.default
+        let parent = URL.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
+        let folder = parent.appendingPathComponent("Samples", isDirectory: true)
+        try? fm.removeItem(at: parent)
+        try? fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        guard (try? fm.copyItem(at: bundled, to: folder)) != nil else { return false }
+        workspace.open(folder: folder, saveBookmark: false)
+        return true
+    }
+
+    /// `-TeapotSidebarDemo YES`: a fresh copy of the samples, then a session of expanding and
+    /// collapsing files, collections and tags and selecting rows (the outline regression of 1.0 (2)).
+    static func sidebarDemoIfRequested(_ workspace: Workspace) async {
+        guard UserDefaults.standard.bool(forKey: "TeapotSidebarDemo"), await openFreshSamples(workspace, name: "sidebar-demo") else { return }
+        for _ in 0..<50 where workspace.collections.contains(where: { $0.document == nil }) { try? await Task.sleep(for: .milliseconds(100)) }
+        let step = Duration.milliseconds(400)
+        workspace.expandedFiles = Set(workspace.files.map(\.url))
+        try? await Task.sleep(for: step)
+        workspace.expandedCollections = Set(workspace.collections.map(\.id))
+        try? await Task.sleep(for: step)
+        for c in workspace.collections {
+            for g in c.document?.operationsByTag ?? [] { workspace.expandedTags.insert(Workspace.tagKey(c.id, g.tag)) }
+        }
+        try? await Task.sleep(for: step)
+        if let file = workspace.files.first { workspace.expandedFiles.remove(file.url) }
+        try? await Task.sleep(for: step)
+        if let file = workspace.files.first {
+            workspace.expandedFiles.insert(file.url)
+            workspace.select(.request(file.url, max(0, file.parsed.requests.count - 1)))
+        }
+        try? await Task.sleep(for: step)
+        if let c = workspace.collections.first, let op = c.document?.operations.last { workspace.select(.operation(c.id, op.id)) }
+        try? await Task.sleep(for: step)
+        // Leave only the first collection, its tags and two files open for the screenshot.
+        workspace.expandedCollections = Set(workspace.collections.prefix(1).map(\.id))
+        workspace.expandedFiles = Set(workspace.files.prefix(2).map(\.url))
+        if let file = workspace.files.first { workspace.select(.request(file.url, max(0, file.parsed.requests.count - 1))) }
+    }
+
     /// `-TeapotRunAll YES` runs every request of the file selected by `-TeapotAutoRun`.
     static func runAllIfRequested(_ workspace: Workspace) {
         guard UserDefaults.standard.bool(forKey: "TeapotRunAll") else { return }

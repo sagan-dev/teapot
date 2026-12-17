@@ -226,6 +226,18 @@ extension Workspace {
         reloadCollections()
     }
 
+    /// Specs removed from the sidebar (`hidden` in `.teapot/collections.json`).
+    var hiddenCollectionPaths: [String] {
+        collectionsConfig.collections.filter { $0.hidden == true }.map(\.key)
+    }
+
+    /// Brings every removed spec back (the sidebar's "+" menu and its empty state).
+    func showHiddenCollections() {
+        collectionsConfig.collections.removeAll { $0.hidden == true }
+        saveCollectionsConfig()
+        reloadCollections()
+    }
+
     func collection(id: String) -> APICollection? { collections.first { $0.id == id } }
 
     // MARK: - Search

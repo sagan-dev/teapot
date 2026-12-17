@@ -18,8 +18,8 @@ struct SidebarView: View {
                 }
 
                 Section {
-                    ForEach(workspace.files) { file in
-                        fileRow(file).compactSidebarRow()
+                    ForEach(fileRows) { row in
+                        fileRowView(row).compactSidebarRow()
                     }
                     if workspace.files.isEmpty {
                         Text("No .http files in this folder")
@@ -46,7 +46,8 @@ struct SidebarView: View {
                                     .foregroundStyle(entry.status.map { Theme.statusColor($0) } ?? .red)
                             }
                             .font(.callout)
-                            .tag(entry.item)
+                            // Its own selection value: the same request is also a row of HTTP Files.
+                            .tag(SidebarItem.history(entry.id))
                             .compactSidebarRow()
                         }
                     }
@@ -114,13 +115,25 @@ struct SidebarView: View {
     @ViewBuilder
     private var collectionsSection: some View {
         Section {
-            ForEach(workspace.collections) { collection in
-                CollectionRow(collection: collection).compactSidebarRow()
+            ForEach(collectionRows) { row in
+                CollectionOutlineRow(row: row).compactSidebarRow()
             }
             if workspace.collections.isEmpty {
                 Text("No OpenAPI specs. Name a file *.openapi.yaml or add one with +.")
                     .foregroundStyle(.secondary)
                     .font(.callout)
+            }
+            let hidden = workspace.hiddenCollectionPaths
+            if !hidden.isEmpty {
+                Button {
+                    workspace.showHiddenCollections()
+                } label: {
+                    Label(hidden.count == 1 ? "1 spec removed from the sidebar – Show" : "\(hidden.count) specs removed from the sidebar – Show",
+                          systemImage: "eye.slash")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help(hidden.joined(separator: ", "))
             }
             if let error = workspace.collectionsError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -135,6 +148,8 @@ struct SidebarView: View {
                     Button("Add Spec File…") { workspace.addSpecFile() }
                     Button("Add from URL…") { addingURL = true }
                     Divider()
+                    Button("Show Removed Specs (\(workspace.hiddenCollectionPaths.count))") { workspace.showHiddenCollections() }
+                        .disabled(workspace.hiddenCollectionPaths.isEmpty)
                     Button("Reload Collections") { workspace.reloadCollections() }
                 } label: {
                     Image(systemName: "plus")
@@ -154,29 +169,29 @@ struct SidebarView: View {
             || req.method.localizedCaseInsensitiveContains(filter)
     }
 
+    // MARK: Files outline
+
+    /// Files → requests as flat rows with unique ids (see `Outline`).
+    private var fileRows: [OutlineRow<FileOutlinePayload>] {
+        let nodes: [OutlineNode<FileOutlinePayload>] = workspace.files.compactMap { file in
+            let requests = file.parsed.requests.filter(matches)
+            guard filter.isEmpty || !requests.isEmpty || file.name.localizedCaseInsensitiveContains(filter) else { return nil }
+            let path = file.url.path
+            return OutlineNode(id: .file(path), payload: .file(file), children: requests.map {
+                OutlineNode(id: .request(path, index: $0.index), payload: .request(file, $0))
+            })
+        }
+        return Outline.flatten(nodes) { id in
+            guard !filter.isEmpty || id.raw.hasPrefix("file:") else { return true }
+            return !filter.isEmpty || workspace.files.contains { SidebarRowID.file($0.url.path) == id && workspace.expandedFiles.contains($0.url) }
+        }
+    }
+
     @ViewBuilder
-    private func fileRow(_ file: HTTPFileDocument) -> some View {
-        let requests = file.parsed.requests.filter(matches)
-        if filter.isEmpty || !requests.isEmpty || file.name.localizedCaseInsensitiveContains(filter) {
-            DisclosureGroup(isExpanded: Binding(
-                get: { !filter.isEmpty || workspace.expandedFiles.contains(file.url) },
-                set: { open in
-                    if open { workspace.expandedFiles.insert(file.url) } else { workspace.expandedFiles.remove(file.url) }
-                }
-            )) {
-                ForEach(requests) { req in
-                    HStack(spacing: 6) {
-                        MethodBadge(method: req.method)
-                        Text(req.displayName)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    .font(.callout)
-                    .tag(SidebarItem.request(file.url, req.index))
-                    .help("\(req.method) \(req.url)")
-                    .compactSidebarRow()
-                }
-            } label: {
+    private func fileRowView(_ row: OutlineRow<FileOutlinePayload>) -> some View {
+        switch row.payload {
+        case .file(let file):
+            OutlineDisclosureRow(row: row, toggle: { toggleFile(file) }) {
                 HStack(spacing: 6) {
                     Text("{ }")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -188,95 +203,186 @@ struct SidebarView: View {
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
-                .tag(SidebarItem.file(file.url))
             }
+            .tag(SidebarItem.file(file.url))
+        case .request(let file, let req):
+            OutlineDisclosureRow(row: row, toggle: {}) {
+                HStack(spacing: 6) {
+                    MethodBadge(method: req.method)
+                    Text(req.displayName)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .font(.callout)
+            }
+            .tag(SidebarItem.request(file.url, req.index))
+            .help("\(req.method) \(req.url)")
+        }
+    }
+
+    private func toggleFile(_ file: HTTPFileDocument) {
+        if workspace.expandedFiles.contains(file.url) { workspace.expandedFiles.remove(file.url) } else { workspace.expandedFiles.insert(file.url) }
+    }
+
+    // MARK: Collections outline
+
+    private var collectionRows: [OutlineRow<CollectionOutlinePayload>] {
+        let nodes: [OutlineNode<CollectionOutlinePayload>] = workspace.collections.map { c in
+            var children: [OutlineNode<CollectionOutlinePayload>] = []
+            if let error = c.error {
+                children = [OutlineNode(id: .note(c.id, "error"), payload: .note(c, error, isError: true))]
+            } else if let doc = c.document {
+                children = doc.operationsByTag.map { group in
+                    OutlineNode(id: .tag(c.id, group.tag), payload: .tag(c, group.tag, group.operations.count), children: group.operations.map {
+                        OutlineNode(id: .operation(c.id, $0.id), payload: .operation(c, $0))
+                    })
+                }
+            } else {
+                children = [OutlineNode(id: .note(c.id, "loading"), payload: .note(c, "Loading…", isError: false))]
+            }
+            return OutlineNode(id: .collection(c.id), payload: .collection(c), children: children, isExpandable: true)
+        }
+        return Outline.flatten(nodes) { id in
+            if id.raw.hasPrefix("collection:") { return workspace.expandedCollections.contains(String(id.raw.dropFirst("collection:".count))) }
+            if id.raw.hasPrefix("tag:") {
+                return workspace.collections.contains { c in
+                    (c.document?.operationsByTag ?? []).contains { SidebarRowID.tag(c.id, $0.tag) == id && workspace.expandedTags.contains(Workspace.tagKey(c.id, $0.tag)) }
+                }
+            }
+            return false
         }
     }
 }
 
-/// A collection with its operations grouped by tag (both levels collapsible).
-private struct CollectionRow: View {
-    @Environment(Workspace.self) private var workspace
-    let collection: APICollection
+/// Rows of the HTTP Files outline.
+enum FileOutlinePayload {
+    case file(HTTPFileDocument)
+    case request(HTTPFileDocument, HTTPRequestDefinition)
+}
+
+/// Rows of the Collections outline.
+enum CollectionOutlinePayload {
+    case collection(APICollection)
+    case tag(APICollection, String, Int)
+    case operation(APICollection, OpenAPIOperation)
+    case note(APICollection, String, isError: Bool)
+}
+
+/// One outline row: indentation, its own disclosure chevron (a button) and the content.
+struct OutlineDisclosureRow<Payload, Content: View>: View {
+    let row: OutlineRow<Payload>
+    let toggle: () -> Void
+    @ViewBuilder var content: Content
 
     var body: some View {
-        DisclosureGroup(isExpanded: Binding(
-            get: { workspace.expandedCollections.contains(collection.id) },
-            set: { if $0 { workspace.expandedCollections.insert(collection.id) } else { workspace.expandedCollections.remove(collection.id) } }
-        )) {
-            if let error = collection.error {
-                Label(error, systemImage: error.contains("Swagger") ? "clock.badge.exclamationmark" : "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .lineLimit(3)
-            } else if let doc = collection.document {
-                ForEach(doc.operationsByTag, id: \.tag) { group in
-                    tagGroup(group.tag, operations: group.operations).compactSidebarRow()
-                }
-            } else {
-                ProgressView().controlSize(.small)
+        HStack(spacing: 4) {
+            if row.depth > 0 {
+                Color.clear.frame(width: CGFloat(row.depth) * 14, height: 1)
             }
-        } label: {
-            HStack(spacing: 6) {
-                Text(collection.initials)
-                    .font(.system(size: 9, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 4)
-                    .frame(minWidth: 24, minHeight: 16)
-                    .background(collection.error == nil ? Color.accentColor : .orange, in: .rect(cornerRadius: 4))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(collection.name).lineLimit(1)
-                    Text(collection.id)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: 4)
-                if collection.isLoading { ProgressView().controlSize(.mini) }
-                Text(collection.error == nil ? "\(collection.operationCount)" : "!")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+            Button(action: toggle) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+                    .frame(width: 14, height: 18)
+                    .contentShape(Rectangle())
             }
-            .contextMenu {
-                if let doc = collection.document, !doc.warnings.isEmpty {
-                    Text("\(doc.warnings.count) warnings")
-                    ForEach(doc.warnings.prefix(8), id: \.self) { Text($0) }
-                    Divider()
-                }
-                Button("Reload") { Task { await collection.load() } }
-                if case .file(let url) = collection.source, Platform.canReveal {
-                    Button("Show in Finder") { Platform.reveal([url]) }
-                }
-                Button("Remove from Sidebar", role: .destructive) { workspace.removeCollection(collection) }
-            }
-            .help(collection.document.map { "\($0.title) \($0.version) · OpenAPI \($0.openAPIVersion)" } ?? collection.error ?? collection.id)
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .opacity(row.isExpandable ? 1 : 0)
+            .disabled(!row.isExpandable)
+            .accessibilityLabel(row.isExpanded ? "Collapse" : "Expand")
+            content
         }
     }
+}
 
-    private func tagGroup(_ tag: String, operations: [OpenAPIOperation]) -> some View {
-        let key = collection.id + " " + tag
-        return DisclosureGroup(isExpanded: Binding(
-            get: { workspace.expandedTags.contains(key) || operationSelected(in: operations) },
-            set: { if $0 { workspace.expandedTags.insert(key) } else { workspace.expandedTags.remove(key) } }
-        )) {
-            ForEach(operations) { op in
+/// A row of the Collections outline: a collection, a tag, an operation or a note.
+private struct CollectionOutlineRow: View {
+    @Environment(Workspace.self) private var workspace
+    let row: OutlineRow<CollectionOutlinePayload>
+
+    var body: some View {
+        switch row.payload {
+        case .collection(let collection):
+            OutlineDisclosureRow(row: row, toggle: { toggle(collection) }) {
+                collectionLabel(collection)
+            }
+            .tag(SidebarItem.collection(collection.id))
+        case .tag(let collection, let tag, let count):
+            OutlineDisclosureRow(row: row, toggle: { workspace.toggleTag(collection.id, tag) }) {
+                HStack {
+                    Text(tag).lineLimit(1)
+                    Spacer()
+                    Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { workspace.toggleTag(collection.id, tag) }
+            }
+        case .operation(let collection, let op):
+            OutlineDisclosureRow(row: row, toggle: {}) {
                 OperationRow(operation: op)
-                    .tag(SidebarItem.operation(collection.id, op.id))
-                    .compactSidebarRow()
             }
-        } label: {
-            HStack {
-                Text(tag).lineLimit(1)
-                Spacer()
-                Text("\(operations.count)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+            .tag(SidebarItem.operation(collection.id, op.id))
+        case .note(_, let text, let isError):
+            OutlineDisclosureRow(row: row, toggle: {}) {
+                if isError {
+                    Label(text, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(3)
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(text).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
         }
     }
 
-    private func operationSelected(in operations: [OpenAPIOperation]) -> Bool {
-        guard case .operation(let cid, let oid) = workspace.sidebarSelection, cid == collection.id else { return false }
-        return operations.contains { $0.id == oid }
+    private func toggle(_ collection: APICollection) {
+        if workspace.expandedCollections.contains(collection.id) {
+            workspace.expandedCollections.remove(collection.id)
+        } else {
+            workspace.expandedCollections.insert(collection.id)
+        }
+    }
+
+    private func collectionLabel(_ collection: APICollection) -> some View {
+        HStack(spacing: 6) {
+            Text(collection.initials)
+                .font(.system(size: 9, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4)
+                .frame(minWidth: 24, minHeight: 16)
+                .background(collection.error == nil ? Color.accentColor : .orange, in: .rect(cornerRadius: 4))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(collection.name).lineLimit(1)
+                Text(collection.id)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 4)
+            if collection.isLoading { ProgressView().controlSize(.mini) }
+            Text(collection.error == nil ? "\(collection.operationCount)" : "!")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+        .contextMenu {
+            if let doc = collection.document, !doc.warnings.isEmpty {
+                Text("\(doc.warnings.count) warnings")
+                ForEach(doc.warnings.prefix(8), id: \.self) { Text($0) }
+                Divider()
+            }
+            Button("Reload") { Task { await collection.load() } }
+            if case .file(let url) = collection.source, Platform.canReveal {
+                Button("Show in Finder") { Platform.reveal([url]) }
+            }
+            Button("Remove from Sidebar", role: .destructive) { workspace.removeCollection(collection) }
+        }
+        .help(collection.document.map { "\($0.title) \($0.version) · OpenAPI \($0.openAPIVersion)" } ?? collection.error ?? collection.id)
     }
 }
 

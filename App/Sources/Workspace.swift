@@ -83,6 +83,8 @@ enum SidebarItem: Hashable {
     case collection(String)
     /// Collection id + operation id (`POST /orders`).
     case operation(String, String)
+    /// A History row: its own selection value (selecting it opens the entry's item).
+    case history(UUID)
 }
 
 @Observable
@@ -516,6 +518,11 @@ final class Workspace {
     // MARK: - Navigation
 
     func select(_ item: SidebarItem?) {
+        if case .history(let id)? = item {
+            guard let entry = history.first(where: { $0.id == id }) else { return }
+            select(entry.item)
+            return
+        }
         sidebarSelection = item
         switch item {
         case .file(let url):
@@ -527,10 +534,22 @@ final class Workspace {
             }
         case .collection(let id):
             if expandedCollections.contains(id) { expandedCollections.remove(id) } else { expandedCollections.insert(id) }
-        case .operation(let cid, _):
+        case .operation(let cid, let oid):
             expandedCollections.insert(cid)
-        case nil: break
+            // The tag group of the operation opens too (state, not a forced getter, so it can be
+            // collapsed again).
+            if let group = collection(id: cid)?.document?.operationsByTag.first(where: { $0.operations.contains { $0.id == oid } }) {
+                expandedTags.insert(Self.tagKey(cid, group.tag))
+            }
+        case .history, nil: break
         }
+    }
+
+    static func tagKey(_ collectionID: String, _ tag: String) -> String { collectionID + " " + tag }
+
+    func toggleTag(_ collectionID: String, _ tag: String) {
+        let key = Self.tagKey(collectionID, tag)
+        if expandedTags.contains(key) { expandedTags.remove(key) } else { expandedTags.insert(key) }
     }
 
     func reveal(line: Int, column: Int? = nil) {

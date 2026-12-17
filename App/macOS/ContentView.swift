@@ -33,6 +33,7 @@ struct ContentView: View {
                 workspace.showImport(data: data, fileName: HARParser.looksLikeHAR(data) ? "kettle-and-leaf.har" : "tea-shop.postman_collection.json")
             }
             await DebugHooks.demoSchedulesIfRequested(workspace)
+            await DebugHooks.sidebarDemoIfRequested(workspace)
             #endif
             if let id = d.string(forKey: "TeapotOpenWindow") {
                 try? await Task.sleep(for: .milliseconds(600))
@@ -56,12 +57,15 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .id(session.key)
         } else if let file = workspace.selectedFile {
+            // Both panes and the split view fill the detail column; without a flexible height the
+            // split view took the panes' ideal height and centred a short band (1.0 (2) bug).
             HSplitView {
                 EditorPane(file: file)
-                    .frame(minWidth: 380, idealWidth: 620)
+                    .frame(minWidth: 380, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
                 ResponseView()
-                    .frame(idealWidth: 480)
+                    .frame(idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView(
                 "No .http file selected",

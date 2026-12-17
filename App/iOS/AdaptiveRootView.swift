@@ -94,6 +94,7 @@ struct AdaptiveRootView: View {
             workspace.inlineVariable = name
         }
         await DebugHooks.demoSchedulesIfRequested(workspace)
+        await DebugHooks.sidebarDemoIfRequested(workspace)
         await foldDemo()
         #endif
         if let id = d.string(forKey: "TeapotOpenWindow") {
