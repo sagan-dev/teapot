@@ -141,6 +141,30 @@ enum DebugHooks {
             log("done")
             return
         }
+        // `soak`: mock.http run against the mock server until 500 requests were sent, footprint
+        // logged on the way; the app then stays idle for `leaks`. `-TeapotSoakCount` changes 500.
+        if mode == "soak" {
+            workspace.mock.start(workspace)
+            for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+            workspace.selectedEnvironment = "mock"
+            guard let f = workspace.files.first(where: { $0.relativePath == "mock.http" }) else { log("no mock.http"); return }
+            workspace.select(.file(f.url))
+            let requested = UserDefaults.standard.integer(forKey: "TeapotSoakCount")
+            let target = requested > 0 ? requested : 500
+            var sent = 0, round = 0
+            log("soak start footprint=\(footprintMB()) MB")
+            while sent < target {
+                workspace.runAll(in: f)
+                for _ in 0..<400 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(25)) }
+                sent += f.parsed.requests.count
+                round += 1
+                if round % 10 == 0 { log("soak sent=\(sent) footprint=\(footprintMB()) MB") }
+            }
+            try? await Task.sleep(for: .seconds(2))
+            log("soak end sent=\(sent) footprint=\(footprintMB()) MB")
+            log("done")
+            return
+        }
         // `templates`: the Templates section expanded and one template shown (screenshots).
         if mode == "templates" {
             workspace.collapsedSections = ["history"]
@@ -310,6 +334,16 @@ enum DebugHooks {
         workspace.importModel?.ingest(text: "$ curl -X POST https://127.0.0.1:4180/kettles -H 'Content-Type: application/json' -d '{\"name\":\"K1\"}'")
         log("import detection: \(workspace.importModel?.detection?.summary ?? "none") source=\(workspace.importModel?.source.rawValue ?? "-")")
         log("done")
+    }
+
+    /// The process's physical footprint (what Activity Monitor shows as Memory), in MB.
+    static func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.phys_footprint / 1_048_576) : -1
     }
 
     /// `-TeapotRunAll YES` runs every request of the file selected by `-TeapotAutoRun`.

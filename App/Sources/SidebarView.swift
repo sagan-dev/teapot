@@ -367,18 +367,21 @@ struct OutlineDisclosureRow<Payload, Content: View>: View {
             if row.depth > 0 {
                 Color.clear.frame(width: CGFloat(row.depth) * 14, height: 1)
             }
-            Button(action: toggle) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
-                    .frame(width: 14, height: 18)
-                    .contentShape(Rectangle())
+            if row.isExpandable {
+                Button(action: toggle) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+                        .frame(width: 14, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(row.isExpanded ? "Collapse" : "Expand")
+            } else {
+                // Leaves (requests, operations): only the indent, no hidden button per row.
+                Color.clear.frame(width: 14, height: 18)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .opacity(row.isExpandable ? 1 : 0)
-            .disabled(!row.isExpandable)
-            .accessibilityLabel(row.isExpanded ? "Collapse" : "Expand")
             content
                 .scrollerSafeTrailing()
         }
