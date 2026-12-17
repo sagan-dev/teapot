@@ -115,6 +115,9 @@ final class Workspace {
     var collectionsConfig = CollectionsConfig()
     var collectionsError: String?
     var expandedCollections: Set<String> = []
+    /// The first load of the opened folder expanded its first rows (later reloads do not).
+    @ObservationIgnored var collectionsExpansionSeeded = false
+    @ObservationIgnored var filesExpansionSeeded = false
     /// `collectionID + " " + tag`.
     var expandedTags: Set<String> = []
     @ObservationIgnored var sessions: [String: OperationSession] = [:]
@@ -472,6 +475,15 @@ final class Workspace {
     func open(folder url: URL, saveBookmark: Bool) {
         accessedURL?.stopAccessingSecurityScopedResource()
         accessedURL = url.startAccessingSecurityScopedResource() ? url : nil
+        if folderURL?.standardizedFileURL != url.standardizedFileURL {
+            // Another folder: its rows start from the defaults again.
+            collections = []
+            expandedCollections = []
+            expandedFiles = []
+            expandedTags = []
+            collectionsExpansionSeeded = false
+            filesExpansionSeeded = false
+        }
         folderURL = url
         runTask?.cancel()
         results = []
@@ -518,7 +530,7 @@ final class Workspace {
         reloadCollections()
         mock.refreshRoutes(self)
         if selectedFile == nil { selectedFileURL = files.first?.url }
-        expandedFiles.formUnion(files.prefix(3).map(\.url))
+        expandedFiles = SidebarExpansion.reloaded(expandedFiles, seeded: &filesExpansionSeeded, ids: files.map(\.url), defaultExpanded: 3)
     }
 
     func loadEnvironments() {

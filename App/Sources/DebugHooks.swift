@@ -138,6 +138,25 @@ enum DebugHooks {
             log("done")
             return
         }
+        // `removal`: Delete Request + Undo (byte check), History delete, a collapsed section, and
+        // the Undo toast left on screen (screenshots).
+        if mode == "removal" {
+            if let f = workspace.files.first(where: { $0.relativePath == "mock.http" }), f.parsed.requests.count > 1 {
+                let before = f.text
+                let count = f.parsed.requests.count
+                workspace.deleteRequest(1, in: f)
+                log(f.parsed.requests.count == count - 1 ? "delete ok" : "FAIL delete count")
+                workspace.performUndo()
+                log(f.text == before ? "undo ok" : "FAIL undo text differs")
+                workspace.collapsedSections = ["history"]
+                workspace.expandedFiles.insert(f.url)
+                workspace.select(.request(f.url, 0))
+                workspace.deleteRequest(2, in: f)
+            }
+            try? await Task.sleep(for: .milliseconds(900))
+            log("done")
+            return
+        }
         // `open`: only the fresh samples with auth.http selected (screenshots).
         if mode == "open" {
             if let f = workspace.files.first(where: { $0.relativePath == "auth.http" }) {

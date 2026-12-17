@@ -182,12 +182,31 @@ extension Workspace {
             guard !seen.contains(rel), !hidden.contains(rel) else { continue }
             list.append(APICollection(id: rel, source: .file(url), isExplicit: false))
         }
-        // Keep loaded documents of unchanged collections while reloading.
-        collections = list
-        expandedCollections.formUnion(list.prefix(2).map(\.id))
+        // Keep loaded collections (document, cache state) that are still listed the same way, so
+        // a remove / hide / add reloads nothing else and the outline keeps its rows.
+        let previous = Dictionary(collections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let network = APICollection.refreshesOnOpen
+        var fresh: [APICollection] = []
+        list = list.map { c in
+            if let old = previous[c.id], old.source == c.source, old.isExplicit == c.isExplicit, old.nameOverride == c.nameOverride,
+               old.document != nil || old.isLoading {
+                return old
+            }
+            fresh.append(c)
+            return c
+        }
+        collections = list
+        // Only the folder's first load expands the first rows; later reloads keep the user's state.
+        expandedCollections = SidebarExpansion.reloaded(expandedCollections, seeded: &collectionsExpansionSeeded,
+                                                        ids: list.map(\.id), defaultExpanded: 2)
+        // New rows load; kept spec files are re-read in place (the file may have changed).
+        let freshIDs = Set(fresh.map(\.id))
         for c in list {
-            Task { await c.load(network: network) }
+            if freshIDs.contains(c.id) {
+                Task { await c.load(network: network) }
+            } else if case .file = c.source, !c.isLoading {
+                Task { await c.load(network: false) }
+            }
         }
     }
 
