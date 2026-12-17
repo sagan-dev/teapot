@@ -43,13 +43,13 @@ struct VariablesView: View {
         }
         .toolWindowFrame(minWidth: 900, minHeight: 520)
         .dialog(item: $adding) { item in
-            AddVariableSheet(item: item, environments: [EnvironmentSet.sharedKey] + workspace.envStore.environmentNames) { v in
+            AddVariableSheet(item: item, environments: [EnvironmentSet.sharedKey] + workspace.environmentNames) { v in
                 workspace.addVariable(v.name, env: v.scope, value: v.value, location: v.location)
                 selection = v.name
             }
         }
         .dialog(isPresented: $showNewEnvironment) {
-            AddEnvironmentPage(existing: workspace.envStore.environmentNames) { name in
+            AddEnvironmentPage(existing: workspace.environmentNames) { name in
                 workspace.addEnvironment(name)
                 environment = name
             }
@@ -68,18 +68,28 @@ struct VariablesView: View {
     private func header(env: String?) -> some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Variables").font(.title3.weight(.semibold))
+                Text("Variables").font(.title3.weight(.semibold)).foregroundStyle(.primary)
                 Text("Shared values are committed. Secrets live in the private file or the Keychain and never reach git.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                // Env files apply per directory: say which ones the selected file uses.
+                Text(workspace.selectedFile.map { "\($0.relativePath): " } ?? "")
+                    + Text(workspace.environmentSourceDescription)
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .layoutPriority(1)
             Spacer()
-            Picker("Environment", selection: Binding(get: { env }, set: { environment = $0 })) {
+            let picker = Picker("Environment", selection: Binding(get: { env }, set: { environment = $0 })) {
                 Text("$shared only").tag(String?.none)
-                ForEach(workspace.envStore.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
+                ForEach(workspace.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
             }
-            .pickerStyle(.segmented)
-            .fixedSize()
+            // Many environments (a subfolder's plus the root's) do not fit a segmented control.
+            if workspace.environmentNames.count > 4 {
+                picker.pickerStyle(.menu).fixedSize()
+            } else {
+                picker.pickerStyle(.segmented).fixedSize()
+            }
             Button("Environment", systemImage: "plus") { showNewEnvironment = true }
                 .help("Add an environment to http-client.env.json")
             Button("Variable", systemImage: "plus") {

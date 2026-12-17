@@ -274,6 +274,19 @@ docs/run-history.md               the .teapot/runs/ run file format
   private `$shared` → `$shared`) → `client.global`.
   Values may reference other variables (bounded recursion). Unresolved variables
   in the URL stop the request; elsewhere they are sent as-is and reported.
+- **Env files apply per folder**, as in the JetBrains HTTP Client ("For File" environments).
+  A `.http` file uses the `http-client.env.json` / `http-client.private.env.json` of its own
+  folder, then each parent folder up to the opened one. Each environment comes **whole from the
+  nearest folder that defines it** (in either file). That folder's public and private files merge
+  as usual (private wins). Variables are not merged across folders: `api/`'s `dev` hides the
+  root's `dev`, while an environment only the root defines (`stage`) still applies in `api/`.
+  `$shared` comes from the environment's folder. The environment picker lists the environments
+  of the selected file's folders. Switching to a file without the selected environment picks the
+  first one and says so in the picker. New variables go to the env files the environment comes
+  from; if no folder up the chain has env files, they are created next to the `.http` file.
+  Keychain items of a subfolder are named `<workspace id>/<subfolder>/<env>/<name>`. Env files
+  are re-read when they change on disk. Run All, scenarios and schedules use the env files of
+  the file they run. OpenAPI operations use the opened folder's.
 - **Execution** uses an ephemeral `URLSession` (cookies kept for the app session,
   no cache). A per-task delegate decides on redirects and records the protocol
   (`http/1.1`, `h2`). Duration is wall-clock to the last byte; size = body +

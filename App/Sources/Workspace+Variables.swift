@@ -29,7 +29,7 @@ extension Workspace {
 
     func variableCatalog(environment: String?) -> VariableCatalog {
         VariableCatalog.build(
-            environment: environment, store: envStore, secrets: secrets,
+            environment: environment, store: envStore(for: environment), secrets: secrets,
             fileVariables: selectedFile?.parsed.variables ?? [:], fileName: selectedFile?.name,
             globals: globals.variables
         )
@@ -43,12 +43,14 @@ extension Workspace {
 
     // MARK: Editing
 
-    func mutateEnvironments(_ change: (inout EnvironmentStore) throws -> Void) {
-        var store = envStore
+    /// Edits the env files `env` belongs to for the selected file: the directory it is defined
+    /// in, else the nearest directory with an env file, else the file's own directory (new files).
+    func mutateEnvironments(env: String?, _ change: (inout EnvironmentStore) throws -> Void) {
+        var store = envStore(for: env)
         do {
             try change(&store)
-            try store.save()
-            envStore = store
+            try envScopes.save(store)
+            rebuildEnvChain()
             variablesError = nil
         } catch {
             variablesError = String(describing: error)
@@ -58,40 +60,47 @@ extension Workspace {
     }
 
     func updateVariable(_ name: String, env: String, value: String) {
-        mutateEnvironments { try $0.update(value, name: name, env: env, secrets: secrets) }
+        mutateEnvironments(env: env) { try $0.update(value, name: name, env: env, secrets: secrets) }
     }
 
     func addVariable(_ name: String, env: String, value: String, location: EnvironmentStore.Location) {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty else { return }
-        mutateEnvironments { try $0.set(value, name: n, env: env, location: location, secrets: secrets) }
+        mutateEnvironments(env: env) { try $0.set(value, name: n, env: env, location: location, secrets: secrets) }
     }
 
     func removeVariable(_ name: String, env: String) {
-        mutateEnvironments { try $0.remove(name, env: env, secrets: secrets) }
+        mutateEnvironments(env: env) { try $0.remove(name, env: env, secrets: secrets) }
     }
 
     func moveToKeychain(_ name: String, env: String, synchronizable: Bool) {
-        mutateEnvironments { try $0.moveToKeychain(name, env: env, synchronizable: synchronizable, secrets: secrets) }
+        mutateEnvironments(env: env) { try $0.moveToKeychain(name, env: env, synchronizable: synchronizable, secrets: secrets) }
     }
 
     func moveToPrivateFile(_ name: String, env: String) {
-        mutateEnvironments { try $0.moveToPrivateFile(name, env: env, secrets: secrets) }
+        mutateEnvironments(env: env) { try $0.moveToPrivateFile(name, env: env, secrets: secrets) }
     }
 
     /// Migration helper: every plain value of `http-client.private.env.json` → Keychain.
     func moveAllPrivateValuesToKeychain() {
-        mutateEnvironments { store in
-            for item in store.privatePlainValues {
-                try store.moveToKeychain(item.name, env: item.env, secrets: secrets)
+        for var store in envChain.stores where !store.privatePlainValues.isEmpty {
+            do {
+                for item in store.privatePlainValues {
+                    try store.moveToKeychain(item.name, env: item.env, secrets: secrets)
+                }
+                try envScopes.save(store)
+            } catch {
+                variablesError = String(describing: error)
             }
         }
+        rebuildEnvChain()
+        configureAuth()
     }
 
     func addEnvironment(_ name: String) {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty, n != EnvironmentSet.sharedKey else { return }
-        mutateEnvironments { $0.addEnvironment(n) }
+        mutateEnvironments(env: nil) { $0.addEnvironment(n) }
     }
 
     func clearGlobal(_ name: String) {
@@ -104,16 +113,18 @@ extension Workspace {
     /// Demo mode: Keychain references get fictional in-memory values.
     func seedDemoSecretsIfNeeded() {
         guard let demo = secrets as? InMemorySecretStore else { return }
-        for doc in envStore.documents {
+        for store in envChain.stores {
+          for doc in store.documents {
             for env in [EnvironmentSet.sharedKey] + doc.environmentNames {
                 for (name, entry) in doc.entries(in: env) {
                     guard case .secret = entry else { continue }
-                    let account = envStore.account(env: env, name: name)
+                    let account = store.account(env: env, name: name)
                     if (try? demo.read(account: account)) == nil {
                         try? demo.write("demo-\(name)-7f3a9c41e2b8", account: account, synchronizable: false)
                     }
                 }
             }
+          }
         }
     }
 
@@ -209,7 +220,7 @@ extension Workspace {
         default:
             return nil
         }
-        mutateEnvironments { store in
+        mutateEnvironments(env: env) { store in
             var doc = store.publicDocument ?? EnvironmentDocument(kind: .publicFile)
             doc.setAuthEntry(.object(pairs), id: id, in: env)
             store.publicDocument = doc

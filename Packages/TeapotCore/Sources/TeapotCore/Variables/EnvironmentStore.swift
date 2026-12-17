@@ -173,6 +173,8 @@ public struct EnvironmentStore: Sendable {
     /// Stable id used in Keychain accounts (`<id>/<env>/<name>`); kept in `.teapot/workspace.json`.
     public var workspaceID: String
     private var workspaceIDIsNew: Bool
+    /// A subfolder's store (`EnvironmentScopes`): its Keychain id derives from the opened folder's.
+    public internal(set) var isSubfolder = false
 
     public static let workspaceFileName = "workspace.json"
 
@@ -391,12 +393,23 @@ public struct EnvironmentStore: Sendable {
         for doc in documents {
             try doc.text.write(to: directory.appendingPathComponent(doc.fileName), atomically: true, encoding: .utf8)
         }
-        let hasSecrets = documents.contains { doc in
+        if hasSecretReferences, !isSubfolder { try persistWorkspaceID() }
+    }
+
+    /// Whether a file holds a `{"keychain": …}` reference.
+    public var hasSecretReferences: Bool {
+        documents.contains { doc in
             ([EnvironmentSet.sharedKey] + doc.environmentNames).contains { env in
                 doc.entries(in: env).contains { if case .secret = $0.entry { true } else { false } }
             }
         }
-        if hasSecrets, workspaceIDIsNew {
+    }
+
+    /// Writes `.teapot/workspace.json` if the id is not on disk yet (a subfolder's Keychain item
+    /// needs the opened folder's id to stay the same).
+    public mutating func persistWorkspaceID() throws {
+        guard let directory, workspaceIDIsNew, !isSubfolder else { return }
+        do {
             let url = Self.workspaceFileURL(in: directory)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try OrderedJSON.object([("id", .string(workspaceID))]).formatted().appending("\n")

@@ -12,12 +12,14 @@ struct EnvironmentPicker: View {
                 set: { workspace.selectedEnvironment = $0 }
             )) {
                 Text("No Environment").tag(String?.none)
-                ForEach(workspace.environments.names, id: \.self) { name in
+                ForEach(workspace.environmentNames, id: \.self) { name in
                     Text(name).tag(String?.some(name))
                 }
             }
             .pickerStyle(.inline)
             Divider()
+            if let note = workspace.environmentScopeNote { Text(note) }
+            Text(workspace.environmentSourceDescription)
             Button("Reload Environments") { workspace.loadEnvironments() }
             Button("Environments & Variables…") { openWindow(id: "variables") }
             Button("Auth Profiles…") { openWindow(id: "auth") }
@@ -32,7 +34,7 @@ struct EnvironmentPicker: View {
                 Text(workspace.selectedEnvironment ?? "No env")
             }
         }
-        .help(workspace.environmentError ?? "Environment from http-client.env.json (+ private overrides)")
+        .help(workspace.environmentError ?? workspace.environmentScopeNote ?? workspace.environmentSourceDescription)
     }
 }
 

@@ -22,7 +22,7 @@ struct CookieJarView: View {
             HStack(spacing: 10) {
                 Picker("Environment", selection: $environment) {
                     Text("No environment").tag(String?.none)
-                    ForEach(workspace.envStore.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
+                    ForEach(workspace.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
                 }
                 .fixedSize()
                 TextField("Filter", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
@@ -162,7 +162,7 @@ struct NetworkSettingsView: View {
     @State private var saved = false
 
     var body: some View {
-        let names = workspace.envStore.environmentNames
+        let names = workspace.environmentNames
         VStack(spacing: 0) {
             if names.isEmpty {
                 ContentUnavailableView("No environments", systemImage: "network",
@@ -279,14 +279,14 @@ struct NetworkSettingsView: View {
         }
         .toolWindowFrame(minWidth: 620, minHeight: 560)
         .onAppear {
-            environment = workspace.selectedEnvironment ?? workspace.envStore.environmentNames.first ?? ""
+            environment = workspace.selectedEnvironment ?? workspace.environmentNames.first ?? ""
             load()
         }
     }
 
     private func load() {
-        ssl = workspace.envStore.sslConfiguration(for: environment) ?? SSLConfigurationSpec()
-        proxy = workspace.envStore.proxySettings(for: environment) ?? ProxySettings()
+        ssl = workspace.envStore(for: environment).sslConfiguration(for: environment) ?? SSLConfigurationSpec()
+        proxy = workspace.envStore(for: environment).proxySettings(for: environment) ?? ProxySettings()
         certificateMode = ssl.clientIdentity != nil ? 2 : (ssl.clientCertificate != nil ? 1 : 0)
         passphrase = ""
         proxyPassword = ""

@@ -313,7 +313,7 @@ final class ImportModel: Identifiable {
                     }
                 }
                 let fileURL = target.appendingPathComponent(built.importResult.files[0].path)
-                if workspace.envStore.environmentNames.contains(recording.options.environment) {
+                if workspace.environmentNames.contains(recording.options.environment) {
                     workspace.selectedEnvironment = recording.options.environment
                 }
                 workspace.selectedFileURL = fileURL

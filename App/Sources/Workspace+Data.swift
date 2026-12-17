@@ -20,7 +20,7 @@ extension Workspace {
     /// globals, the `# @data` file is read; nothing is sent.
     func previewIterations(_ request: HTTPRequestDefinition, in file: HTTPFileDocument) async -> IterationPreview {
         var context = RunContext(file: file.parsed, fileName: file.name, baseDirectory: file.url.deletingLastPathComponent(),
-                                 environment: environments.variables(for: selectedEnvironment), settings: settings,
+                                 environment: environmentVariables(for: selectedEnvironment, file: file.url), settings: settings,
                                  auth: nil, redactor: redactor)
         context.keepWebSocketsOpen = false
         return await runner.preview(request, context: context)

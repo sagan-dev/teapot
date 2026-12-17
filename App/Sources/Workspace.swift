@@ -93,7 +93,11 @@ final class Workspace {
     // Folder & files
     private(set) var folderURL: URL?
     private(set) var files: [HTTPFileDocument] = []
-    var selectedFileURL: URL?
+    var selectedFileURL: URL? {
+        didSet {
+            if oldValue?.deletingLastPathComponent() != selectedFileURL?.deletingLastPathComponent() { environmentScopeDidChange() }
+        }
+    }
     var sidebarSelection: SidebarItem?
     var expandedFiles: Set<URL> = []
     private(set) var folderError: String?
@@ -124,8 +128,39 @@ final class Workspace {
     }
 
     // Variables & secrets (M4)
-    /// Both env files as edited documents; `environments` is derived from it.
-    var envStore = EnvironmentStore()
+    /// The env files of every directory of the folder, loaded per directory on first use.
+    @ObservationIgnored var envScopes = EnvironmentScopes(root: URL(fileURLWithPath: NSTemporaryDirectory()))
+    /// The env files that apply to the selected file: its directory, then each parent up to the
+    /// opened folder (JetBrains: the nearest directory that defines an environment wins).
+    private(set) var envChain = EnvironmentChain(stores: [EnvironmentStore()])
+    /// Shown under the environment picker when the selected file's directories do not define the
+    /// environment that was selected for the previous file.
+    private(set) var environmentScopeNote: String?
+    @ObservationIgnored private var envWatchTask: Task<Void, Never>?
+
+    /// The env files `selectedEnvironment` is read from and edited in (both files of one directory).
+    var envStore: EnvironmentStore {
+        get { envStore(for: selectedEnvironment) }
+        set { envScopes.update(newValue, at: envScopes.relativeDirectory(of: newValue)); rebuildEnvChain() }
+    }
+
+    func envStore(for env: String?) -> EnvironmentStore {
+        envChain.stores[envChain.editTargetIndex(for: env)]
+    }
+
+    /// "From api/http-client.env.json": where the selected environment is read from.
+    var environmentSourceDescription: String {
+        let store = envStore
+        guard !store.documents.isEmpty else {
+            return "No http-client.env.json in this file's folder or its parents"
+        }
+        let dir = envScopes.relativeDirectory(of: store)
+        let names = store.documents.map(\.fileName).joined(separator: " + ")
+        return "From " + (dir.isEmpty ? names : "\(dir)/ – \(names)")
+    }
+
+    /// Environments the selected file can use (nearest directory first).
+    var environmentNames: [String] { envChain.environmentNames }
     @ObservationIgnored let secrets: SecretStore
     /// OAuth tokens obtained this session — masked like other secrets.
     var obtainedTokens: [String] = []
@@ -402,7 +437,7 @@ final class Workspace {
     /// Mac the selection stays and the operation shows a Start hint while the mock is stopped.
     func prepareSampleMockEnvironment() {
         let base = "http://127.0.0.1:\(mock.port)"
-        if !envStore.environmentNames.contains("mock") {
+        if !environmentNames.contains("mock") {
             addVariable("baseUrl", env: "mock", value: base, location: .publicFile)
         }
         #if os(iOS)
@@ -463,24 +498,72 @@ final class Workspace {
 
     func loadEnvironments() {
         guard let folderURL else { return }
-        do {
-            envStore = try EnvironmentStore.load(from: folderURL)
-            environmentError = nil
-        } catch {
-            envStore = EnvironmentStore(directory: nil)
-            environmentError = String(describing: error)
-        }
-        seedDemoSecretsIfNeeded()
-        refreshEnvironmentValues()
+        envScopes = EnvironmentScopes(root: folderURL)
+        watchEnvironmentFiles()
+        rebuildEnvChain()
         if let sel = selectedEnvironment, !environments.names.contains(sel) { selectedEnvironment = nil }
-        if selectedEnvironment == nil { selectedEnvironment = envStore.environmentNames.first }
+        if selectedEnvironment == nil { selectedEnvironment = environmentNames.first }
         configureAuth()
         refreshNetworkWarnings()
     }
 
     /// Recomputes the flat environment values (after edits or Keychain changes).
     func refreshEnvironmentValues() {
-        environments = envStore.environmentSet(secrets: secrets)
+        environments = envChain.environmentSet(secrets: secrets)
+    }
+
+    /// Reads the chain of the selected file (cached per directory) and its values.
+    func rebuildEnvChain() {
+        envChain = envScopes.chain(for: selectedFileURL)
+        let dirs = envScopes.chainDirectories(for: selectedFileURL)
+        environmentError = dirs.compactMap { dir in
+            envScopes.errors[dir].map { dir.isEmpty ? $0 : "\(dir): \($0)" }
+        }.first
+        seedDemoSecretsIfNeeded()
+        refreshEnvironmentValues()
+    }
+
+    /// Another directory's env files apply now: keep the environment if it exists there, else
+    /// take the first one and say so.
+    func environmentScopeDidChange() {
+        guard folderURL != nil else { return }
+        rebuildEnvChain()
+        let names = environmentNames
+        if let sel = selectedEnvironment, !names.contains(sel) {
+            let next = names.first
+            environmentScopeNote = next.map { "No “\(sel)” for this file – using “\($0)”" } ?? "No “\(sel)” for this file"
+            selectedEnvironment = next
+        } else {
+            if selectedEnvironment == nil, let first = names.first { selectedEnvironment = first }
+            environmentScopeNote = nil
+        }
+        configureAuth()
+        refreshNetworkWarnings()
+    }
+
+    /// Checks the loaded directories' env files every 2 s (a `stat` of two files each).
+    private func watchEnvironmentFiles() {
+        guard envWatchTask == nil else { return }
+        envWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                self?.reloadChangedEnvironmentFiles()
+            }
+        }
+    }
+
+    /// Env files changed on disk (another editor, git): reload the affected directories.
+    func reloadChangedEnvironmentFiles() {
+        guard folderURL != nil, !envScopes.changedDirectories().isEmpty else { return }
+        rebuildEnvChain()
+        configureAuth()
+        refreshNetworkWarnings()
+    }
+
+    /// Variables of `env` for a file that is not necessarily the selected one (Run All of another
+    /// file, schedules, scenarios).
+    func environmentVariables(for env: String?, file: URL?) -> [String: String] {
+        envScopes.chain(for: file).variables(for: env, secrets: secrets)
     }
 
     #if os(macOS)
@@ -662,7 +745,9 @@ final class Workspace {
         runTitle = title
         var context = RunContext(
             file: file, fileName: fileName, baseDirectory: baseDirectory,
-            environment: environments.variables(for: selectedEnvironment), settings: settings,
+            // The env files of the run file's own directory chain (Run All of any file, scenarios).
+            environment: environmentVariables(for: selectedEnvironment, file: baseDirectory?.appendingPathComponent(fileName)),
+            settings: settings,
             auth: authManager, redactor: redactor
         )
         let runner = runner

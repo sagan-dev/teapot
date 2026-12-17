@@ -72,7 +72,7 @@ extension Workspace {
     /// Saves `SSLConfiguration` / `Proxy` of `env` to the private env file, secrets to the Keychain.
     func saveNetworkSettings(env: String, ssl: SSLConfigurationSpec, proxy: ProxySettings,
                              passphrase: String?, proxyPassword: String?) {
-        mutateEnvironments { store in
+        mutateEnvironments(env: env) { store in
             store.setNetworkSettings(ssl: ssl, proxy: proxy, env: env)
             if let passphrase {
                 if passphrase.isEmpty { try? secrets.delete(account: store.passphraseAccount(env: env)) }

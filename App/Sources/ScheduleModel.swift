@@ -185,9 +185,11 @@ final class ScheduleModel {
             return
         }
         running.insert(schedule.id)
-        let environment = workspace.environments.variables(for: schedule.environment)
+        // The env files of the scheduled file's own directory chain, not the selected file's.
+        let environment = workspace.environmentVariables(for: schedule.environment, file: url)
         let base = workspace.settings
-        let network = workspace.envStore.networkConfiguration(for: schedule.environment, secrets: workspace.secrets).0
+        let network = workspace.envScopes.chain(for: url).store(for: schedule.environment)
+            .networkConfiguration(for: schedule.environment, secrets: workspace.secrets).0
         let settings = ExecutionSettings(followRedirects: base.followRedirects, timeout: base.timeout, network: network)
         // Own globals (seeded from the folder's) so a scheduled run never races an interactive one.
         let globals = GlobalVariableStore()

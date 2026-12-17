@@ -17,7 +17,7 @@ struct CompactVariablesView: View {
             Section {
                 Picker("Environment", selection: Binding(get: { env }, set: { environment = $0 })) {
                     Text("No environment").tag(String?.none)
-                    ForEach(workspace.envStore.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
+                    ForEach(workspace.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
                 }
             } footer: {
                 Text("Read-only here. Secrets stay in the Keychain; private values are masked until revealed.")
@@ -74,7 +74,7 @@ struct CompactCookiesView: View {
             Section {
                 Picker("Environment", selection: Binding(get: { env }, set: { environment = $0 })) {
                     Text("No environment").tag(String?.none)
-                    ForEach(workspace.envStore.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
+                    ForEach(workspace.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
                 }
             }
             Section("\(cookies.count) cookie\(cookies.count == 1 ? "" : "s")") {
@@ -114,10 +114,10 @@ struct CompactNetworkView: View {
     @State private var environment: String?
 
     var body: some View {
-        let names = workspace.envStore.environmentNames
+        let names = workspace.environmentNames
         let env = environment ?? workspace.selectedEnvironment ?? names.first
-        let ssl = env.flatMap { workspace.envStore.sslConfiguration(for: $0) } ?? SSLConfigurationSpec()
-        let proxy = env.flatMap { workspace.envStore.proxySettings(for: $0) } ?? ProxySettings()
+        let ssl = env.flatMap { workspace.envStore(for: $0).sslConfiguration(for: $0) } ?? SSLConfigurationSpec()
+        let proxy = env.flatMap { workspace.envStore(for: $0).proxySettings(for: $0) } ?? ProxySettings()
         Form {
             Section {
                 Picker("Environment", selection: Binding(get: { env }, set: { environment = $0 })) {

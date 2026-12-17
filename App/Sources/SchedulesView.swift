@@ -134,7 +134,7 @@ private struct ScheduleDetail: View {
                     }
                     Picker("Environment", selection: $schedule.environment) {
                         Text("No environment").tag(String?.none)
-                        ForEach(workspace.envStore.environmentNames, id: \.self) { Text($0).tag(Optional($0)) }
+                        ForEach(workspace.environmentNames, id: \.self) { Text($0).tag(Optional($0)) }
                     }
                     Picker("Repeat", selection: kind) {
                         ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }

@@ -1,0 +1,15 @@
+# Env files apply per folder, as in the JetBrains HTTP Client: the requests here use
+# Kettle Fleet/http-client.env.json ("acc", "prod"), not the env files of Samples/.
+# The nearest folder that defines an environment wins, whole; parents fill in the rest.
+
+### List the fleet (acc runs on the built-in mock server)
+GET {{fleetUrl}}/kettles
+Accept: application/json
+X-Client-Id: {{clientId}}
+
+### Boil kettle 1
+POST {{fleetUrl}}/kettles/1/boil
+Content-Type: application/json
+X-Client-Id: {{clientId}}
+
+{"target": 95}
