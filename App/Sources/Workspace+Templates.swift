@@ -1,5 +1,6 @@
 import SwiftUI
 import TeapotCore
+import UniformTypeIdentifiers
 
 /// Templates (they replace Open Samples): runnable examples shipped with the app. They are
 /// read-only: the folder the app runs them from is a private copy, refreshed from the app bundle
