@@ -11,7 +11,7 @@ struct EditorPane: View {
         let graphQL = workspace.graphQL
         let diagnostics = graphQL.diagnostics(for: file, resolver: resolver)
         let request = workspace.currentRequest
-        let showData = workspace.editorTab == .data && request != nil
+        let showData = workspace.editorTab != .request && request != nil
         VStack(spacing: 0) {
             RequestBar(file: file)
             if let request {
@@ -26,8 +26,14 @@ struct EditorPane: View {
             .opacity(showData ? 0 : 1)
             .allowsHitTesting(!showData)
             if showData, let request {
-                DataView(file: file, request: request)
-                    .background(.background)
+                Group {
+                    if workspace.editorTab == .tests {
+                        TestsTabView(file: file, request: request)
+                    } else {
+                        DataView(file: file, request: request)
+                    }
+                }
+                .background(.background)
             }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,11 +117,12 @@ private struct EditorTabBar: View {
             Picker("Editor", selection: $workspace.editorTab) {
                 Text("Request").tag(EditorTab.request)
                 Label(request.flatMap(DataBinding.init).map { _ in "Data · CSV" } ?? "Data", systemImage: "tablecells").tag(EditorTab.data)
+                Text("Tests").tag(EditorTab.tests)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .help("Data: the iterations of the request under the cursor (loops and # @data files)")
+            .help("Data: the variables and iterations of the request. Tests: its checks and their last results")
             Spacer()
             focusControls
         }

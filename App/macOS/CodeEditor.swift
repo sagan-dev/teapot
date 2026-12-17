@@ -25,6 +25,8 @@ struct CodeEditor: NSViewRepresentable {
     var onRunLine: ((Int) -> Void)?
     /// Adds "Inspect JWT" to the context menu when the click / selection is on a JWT.
     var onInspectJWT: ((String) -> Void)?
+    /// More context-menu items for the UTF-16 offset under the pointer / selection.
+    var contextActions: ((Int) -> [EditorContextAction])?
     /// Column of `revealLine` (1-based), when known.
     var revealColumn: Int?
     var diagnostics: [EditorDiagnostic] = []
@@ -246,6 +248,18 @@ struct CodeEditor: NSViewRepresentable {
         }
 
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
+            if let actions = parent.contextActions?(charIndex), !actions.isEmpty {
+                var at = 0
+                for a in actions {
+                    let item = NSMenuItem(title: a.title, action: #selector(runContextAction(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.image = NSImage(systemSymbolName: a.systemImage, accessibilityDescription: nil)
+                    item.representedObject = ContextActionBox(a.action)
+                    menu.insertItem(item, at: at)
+                    at += 1
+                }
+                menu.insertItem(.separator(), at: at)
+            }
             guard parent.onInspectJWT != nil else { return menu }
             let ns = view.string as NSString
             let selected = ns.substring(with: view.selectedRange())
@@ -267,6 +281,15 @@ struct CodeEditor: NSViewRepresentable {
             menu.insertItem(item, at: 0)
             menu.insertItem(.separator(), at: 1)
             return menu
+        }
+
+        @objc func runContextAction(_ sender: NSMenuItem) {
+            (sender.representedObject as? ContextActionBox)?.action()
+        }
+
+        final class ContextActionBox {
+            let action: () -> Void
+            init(_ action: @escaping () -> Void) { self.action = action }
         }
 
         @objc func inspectJWT(_ sender: NSMenuItem) {

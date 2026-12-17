@@ -207,6 +207,8 @@ final class Workspace {
     var editorTab: EditorTab = EditorTab(rawValue: UserDefaults.standard.string(forKey: "TeapotEditorTab") ?? "") ?? .request
     /// Latest result per loop iteration of each request (kept across single-row runs).
     var rowResults: [RowKey: [Int: ExchangeResult]] = [:]
+    /// The latest result of every request run in this session (the Tests tab's last run).
+    var lastRuns: [RowKey: ExchangeResult] = [:]
     /// Bumped when a data file changes (bind / unbind / refresh) so previews recompute.
     var dataRevision = 0
     #if os(macOS)
@@ -839,6 +841,11 @@ final class Workspace {
         guard isRunning, runID == id else { return }
         let item = runItem?(result) ?? .collection("")
         results.append(result)
+        if case .request(let url, let index) = item {
+            let key = RowKey(url: url, index: index)
+            // A loop keeps its first failing iteration, else the latest one.
+            if result.iteration ?? 0 == 0 || lastRuns[key]?.tests.allSatisfy({ $0.passed }) != false { lastRuns[key] = result }
+        }
         if case .request(let url, let index) = item, let iteration = result.iteration {
             rowResults[RowKey(url: url, index: index), default: [:]][iteration] = result
         }

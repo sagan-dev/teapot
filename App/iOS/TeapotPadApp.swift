@@ -104,6 +104,8 @@ private struct TeapotCommands: Commands {
                 .keyboardShortcut("1", modifiers: [.command, .option])
             Button("Data Tab") { workspace?.editorTab = .data }
                 .keyboardShortcut("2", modifiers: [.command, .option])
+            Button("Tests Tab") { workspace?.editorTab = .tests }
+                .keyboardShortcut("3", modifiers: [.command, .option])
             Divider()
             Button("Copy Request as cURL") { workspace?.copyCurrentRequestAsCurl(includeSecrets: false) }
                 .keyboardShortcut("c", modifiers: [.command, .option])

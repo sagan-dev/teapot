@@ -22,6 +22,8 @@ struct CodeEditor: UIViewRepresentable {
     var onCursorLine: ((Int) -> Void)?
     var onRunLine: ((Int) -> Void)?
     var onInspectJWT: ((String) -> Void)?
+    /// More context-menu items for the UTF-16 offset under the pointer / selection.
+    var contextActions: ((Int) -> [EditorContextAction])?
     var revealColumn: Int?
     var diagnostics: [EditorDiagnostic] = []
     var command: (command: EditorCommand, token: Int)?
@@ -235,16 +237,19 @@ struct CodeEditor: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let inspect = parent.onInspectJWT else { return nil }
+            let extra = (parent.contextActions?(range.location) ?? []).map { a in
+                UIAction(title: a.title, image: UIImage(systemName: a.systemImage)) { _ in a.action() }
+            }
+            guard let inspect = parent.onInspectJWT else { return extra.isEmpty ? nil : UIMenu(children: extra + suggestedActions) }
             let ns = textView.text as NSString
             var token = JWT.candidates(in: ns.substring(with: range)).first
             if token == nil {
                 let line = ns.substring(with: ns.lineRange(for: NSRange(location: range.location, length: 0)))
                 token = JWT.candidates(in: line).first
             }
-            guard let token else { return nil }
+            guard let token else { return extra.isEmpty ? nil : UIMenu(children: extra + suggestedActions) }
             let action = UIAction(title: "Inspect JWT", image: UIImage(systemName: "key.viewfinder")) { _ in inspect(token) }
-            return UIMenu(children: [action] + suggestedActions)
+            return UIMenu(children: extra + [action] + suggestedActions)
         }
 
         func paste(_ text: String) -> String {

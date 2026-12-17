@@ -21,6 +21,9 @@ struct ResponseView: View {
         nonmutating set { workspace.responseTab = newValue.rawValue }
     }
     @State private var pretty = true
+    /// Right-click "Save to Variable…" on a JSON value: the path and the name being typed.
+    @State private var savePath: [TestAuthoring.PathSegment]?
+    @State private var saveName = ""
 
     var body: some View {
         VStack(spacing: 0) {
@@ -414,8 +417,50 @@ struct ResponseView: View {
         }
     }
 
-    @ViewBuilder
     private func responseContent(_ r: HTTPResponseRecord) -> some View {
+        responseContentBody(r)
+            .alert(savePath.map { "Save \(TestAuthoring.displayPath($0)) to a variable" } ?? "",
+                   isPresented: Binding(get: { savePath != nil }, set: { if !$0 { savePath = nil } })) {
+                TextField("Variable name", text: $saveName)
+                Button("Save") {
+                    let name = saveName.trimmingCharacters(in: .whitespaces)
+                    if let path = savePath, !name.isEmpty, let result = workspace.selectedResult, let src = workspace.source(of: result) {
+                        workspace.addTest(TestAuthoring.snippet(.saveToGlobal(path, variable: name)), to: src.request, in: src.file)
+                    }
+                    savePath = nil
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(saveName.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Cancel", role: .cancel) { savePath = nil }
+            } message: {
+                Text("Adds client.global.set(…) to the response handler of the request.")
+            }
+    }
+
+    /// "Add Test: … Equals This Value" / "Save … to Variable…" for the JSON value under the pointer.
+    private func jsonActions(_ text: String) -> (Int) -> [EditorContextAction] {
+        { offset in
+            guard let result = workspace.selectedResult, let src = workspace.source(of: result),
+                  let hit = TestAuthoring.value(at: offset, in: text), !hit.path.isEmpty else { return [] }
+            let shown = TestAuthoring.displayPath(hit.path)
+            var actions = [
+                EditorContextAction(title: "Add Test: \(shown) Equals This Value", systemImage: "checkmark.circle") {
+                    workspace.addTest(TestAuthoring.snippet(.jsonPathEquals(hit.path, hit.value)), to: src.request, in: src.file)
+                },
+                EditorContextAction(title: "Add Test: \(shown) Exists", systemImage: "checkmark.circle") {
+                    workspace.addTest(TestAuthoring.snippet(.jsonPathExists(hit.path)), to: src.request, in: src.file)
+                },
+            ]
+            actions.append(EditorContextAction(title: "Save \(shown) to Variable…", systemImage: "tray.and.arrow.down") {
+                saveName = TestsTabView.lastKey(hit.path)
+                savePath = hit.path
+            })
+            return actions
+        }
+    }
+
+    @ViewBuilder
+    private func responseContentBody(_ r: HTTPResponseRecord) -> some View {
         switch [.errors, .stream, .events, .messages, .cookies, .timeline].contains(tab) ? .body : tab {
         case .headers:
             ScrollView {
@@ -437,6 +482,14 @@ struct ResponseView: View {
                                         if let token = JWT.candidates(in: h.value).first {
                                             Button("Inspect JWT") { inspect(token) }
                                         }
+                                        if let result = workspace.selectedResult, let src = workspace.source(of: result) {
+                                            Button("Add Test: Header Equals", systemImage: "checkmark.circle") {
+                                                workspace.addTest(TestAuthoring.snippet(.headerEquals(h.name, h.value)), to: src.request, in: src.file)
+                                            }
+                                            Button("Add Test: Header Is Present", systemImage: "checkmark.circle") {
+                                                workspace.addTest(TestAuthoring.snippet(.headerExists(h.name)), to: src.request, in: src.file)
+                                            }
+                                        }
                                     }
                             }
                         }
@@ -449,12 +502,13 @@ struct ResponseView: View {
             CodeEditor(text: .constant(r.rawText), mode: .plain, isEditable: false, scrollKey: scrollKey("raw"))
         default:
             if r.isJSON, pretty, let formatted = JSONFormatter.prettyPrint(r.body) {
-                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false, onInspectJWT: inspect, scrollKey: scrollKey("pretty"))
+                CodeEditor(text: .constant(formatted), mode: .json, isEditable: false, onInspectJWT: inspect,
+                           contextActions: jsonActions(formatted), scrollKey: scrollKey("pretty"))
             } else if r.body.isEmpty {
                 ContentUnavailableView("Empty body", systemImage: "doc")
             } else {
                 CodeEditor(text: .constant(r.bodyText), mode: r.isJSON ? .json : .plain, isEditable: false, onInspectJWT: inspect,
-                           scrollKey: scrollKey("body"))
+                           contextActions: r.isJSON ? jsonActions(r.bodyText) : nil, scrollKey: scrollKey("body"))
             }
         }
     }
@@ -573,12 +627,35 @@ private struct TestsList: View {
     @Environment(Workspace.self) private var workspace
 
     var body: some View {
+        VStack(spacing: 0) { content }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var content: some View {
         let groups = workspace.results.filter { !$0.tests.isEmpty }
         if groups.isEmpty {
             ContentUnavailableView("No tests", systemImage: "checklist",
-                                   description: Text("Add client.test(\"name\", () => { … }) to a response handler."))
+                                   description: Text("Add checks in the request's Tests tab (⌥⌘3), or right-click a JSON value or header here."))
         } else {
             let includeName = workspace.isRunAll || Set(workspace.results.map(\.requestIndex)).count > 1
+            let all = groups.flatMap(\.tests)
+            let failed = all.filter { !$0.passed }.count
+            HStack(spacing: 8) {
+                Image(systemName: failed == 0 ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                    .foregroundStyle(failed == 0 ? Theme.statusColor(200) : Theme.statusColor(500))
+                Text(failed == 0 ? "All \(all.count) passed" : "\(failed) failed · \(all.count - failed) passed")
+                    .fontWeight(.semibold)
+                if groups.count > 1 {
+                    Text("in \(groups.count) requests").foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .font(.callout)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .accessibilityElement(children: .combine)
+            Divider()
             List {
                 ForEach(groups) { result in
                     Section {

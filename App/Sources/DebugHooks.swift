@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import TeapotCore
 #if os(macOS)
 import AppKit
 #endif
@@ -122,7 +123,14 @@ enum DebugHooks {
                 workspace.selectedEnvironment = UserDefaults.standard.string(forKey: "TeapotOpenEnv") ?? "mock"
                 workspace.responseRaw = UserDefaults.standard.bool(forKey: "TeapotResponseRaw")
                 if UserDefaults.standard.bool(forKey: "TeapotDataTab") { workspace.editorTab = .data }
+                if UserDefaults.standard.bool(forKey: "TeapotTestsTab") { workspace.editorTab = .tests }
                 if UserDefaults.standard.bool(forKey: "TeapotWholeFile") { workspace.showWholeFile = true }
+                var r = r
+                if UserDefaults.standard.bool(forKey: "TeapotAddTestDemo") {
+                    // The Tests tab screenshot: one template added the way "Add Test" does, failing on purpose.
+                    workspace.addTest(TestAuthoring.snippet(.jsonPathType([.index(0), .key("id")], .string)), to: r, in: f)
+                    r = f.parsed.requests.first ?? r
+                }
                 workspace.run(r, in: f)
                 for _ in 0..<100 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
             }

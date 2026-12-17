@@ -4,7 +4,7 @@ import TeapotCore
 import UniformTypeIdentifiers
 
 enum EditorTab: String, CaseIterable, Identifiable {
-    case request = "Request", data = "Data"
+    case request = "Request", data = "Data", tests = "Tests"
     var id: String { rawValue }
 }
 
@@ -107,5 +107,39 @@ extension Workspace {
             let list = rows.keys.sorted().compactMap { rows[$0] }
             showResults(list, select: result.id, title: "\(result.method) \(result.requestName)")
         }
+    }
+}
+
+// MARK: Tests tab
+
+extension Workspace {
+    /// Adds a check to the request's response handler (or a new `> {% %}` after it), as a patch.
+    func addTest(_ snippet: String, to request: HTTPRequestDefinition, in file: HTTPFileDocument) {
+        file.text = TestAuthoring.insert(snippet, into: request, fileText: file.text)
+        file.saveNow()
+    }
+
+    /// The tests a request declares: inline handlers, then `> ./handler.js` files next to it.
+    func declaredTests(of request: HTTPRequestDefinition, in file: HTTPFileDocument) -> [TestAuthoring.DeclaredTest] {
+        var tests = TestAuthoring.declaredTests(of: request)
+        for script in request.responseHandlers {
+            guard case .file(let path) = script.source else { continue }
+            let url = file.url.deletingLastPathComponent().appendingPathComponent(path)
+            guard let code = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            tests += TestAuthoring.testNames(in: code).map { TestAuthoring.DeclaredTest(name: $0.name, line: nil, isPrefix: $0.isPrefix) }
+        }
+        return tests
+    }
+
+    /// The `.http` request a result came from (right-click "Add test" on a response).
+    func source(of result: ExchangeResult) -> (file: HTTPFileDocument, request: HTTPRequestDefinition)? {
+        for (key, run) in lastRuns where run.id == result.id {
+            if let file = files.first(where: { $0.url == key.url }), let request = file.parsed.requests[safeIndex: key.index] {
+                return (file, request)
+            }
+        }
+        guard let file = selectedFile, let request = file.parsed.requests[safeIndex: result.requestIndex],
+              results.contains(where: { $0.id == result.id }) else { return nil }
+        return (file, request)
     }
 }

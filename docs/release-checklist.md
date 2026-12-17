@@ -12,7 +12,7 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
 - [ ] Release binaries contain no debug hooks. `strings` finds none of these:
   - `TeapotSnapshot`, `DebugSnapshot`, `TeapotImportBase64`, `JSContextGroupSetExecutionTimeLimit`;
   - `DebugDemoRepo`, `TeapotStartMock`, `TeapotRunAll`, `TeapotDemoSchedules`;
-  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`, `TeapotDataTab`, `TeapotWholeFile`;
+  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`, `TeapotDataTab`, `TeapotWholeFile`, `TeapotTestsTab`, `TeapotAddTestDemo`;
   - `DebugMirror`, `TeapotSidebarDemo`, `TeapotRegression`.
 - [ ] `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` are the ones you mean to ship.
 
@@ -61,6 +61,7 @@ Pass when:
 - [ ] Selecting a request row shows only that request (real line numbers, ▶ runs, edits leave the rest of the file untouched). Whole File / Focus Request (⌃⌘L) switches views. ⌃⌘↓ / ⌃⌘↑ go to the next / previous request. ⇧⌘↩ on a focused request switches to the whole file and runs it. There is no ▶▶ in the toolbar: Run All sits next to the file in the editor header and on the file row (hover or selection). The row button runs the file without changing the selection.
 - [ ] Selected sidebar rows: the `{ }` icon, method labels and counts stay readable on the accent selection, in Light and Dark, in active and inactive windows.
 - [ ] Data tab: the variables the request uses, with value, source (env file path · env / Keychain / client.global set by … / dynamic / auth profile) and Add… for unresolved ones. Loop rows come above the variables, and the content is top-aligned.
+- [ ] Tests tab (⌥⌘3): the request's `client.test` names show before any run, with Ln jump. After a run there is a summary bar and the failed tests are expanded (expected/actual), with the console when something failed. Add Test (status, time, header, JSON path exists/equals/type, body contains, save to variable) patches the handler or adds a `> {% %}` after the request, and nothing else changes. Right-click a JSON value or a header in the response for "Add Test…" / "Save to Variable…". Run All shows per-request results in the response's Tests tab.
 - [ ] Settings ▸ Appearance: Light and Dark switch every open window, sheet and Settings at once, and the choice survives a relaunch. Check the editor colours, the JSON viewer, the timeline and the mock log. Try it with `-appearance dark` / `light` as a launch argument, not by changing the system setting.
 - [ ] With scroll bars set to Always (`-AppleShowScrollBars Always`), the Collections "+" and the counts sit left of the scroller, and "+" can be clicked.
 - [ ] Import (⇧⌘I):

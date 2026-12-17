@@ -74,6 +74,13 @@ struct TeapotApp: App {
                     .keyboardShortcut(.return, modifiers: [.command, .shift, .option])
                     .disabled(workspace.selectedFile == nil || workspace.isRunning)
                 Divider()
+                Button("Request Text") { workspace.editorTab = .request }
+                    .keyboardShortcut("1", modifiers: [.command, .option])
+                Button("Data Tab") { workspace.editorTab = .data }
+                    .keyboardShortcut("2", modifiers: [.command, .option])
+                Button("Tests Tab") { workspace.editorTab = .tests }
+                    .keyboardShortcut("3", modifiers: [.command, .option])
+                Divider()
                 Button("Next Request") { workspace.selectNeighbourRequest(step: 1) }
                     .keyboardShortcut(.downArrow, modifiers: [.command, .control])
                     .disabled(workspace.selectedFile == nil)
