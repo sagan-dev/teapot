@@ -175,6 +175,8 @@ public struct EnvironmentStore: Sendable {
     private var workspaceIDIsNew: Bool
     /// A subfolder's store (`EnvironmentScopes`): its Keychain id derives from the opened folder's.
     public internal(set) var isSubfolder = false
+    /// `.teapot/workspace.json` does not exist yet (`save()` writes it with the first Keychain value).
+    public var isWorkspaceIDNew: Bool { workspaceIDIsNew }
 
     public static let workspaceFileName = "workspace.json"
 

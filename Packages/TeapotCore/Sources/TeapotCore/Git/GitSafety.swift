@@ -22,6 +22,9 @@ public enum GitSafety {
         if let i = components.firstIndex(of: ".teapot"), components.count > i + 2, components[i + 1] == "runs" {
             return SensitiveFile(path: path, reason: "Scenario run history (response excerpts)", ignorePattern: RunLog.directoryPath + "/")
         }
+        if components.count >= 2, components[components.count - 2] == CollectionsConfig.directoryName, name == ScratchFile.fileName {
+            return SensitiveFile(path: path, reason: "Scratch requests (personal, may hold tokens)", ignorePattern: ScratchFile.relativePath)
+        }
         if lower == "http-client.cookies" {
             return SensitiveFile(path: path, reason: "Cookie jar (session cookies)", ignorePattern: name)
         }
