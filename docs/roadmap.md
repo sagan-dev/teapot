@@ -197,9 +197,72 @@ SigV4, Digest nonce reuse, per-message WebSocket handlers, Hawk / NTLM.
    - unit tests for the filter, correlation, multi-cURL, scheduler timing (injected clock) and the
      run log.
 
-Left for later: an iPhone app that shows `.teapot/runs/` and has Run Now (M11), and our own CLI
+Left for later: an iPhone app that shows `.teapot/runs/` and has Run Now (done in M11), and our own CLI
 runner. Also: correlation of values that are encoded differently or derived, GraphQL-aware
 correlation, and recording WebSocket / SSE steps.
+
+## M11 — iPhone and iPhone Duo (done)
+
+1. **One app for iPhone and iPad**: the iOS target (`TeapotPad`, bundle id `dev.sagan.teapot`)
+   runs on iPhone too (device family 1, 2); iPhone in portrait and landscape.
+2. **Compact layout** (compact width or height: iPhone, folded iPhone Duo, landscape iPhone,
+   narrow Split View), made for running requests:
+   - collections and files → request card: method + URL, environment, a big Send, the response
+     (body, headers, tests, timeline, console), Copy as cURL / code;
+   - Run All and Run File as Scenario; read-only run history from `.teapot/runs/` with Run Now;
+   - editing is limited to the **Form** (URL, query, headers, body fields; written back into the
+     `.http` file in place) and the **Data** table (CSV values, add / delete rows, run one row);
+   - the request's `.http` text is read-only and highlighted; *Edit Full Screen* only in regular
+     width;
+   - environment variables are read-only, but **missing values can be added** from the request
+     (running needs them); secrets stay in the Keychain;
+   - kept: JWT inspector, OAuth + Keychain, cookie list with Clear, GraphQL schema explorer
+     (read-only), OpenAPI browse + run via the form, network settings (read-only), paste **one**
+     cURL as a quick request.
+3. **Hidden in compact, and why**:
+   - HAR import and correlation review, Postman import, pasting several cURL commands: a review
+     of many requests needs a wide table;
+   - the mock server: a server bound to a phone that sleeps in a pocket is not useful (it still
+     starts for the samples, see below);
+   - schedules: an iPhone suspends apps in the background, so the Mac runs them; the iPhone shows
+     their history and Run Now;
+   - git: there is no `git` on iOS (as on iPad);
+   - the full code editor: regular width only.
+4. **Regular width** (iPad, unfolded iPhone Duo): the iPad UI with the full editor, on iPhone
+   hardware too.
+5. **Fold / unfold continuity**: the size classes of the same window change; both layouts read
+   the same workspace, so the selected request, the last response, a running scenario and the
+   scroll positions stay. Folding while editing saves the file and opens the card of the request
+   under the caret; unfolding selects that request in the editor.
+6. **Form ↔ `.http`, lossless both ways** (TeapotCore `RequestFormEditor`): every edit is a
+   minimal patch of the request's own ranges (UTF-16 offsets, original line endings), so
+   comments, `# @directives`, scripts, `{{variables}}`, other requests, unknown headers and body
+   formatting are kept; round-trip tests over every request of the samples.
+7. **Several windows** (iPad and iPhone Split View): one workspace per window, menu commands for
+   the focused window, saves seen by the other windows, one schedule timer per folder.
+8. **Fixes from the iPad 1.0 TestFlight build**:
+   - the "drag pill" over Send / Examples was the response status pill squeezed to one character
+     and drawn as a tall glass capsule; the response header now keeps status, time and size on
+     the first row, moves badges to a second row and turns the tabs into a menu when they do not
+     fit;
+   - folder-relative paths survive the `/private/var` ↔ `/var` symlink (`FolderPath`);
+   - "Unresolved: …" belongs to the current request and sits next to it, not over the response;
+   - the OpenAPI samples run against the built-in mock server (`mock` environment, started by
+     Open Samples on iOS; a Start hint on the Mac);
+   - Environments ▸ + Variable is a page in the same sheet with Cancel / Add, never a second
+     dimmed sheet; fixed Mac widths are gone from iOS sheets; code fields have no
+     autocapitalization, autocorrection or QuickType;
+   - compact lists use the 36 pt row density of the iPad sidebar.
+9. **Inline variables** (macOS, iPad, iPhone): the unresolved names of the request are tappable;
+   a small form (a sheet with a detent on iPhone) takes the value — secure for secret-looking
+   names — the scope (environment / `$shared` / runtime) and where to store it (env.json, private
+   env, Keychain; secrets never default to the committed file); Add opens the next one; Add all…
+   and Add & Send. Env files are now edited with minimal diffs (`JSONTextEditor`).
+
+Not verified on hardware: no iPhone Duo Simulator exists, so folding was tested with the Debug
+`-TeapotFoldDemo regular,compact` hook on an iPhone Simulator and with unit tests of the layout
+and request-reference logic. Tapping a red `{{token}}` inside the code editor is not wired yet
+(the request bar and the card's URL are).
 
 ## Later / ideas
 

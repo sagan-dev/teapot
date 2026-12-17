@@ -1,6 +1,6 @@
 # 418 Teapot
 
-A native HTTP client for macOS and iPadOS that speaks the JetBrains HTTP Client
+A native HTTP client for macOS, iPadOS and iOS that speaks the JetBrains HTTP Client
 `.http` format. Files live in your own folder (and your git repo); the app never
 locks them into a database.
 
@@ -8,7 +8,8 @@ locks them into a database.
 
 ## Requirements
 
-- macOS 26 or later (Liquid Glass UI, no back-deployment); iPadOS 26 or later for the iPad app (iPad only)
+- macOS 26 or later (Liquid Glass UI, no back-deployment); iPadOS 26 / iOS 26 or later for the
+  iPad and iPhone app (one universal iOS target)
 - Xcode 26+ (built with Xcode 27.2 / Swift 6.4), Swift 6 language mode, strict concurrency
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`) — the `.xcodeproj` is generated, not committed
 
@@ -46,6 +47,9 @@ xcodebuild -project Teapot.xcodeproj -scheme TeapotPad -configuration Debug \
   CODE_SIGNING_ALLOWED=NO build
 xcrun simctl install <ipad-udid> ".build-dd/xc/Build/Products/Debug-iphonesimulator/418 Teapot.app"
 xcrun simctl launch <ipad-udid> dev.sagan.teapot -TeapotOpenSamples YES
+# The same build runs on an iPhone Simulator (compact layout); Debug builds only:
+#   -TeapotFoldDemo regular,compact -TeapotFoldDelay 4   simulate unfolding / folding an iPhone Duo
+#   -TeapotSceneStyle dark,landscape                     dark iPad in landscape (1376 × 1032 pt at 75 %)
 ```
 
 Signing: the project uses automatic signing with team `7B8BP7RMGN`, but
@@ -221,9 +225,16 @@ App/
     DebugDemoRepo.swift           Debug-only fictional git repository for screenshots
     DebugSnapshot.swift           Debug-only window snapshots for docs
     Info.plist, Teapot.entitlements
-  iOS/                            iPad only
-    TeapotPadApp.swift            scene, menu bar commands and keyboard shortcuts, tools as sheets
-    PadContentView.swift          sidebar + editor / response (side by side or stacked), sheets, document picker
+  iOS/                            iPad and iPhone
+    TeapotPadApp.swift            scenes (one workspace per window), menu bar commands and keyboard shortcuts
+    AdaptiveRootView.swift        compact or regular layout from the size classes, fold / unfold, sheets
+    PadContentView.swift          regular: sidebar + editor / response (side by side or stacked)
+    CompactRootView.swift         compact: collections and files → request card, quick cURL request
+    RequestCardView.swift         compact request card: Send, response, Form, Data, read-only .http
+    RequestFormView.swift         the Form, written back into the .http file as minimal patches
+    CompactDataView.swift         CSV rows: edit, add, delete, run one row
+    RunHistoryView.swift          .teapot/runs/ history with Run Now
+    CompactTools.swift            read-only variables, network, schema explorer; cookies with Clear; operations
     CodeEditor.swift              UITextView editor with the same highlighting and editor commands
     Info.plist
   Resources/Assets.xcassets       placeholder icon (tools/make-icon.swift)
@@ -803,7 +814,7 @@ files or all, and commits with a message. **Commit only** — no push, pull, bra
 
 ![M8: the iPad app with a request answered by the built-in mock server](docs/m8-ipad.png)
 
-The same app on iPadOS 26 (iPad only, bundle id `dev.sagan.teapot` like the Mac app, so one
+The same app on iPadOS 26 (in M8 iPad only — since M11 iPhone too, see below; bundle id `dev.sagan.teapot` like the Mac app, so one
 purchase covers both). All SwiftUI views and models are shared with the Mac app; TeapotCore
 runs unchanged (JavaScriptCore scripts, OpenAPI, GraphQL, cookies, data, mock server).
 
@@ -1106,6 +1117,76 @@ Support, per folder.
 **CI:** to run the same file in GitHub Actions with JetBrains `ijhttp`, see
 [docs/ci-ijhttp.md](docs/ci-ijhttp.md).
 
+## iPhone and iPhone Duo (M11)
+
+![M11: the request card on iPhone with a response from the built-in mock server](docs/m11-iphone.png)
+
+The iOS app runs on iPhone too (same bundle id, iPhone in portrait and landscape). The layout
+follows the size classes of each window:
+
+- **Compact** (iPhone, folded iPhone Duo, landscape iPhone, narrow Split View) is made for
+  running requests: folders → files and collections → a request card with method + URL, the
+  environment, a big Send and the response (body, headers, tests, timeline, console). Run All /
+  Run File as Scenario, run history from `.teapot/runs/` with Run Now, Copy as cURL / code, JWT
+  inspector, OAuth with the Keychain, cookies (list + Clear), the GraphQL schema explorer and
+  network settings (read-only), OpenAPI operations run via their form, and *Paste cURL as Quick
+  Request* (one command).
+- Editing in compact width is limited to the **Form** (URL, query, headers, body fields) and the
+  **Data** table (CSV values, add / delete / run one row). The `.http` text is read-only and
+  highlighted; *Edit Full Screen* opens the full editor in regular width only. Variables are
+  read-only, except that a missing value can be added from the request (below).
+- **Hidden in compact**: HAR import and correlation review, Postman import and multi-cURL (a
+  review of many requests needs a wide table), the mock server window, schedules (an iPhone
+  suspends apps in the background; the Mac runs them and the iPhone shows their history), git
+  (no `git` on iOS) and the full code editor.
+- **Regular** (iPad, unfolded iPhone Duo) is the iPad UI with the full editor, on iPhone hardware
+  too.
+- **Fold / unfold**: both layouts read the same workspace, so the selected request, the last
+  response, a running scenario and the scroll positions stay. Folding while editing saves the file
+  and opens the card of the request under the caret; unfolding selects that request in the editor.
+- **Several windows** (iPad, iPhone Split View): each window has its own workspace; the menu bar
+  acts on the focused one; a save in one window reaches the others; one schedule timer per folder.
+
+**Form ↔ `.http`** is lossless both ways: `RequestFormEditor` (TeapotCore) turns each form edit
+into minimal text patches of the request's own ranges — the request line, one header line, one
+JSON member or form field — on UTF-16 offsets with the file's line endings. Comments,
+`# @directives`, scripts, `{{variables}}`, other requests, unknown headers and the body's
+formatting stay byte-identical. Bodies the form cannot represent (multipart, files, GraphQL,
+WebSocket) are shown read-only. CSV rows are edited the same way (`CSVDocument`: only changed
+rows are rewritten; encoding, delimiter and line endings kept).
+
+### Unresolved variables, inline
+
+![M11: an unresolved variable added from the request; Environments ▸ + Variable as a page](docs/m11-ipad-variables.png)
+
+The request bar (and the card on iPhone) lists the unresolved `{{variables}}` of the current
+request only. Tap a name — or a red `{{token}}` in the URL — to add its value: a small form (a
+sheet with a detent on iPhone) with a secure field for secret-looking names, the scope (the
+environment, `$shared` or runtime `client.global`) and where to store it (env.json, the private
+env file or the Keychain; secrets never default to the committed file). Add (⏎) opens the next
+unresolved name; *Add all…* lists them together; *Add & Send* runs the request. Env files are
+edited with minimal diffs (`JSONTextEditor`): only the touched member changes, the rest of the
+file keeps its layout.
+
+### Fixes from the iPad 1.0 build
+
+![M11: the response header before and after, iPad in landscape](docs/m11-ipad-fixes.png)
+
+- The "drag handle" over Send and Examples was the status pill, squeezed to one character by a
+  header row that did not fit and drawn as a tall glass capsule. The header now keeps status, time
+  and size on the first row, moves the badges ("Status 404 is not documented", JWT, redirects) to
+  a second row when narrow, and turns the response and operation tabs into a menu when the
+  segments do not fit.
+- Relative paths no longer show `/private…` on device: both URLs are standardized and symlinks
+  resolved before relativizing (`FolderPath`).
+- The OpenAPI samples run against the built-in mock server: the samples have a `mock`
+  environment (`baseUrl` = `http://127.0.0.1:4180`, added to older sample folders too); Open
+  Samples on iOS selects it and starts the mock server; on the Mac nothing changes and the
+  operation shows a *Start* hint while the mock is stopped.
+- Environments ▸ + Variable / + Environment and the cookie editor are pages in the same sheet
+  with Cancel / Add on iOS, not a second sheet; fixed Mac widths are gone from iOS sheets; text
+  fields for code have no autocapitalization, autocorrection or QuickType suggestions.
+
 ## Done in M1
 
 - TeapotCore: parser, environments, variables, execution, JSON formatter, tokenizer
@@ -1232,7 +1313,25 @@ Support, per folder.
   `shop.http`, `shop` / `shop-staging` environments.
 - Docs: [docs/ci-ijhttp.md](docs/ci-ijhttp.md), [docs/run-history.md](docs/run-history.md).
 
+## Done in M11
+
+- TeapotCore: `RequestForm` / `RequestFormEditor` (minimal-diff form edits), `CSVDocument`,
+  `AdaptiveLayout` and `RequestReference` (fold / unfold continuity), `FolderPath`,
+  `JSONTextEditor` (minimal-diff env file writes), unresolved variables per request; 573 Swift
+  Testing tests.
+- iOS app: iPhone support, compact layout, request card, Form, Data table, run history, quick
+  cURL request, several windows; inline unresolved variables on all platforms.
+- Fixes from the iPad 1.0 build (response header, `/private` paths, variables sheet, samples on
+  the mock server, compact list density).
+
 ## Not done yet / known limitations
+
+- iPhone (M11):
+  - No iPhone Duo Simulator exists: folding was checked with `-TeapotFoldDemo` on an iPhone
+    Simulator and with unit tests, not on hardware.
+  - Tapping a red `{{token}}` inside the code editor does not open the inline form yet (the
+    request bar, the card's URL and the names in the warning do).
+  - The mock server and schedules are not offered in compact width.
 
 - Recording (M10):
   - Correlation is value matching, not data-flow analysis:
@@ -1247,7 +1346,7 @@ Support, per folder.
   - Multipart files must be added by hand.
   - Schedules run only while the app runs (iPad: in the foreground). There is no CLI runner; use
     `ijhttp` in CI.
-  - Run history is not shown on iPhone yet (M11).
+  - Run history on iPhone is read-only (Run Now runs the file there; schedules stay on the Mac).
 
 - iPad: no Source Control (no git on iPadOS), one window; OAuth loopback redirects not verified on a device; built and run in the Simulator only.
 - Mock server: HTTP/1.1 with `Connection: close` (no keep-alive, no TLS, no chunked request
