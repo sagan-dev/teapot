@@ -27,6 +27,8 @@ public struct ImportedRequest: Hashable, Sendable {
     public var body: String?
     public var preRequestScript: String?
     public var responseScript: String?
+    /// JetBrains response references (`<> ./responses/…json`) written after the handler.
+    public var responseReferences: [String] = []
 
     public init(name: String? = nil, method: String, url: String) {
         self.name = name
@@ -74,6 +76,10 @@ public enum HTTPWriter {
             lines.append("> {%")
             lines.append(indentScript(post))
             lines.append("%}")
+        }
+        if !r.responseReferences.isEmpty {
+            lines.append("")
+            for ref in r.responseReferences { lines.append("<> " + ref) }
         }
         return lines.joined(separator: "\n")
     }

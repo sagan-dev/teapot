@@ -8,7 +8,8 @@ import TeapotCore
 /// implemented directly on `NWListener` (RFC 6455 framing by hand, no dependencies).
 ///
 /// Endpoints: `/graphql` (Tea Shop), `/subgraphs/catalog`, `/subgraphs/reviews`, and
-/// `/essentials/*` for the cookie, Server-Sent Events and WebSocket samples.
+/// `/essentials/*` for the cookie, Server-Sent Events and WebSocket samples, and `/shop/*`, a small
+/// web shop flow (login, CSRF page, cart, order) for recorded scenarios.
 public final class GraphQLDemoServer: @unchecked Sendable {
     public struct Endpoint: Sendable {
         public var handler: GQLHTTPHandler
@@ -29,8 +30,10 @@ public final class GraphQLDemoServer: @unchecked Sendable {
 
     public let endpoints: [String: Endpoint]
     public var options: Options
+    /// The fictional web shop under `/shop/*` (recording / scenario demo).
+    public let shop = ShopDemo()
     private let listener: NWListener
-    private let queue = DispatchQueue(label: "graphql-demo-server")
+    let queue = DispatchQueue(label: "graphql-demo-server")
     private let lock = NSLock()
     private var _connectionPayloads: [SpecValue] = []
     private var _requests: [SpecValue] = []
@@ -96,7 +99,7 @@ public final class GraphQLDemoServer: @unchecked Sendable {
         readRequest(conn, buffer: Data())
     }
 
-    fileprivate struct HTTPRequest {
+    struct HTTPRequest {
         var method: String
         var path: String
         var headers: [String: String]
@@ -147,6 +150,7 @@ public final class GraphQLDemoServer: @unchecked Sendable {
     private func route(_ conn: NWConnection, _ req: HTTPRequest) {
         let path = String(req.path.split(separator: "?").first ?? "")
         if path.hasPrefix("/essentials/") { return essentials(conn, req, path: path) }
+        if path == "/shop" || path.hasPrefix("/shop/") { return shopRoute(conn, req, path: path) }
         if req.headers["upgrade"]?.lowercased() == "websocket" {
             guard let endpoint = endpoints[path] else { return respond(conn, status: 404, body: Data()) }
             upgrade(conn, req, endpoint: endpoint)

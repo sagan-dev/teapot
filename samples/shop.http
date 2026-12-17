@@ -1,0 +1,161 @@
+# Recorded flow: kettle-and-leaf.har — 9 requests, 6 correlated values, 2 environment variables.
+# Environment "shop": {{baseUrl}} = http://127.0.0.1:4000
+# Values created by the server (tokens, ids, CSRF) are read from responses with client.global.set and
+# sent as {{variables}}; credentials live in http-client.private.env.json (or the Keychain).
+#
+# WARNING: running this flow again repeats its side effects. A scheduled "place order" creates real
+# orders: point it at staging / test payments, or add a cleanup step at the end.
+#
+# Teapot runs the file as a scenario (Run All stops at the first failing step; ijhttp ignores this comment):
+# @scenario stop-on-failure fresh-cookies
+
+### 1. GET /shop/
+# Recorded: 200 OK · text/html
+GET {{baseUrl}}/shop/
+Accept: text/html,application/xhtml+xml
+
+> {%
+    client.test("Status 2xx (recorded 200)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+%}
+
+### 2. GET /shop/api/products
+# Recorded: 200 OK · application/json
+GET {{baseUrl}}/shop/api/products
+Accept: application/json
+
+> {%
+    client.test("Status 2xx (recorded 200)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+    client.global.set("sku", response.body.products[0].sku);
+%}
+
+### 3. POST /shop/api/login
+# Recorded: 200 OK · application/json
+POST {{baseUrl}}/shop/api/login
+Accept: application/json
+Origin: {{baseUrl}}
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+> {%
+    client.test("Status 2xx (recorded 200)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+    client.global.set("token", response.body.token);
+%}
+
+### 4. GET /shop/checkout
+# Recorded: 200 OK · text/html
+GET {{baseUrl}}/shop/checkout
+Accept: text/html
+
+> {%
+    client.test("Status 2xx (recorded 200)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+    client.global.set("csrfToken", String(response.body).match(/<meta[^>]*(?:name|property)=["']csrf-token["'][^>]*>/i)[0].match(/content=["']([^"']*)["']/i)[1]);
+    client.global.set("checkoutRef", String(response.body).match(/<input[^>]*name=["']checkout_ref["'][^>]*>/i)[0].match(/value=["']([^"']*)["']/i)[1]);
+%}
+
+### 5. POST /shop/api/carts
+# Recorded: 201 Created · application/json
+POST {{baseUrl}}/shop/api/carts
+Accept: application/json
+Authorization: Bearer {{token}}
+X-CSRF-Token: {{csrfToken}}
+Origin: {{baseUrl}}
+Content-Type: application/json
+
+{}
+
+> {%
+    client.test("Status 2xx (recorded 201)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+    client.global.set("cartId", response.body.id);
+%}
+
+### 6. POST /shop/api/carts/{{cartId}}/items
+# Recorded: 200 OK · application/json
+POST {{baseUrl}}/shop/api/carts/{{cartId}}/items
+Accept: application/json
+Authorization: Bearer {{token}}
+X-CSRF-Token: {{csrfToken}}
+Origin: {{baseUrl}}
+Content-Type: application/json
+
+{
+  "sku": "{{sku}}",
+  "quantity": 2
+}
+
+> {%
+    client.test("Status 2xx (recorded 200)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+%}
+
+### 7. PUT /shop/api/carts/{{cartId}}/address
+# Recorded: 200 OK · application/json
+PUT {{baseUrl}}/shop/api/carts/{{cartId}}/address
+Accept: application/json
+Authorization: Bearer {{token}}
+X-CSRF-Token: {{csrfToken}}
+Origin: {{baseUrl}}
+Content-Type: application/json
+
+{
+  "name": "Tea Lover",
+  "street": "1 Teapot Lane",
+  "city": "Kettleton",
+  "postalCode": "00-418",
+  "country": "PL"
+}
+
+> {%
+    client.test("Status 2xx (recorded 200)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+%}
+
+### 8. POST /shop/api/orders
+# Recorded: 201 Created · application/json
+POST {{baseUrl}}/shop/api/orders
+Accept: application/json
+Authorization: Bearer {{token}}
+X-CSRF-Token: {{csrfToken}}
+Origin: {{baseUrl}}
+Content-Type: application/x-www-form-urlencoded
+
+cart_id={{cartId}}&checkout_ref={{checkoutRef}}&payment_method=test-card
+
+> {%
+    client.test("Status 2xx (recorded 201)", () => {
+        client.assert(response.status >= 200 && response.status < 300, "Expected 2xx, got " + response.status);
+    });
+    client.global.set("orderId", response.body.orderId);
+%}
+
+### 9. GET /shop/api/orders/{{orderId}}
+# Recorded: 200 OK · application/json
+GET {{baseUrl}}/shop/api/orders/{{orderId}}
+Accept: application/json
+Authorization: Bearer {{token}}
+
+> {%
+    client.test("Goal: GET /shop/api/orders/{{orderId}} → 200", () => {
+        client.assert(response.status === 200, "Expected 200, got " + response.status);
+        client.assert(response.body.lines !== undefined && response.body.lines !== null, "lines missing");
+        client.assert(String(response.body.orderId) === String(client.global.get("orderId")), "orderId is not {{orderId}}: " + response.body.orderId);
+        client.assert(response.body.placedAt !== undefined && response.body.placedAt !== null, "placedAt missing");
+        client.assert(response.body.status === "placed", "status: " + response.body.status);
+        client.assert(response.body.totalCents !== undefined && response.body.totalCents !== null, "totalCents missing");
+    });
+%}

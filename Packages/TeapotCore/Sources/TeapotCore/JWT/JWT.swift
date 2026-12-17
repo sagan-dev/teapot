@@ -79,6 +79,16 @@ public struct JWT: Hashable, Sendable {
     public var headerText: String { header.formatted() }
     public var payloadText: String { payload.formatted() }
 
+    /// A compact JWS (or JWE) as a whole value, e.g. a token in a response or a header.
+    public static func looksLikeJWT(_ value: String) -> Bool {
+        guard value.hasPrefix("eyJ"), !value.contains(where: \.isWhitespace) else { return false }
+        switch Result(catching: { try JWT(value) }) {
+        case .success: return true
+        case .failure(let e as DecodeError): return e == .encrypted
+        default: return false
+        }
+    }
+
     /// Strings that look like a JWS (`eyJ….eyJ….sig`) or JWE (five parts starting with `eyJ`).
     public static func candidates(in text: String) -> [String] {
         let pattern = #"eyJ[A-Za-z0-9_-]{6,}\.(?:eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*|[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"#
