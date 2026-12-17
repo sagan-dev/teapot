@@ -161,6 +161,46 @@ recording real responses into `<>` files, Excel import.
 Left for later: `setNextRequest("name")`, `oauth_body_hash` / RSA-SHA1, presigned / chunked
 SigV4, Digest nonce reuse, per-message WebSocket handlers, Hawk / NTLM.
 
+## M10 — Record a flow (done)
+
+1. **HAR import**:
+   - HAR 1.2 (Chrome, Safari, Firefox) or several pasted cURL commands (bash and cmd) become one
+     `.http` file, in chronological order;
+   - toggles for static assets, analytics / tracking hosts and browser internals (preflights,
+     `data:` / `blob:` / extension URLs, WebSockets, service worker);
+   - a host filter that defaults to the first-party API hosts;
+   - JSON / form / multipart bodies; browser-noise headers dropped;
+   - optional `<>` response examples.
+2. **Automatic correlation** (TeapotCore, tested on many edge cases):
+   - sources: response JSON paths, headers, `Location` URLs, hidden inputs, CSRF meta tags;
+   - uses: path, query, headers, Bearer / Basic, JSON, form and multipart fields;
+   - the value is rewritten to `{{name}}`, and the producing request gets `client.global.set`;
+   - trivial values are ignored; timestamps count only on exact reuse;
+   - JWTs and opaque tokens are recognised;
+   - a review list (masked value, source → uses, accept / reject);
+   - values that are only sent become env variables, and secrets go to the private env file /
+     Keychain;
+   - status-class tests on every step, plus a goal assertion.
+3. **Scenario runs and schedules**:
+   - `# @scenario stop-on-failure fresh-cookies` and Run File as Scenario;
+   - an in-app scheduler (macOS; iPad in the foreground): every N minutes, hourly or daily, per
+     file + environment;
+   - local notifications on failure, with permission asked only when they are turned on;
+   - run history in `.teapot/runs/` inside the folder: one JSON file per run, the newest 200 per
+     file, masked, never committed, readable by other devices through iCloud Drive;
+   - CI with JetBrains `ijhttp` in [docs/ci-ijhttp.md](ci-ijhttp.md).
+4. **Demo and tests**:
+   - the demo server's `/shop/*` flow: login token + cookie, CSRF, cart, item, address, order,
+     status;
+   - a committed fictional HAR fixture (127.0.0.1);
+   - an end-to-end test: import → run against the demo → all steps pass with fresh values;
+   - unit tests for the filter, correlation, multi-cURL, scheduler timing (injected clock) and the
+     run log.
+
+Left for later: an iPhone app that shows `.teapot/runs/` and has Run Now (M11), and our own CLI
+runner. Also: correlation of values that are encoded differently or derived, GraphQL-aware
+correlation, and recording WebSocket / SSE steps.
+
 ## Later / ideas
 
 - Own CLI runner (until then, JetBrains' `ijhttp` runs the same files in CI, without

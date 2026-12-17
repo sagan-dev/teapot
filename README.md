@@ -69,7 +69,9 @@ Debug builds only: `-TeapotSnapshot <name>` writes PNGs of the open windows to t
 container's `tmp` folder and quits (`-TeapotSnapshotDelay <s>`); `-TeapotDemoRepo YES` builds a
 fictional git repository in the container's `tmp` folder and opens it; `-TeapotStartMock YES` starts
 the mock server before `-TeapotAutoRun`, and `-TeapotRunAll YES` then runs the whole file (both
-apps). The iPad screenshots are taken with `xcrun simctl io <udid> screenshot`.
+apps); `-TeapotImportBase64 <base64>` opens Import with a Postman file or a HAR; `-TeapotDemoSchedules YES`
+opens a fresh copy of the samples in the container's `tmp` folder, adds two `shop.http` schedules and
+runs them against the demo server (both apps). The iPad screenshots are taken with `xcrun simctl io <udid> screenshot`.
 The snapshots are drawn with `cacheDisplay` inside the app (no screen-recording permission), which
 cannot draw Liquid Glass surfaces and the main window's list rows: the sidebar, the iterations list
 and the status pill come out empty although they render normally on screen.
@@ -94,6 +96,14 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
     GlobalVariableStore.swift     client.global (persisted per folder)
     JSONFormatter.swift           order-preserving JSON pretty printer
     SyntaxHighlighter.swift       tokenizer for the editor (UTF-16 ranges)
+    Recording/
+      RecordedExchange.swift      HAR 1.2 parser (Chrome, Safari, Firefox), several cURL commands → exchanges
+      RecordingFilter.swift       noise filter (assets, trackers, preflights, browser internals), host summary
+      CorrelationEngine.swift     value sources / uses, classification, naming, constants and secrets
+      ScenarioBuilder.swift       .http scenario + env files from a correlated recording; RecordingImport session
+      Scenario.swift              # @scenario directive, ScenarioRunner, run records
+      Schedule.swift              schedules, timing with an injected clock
+      RunLog.swift                .teapot/runs/ run files (rotation, masking)
     OpenAPI/
       SpecValue.swift             ordered JSON/YAML values, JSON parser, YAML via Yams, JSON pointers
       OpenAPIModel.swift          document, servers, operations, parameters, bodies, responses, security
@@ -195,7 +205,9 @@ App/
     Workspace+Essentials.swift    cookie jars, network settings, code export, import entry points
     EssentialsViews.swift         Cookies, Timeline, Events (SSE) and WebSocket response views
     EssentialsWindows.swift       Cookie Jar and Network Settings windows
-    ImportView.swift              File ▸ Import… sheet (Postman, cURL) with preview and report
+    ImportView.swift              File ▸ Import… sheet (Postman, cURL, HAR) with preview, report and correlation review
+    ScheduleModel.swift           in-app scheduler, run history, failure notifications
+    SchedulesView.swift           Schedules window (macOS) / sheet (iPad)
     Workspace+Data.swift          iteration previews, CSV binding, row runs and row results
     DataView.swift                Data tab: iteration table, pass / fail per row, Run Failed / Run Row
     MethodBadge.swift             36 pt method badge (DELETE → DEL)
@@ -220,9 +232,12 @@ samples/                          demo.http, scripts.http, loops.http (httpbin.o
                                   graphql.http + graphql/ (Tea Shop schema, two federation subgraphs, a query file),
                                   essentials.http (cookies, redirects, SSE, WebSocket against the demo server),
                                   data.http + data/orders.csv (data-driven orders against the demo server),
-                                  mock.http + mock/ (requests answered by the built-in mock server)
+                                  mock.http + mock/ (requests answered by the built-in mock server),
+                                  recordings/kettle-and-leaf.har + shop.http (a recorded flow and its import)
 docs/roadmap.md                   milestones
 docs/postman-compatibility.md     Postman import results against public collections
+docs/ci-ijhttp.md                 running scenarios in CI with JetBrains ijhttp (GitHub Actions)
+docs/run-history.md               the .teapot/runs/ run file format
 ```
 
 ## Architecture
@@ -298,7 +313,8 @@ IntelliJ IDEA / WebStorm etc. To run them in CI today, use JetBrains' official
 are not available there: `# @apq`, `# @batch`, `# @operation`, `# @schema`,
 `# @ws-protocol`, `# @data` (sends the request once), `# @mock` (a comment, nothing is mocked),
 `# @oauth1` / `# @aws-sigv4` (sent unsigned), `# @pre-request-per-row`, `=== binary` WebSocket frames,
-the script extensions marked *Teapot* below, Keychain secrets (`{"keychain": true}`) and OpenAPI collections. The
+the script extensions marked *Teapot* below, Keychain secrets (`{"keychain": true}`), OpenAPI collections,
+`# @scenario` (a comment: every request is sent) and schedules ([docs/ci-ijhttp.md](docs/ci-ijhttp.md)). The
 GraphQL tags are comments, so other clients ignore them and send a normal GraphQL request.
 
 ## Scripts (M2)
@@ -951,6 +967,145 @@ command to convert them. Network Settings has a key file field for PEM / DER.
 - The iOS app icon is a full-bleed, opaque 1024 px rendering of the same design
   (`swift tools/make-icon.swift ios`); the macOS sizes keep their margin.
 
+## Record a flow (M10)
+
+**HAR import → correlated `.http` scenario → scheduled runs.** You click through a flow once in
+the browser, and Teapot turns it into a file that runs again with fresh tokens, ids and CSRF
+values.
+
+> **Warning:** a scenario repeats the recorded side effects every time it runs. A scheduled
+> "place order" creates **real orders**, one on every run. Point scheduled flows at staging,
+> use test payment methods, or end the file with a cleanup request.
+
+### Import a recording
+
+![Correlation review in the HAR import](docs/m10-har-import.png)
+
+**File ▸ Import… ▸ HAR**, or drop a `.har` file on the sidebar. The recording comes from
+DevTools ▸ Network ▸ *Save all as HAR* in Chrome, Edge, Safari or Firefox (HAR 1.2). Pasting
+several commands into the **cURL** tab (*Copy all as cURL*, bash or Windows cmd quoting) goes
+through the same pipeline. cURL commands carry no responses, so nothing is correlated for them.
+
+1. **Filter.** Three toggles, each showing how many entries it drops:
+   - static assets: images, fonts, CSS, JS, media;
+   - analytics and tracking hosts: Google Analytics / Tag Manager, Segment, Sentry, Hotjar, …;
+   - browser internals: CORS preflights, `data:` / `blob:` / extension URLs, WebSockets, cached,
+     failed and service-worker answers.
+
+   A host list (with counts) starts with the first-party API hosts selected.
+2. **Requests.** Requests are written in chronological order, one `.http` file. Teapot drops these
+   headers: hop-by-hop headers, `sec-ch-*`, `sec-fetch-*`, `accept-encoding`, `content-length` and
+   `cookie` (the cookie jar sends cookies again). `user-agent` is dropped unless you keep it. JSON,
+   form-urlencoded and multipart bodies are kept. A file part becomes `< ./file` and the report
+   warns about it. Responses can be saved as `<>` examples (off by default).
+3. **Correlation** (TeapotCore `CorrelationEngine`). A value counts as a correlation when a
+   response produced it and a later request sends it.
+
+   Teapot reads values from:
+   - response JSON paths;
+   - headers (`Location` and custom headers; `Set-Cookie` is left to the cookie jar);
+   - path segments and query items of a `Location` URL;
+   - HTML hidden inputs and `<meta name="csrf-token">`.
+
+   Teapot finds them in:
+   - the URL path and query;
+   - headers (`Authorization: Bearer`, `X-CSRF-Token`, …);
+   - Basic credentials;
+   - JSON bodies, form fields and multipart fields.
+
+   The producing request gets `client.global.set("cartId", response.body.id)`. Every use
+   becomes `{{cartId}}`.
+
+   Names come from the JSON key, the header, or the path segment before the value
+   (`/carts/{id}` → `cartId`). Names that already exist in the target environment are avoided,
+   because environment values win over globals.
+
+   These values are ignored:
+   - short or trivial values (booleans, small numbers, words, MIME types, prose);
+   - timestamps, unless the exact value is reused in two or more requests.
+
+   JWTs, UUIDs, opaque tokens and numeric or prefixed ids (`ORD-…`) are recognised.
+
+   **Review.** Every correlation shows its name, a masked value, its source and its uses (by step),
+   and can be turned off. A turned-off value stays as recorded.
+4. **Environment.** Some values are only ever sent and never produced by a response. These become
+   env variables (`{{email}}`, `{{baseUrl}}`). Secrets (passwords, API keys, client secrets) go to
+   `http-client.private.env.json`, and by default on to the Keychain. Secrets never stay in the
+   `.http` file.
+5. **Tests.** Each step checks the recorded status class (`2xx`, `3xx` with `# @no-redirect`). The
+   *goal* step gets a stronger check: by default the last request, or any step you pick. It checks
+   the exact status and the top-level keys of the response. Earlier correlated values are compared
+   with their variables, for example `orderId === client.global.get("orderId")`.
+
+`samples/recordings/kettle-and-leaf.har` is a fictional recording of the demo shop, and
+`samples/shop.http` is its import. Run the demo with `swift run teapot-graphql-demo`
+(127.0.0.1:4000) and select the `shop` environment. The flow is:
+
+- login: a JSON token and a session cookie;
+- the checkout page: a CSRF meta tag and a hidden `checkout_ref`;
+- cart → item → address;
+- order → order status.
+
+### Run a file as a scenario
+
+```http
+# @scenario stop-on-failure fresh-cookies
+```
+
+A file with this directive (the importer adds it) runs as a scenario under **Run All** (⇧⌘↩).
+**Request ▸ Run File as Scenario** (⌥⇧⌘↩) does the same for any file.
+
+- `stop-on-failure` (the default for scenarios) stops at the first request with a transport error,
+  a script error or a failed test. `continue-on-failure` sends every request.
+- `fresh-cookies` starts from an empty in-memory cookie jar, so the environment's saved cookies
+  are not used or changed. `keep-cookies` uses the environment's jar.
+
+The directive is a comment, so JetBrains clients and `ijhttp` ignore it.
+
+### Schedules (⌥⌘S)
+
+![Schedules window with run history](docs/m10-schedule.png)
+
+**Tools ▸ Schedules** (a sheet on iPad).
+
+- **What runs:** a file plus an environment, every N minutes (kept on the N-minute grid), hourly
+  at a minute, or daily at a time.
+- **Run Now** starts a run at once.
+- **Fresh cookie jar** is on by default.
+- **Missed runs:** runs missed while the app was closed collapse into one. A slot is skipped while
+  the previous run is still busy.
+- **No background agents:** the timer lives in the app. There are no launchd agents or daemons.
+  On macOS schedules run while Teapot is running; on iPad only while the app is in the foreground.
+- **Isolation:** each run gets its own copy of the folder's globals, so it never races an
+  interactive run.
+- **Notifications:** turning on *Notify when a run fails* asks for notification permission at
+  that moment, not before. A failed run then posts a local notification with the failed step and
+  status.
+
+**Run history** is stored in the opened folder:
+
+```
+.teapot/runs/<file-stem>/<timestamp>-<environment>.json
+```
+
+There is one small JSON file per run, the newest 200 per file. It holds:
+
+- pass / fail, duration and the environment;
+- the failed step;
+- the status of every step;
+- short masked response excerpts. Known secrets, secret-looking JSON keys, JWTs, Bearer / cookie
+  values and CSRF tags are masked.
+
+Scheduled runs, Run Now and Run All on a `# @scenario` file all write there. In a folder synced
+with iCloud Drive, other devices can read the runs. The format is documented and versioned in
+[docs/run-history.md](docs/run-history.md). The Source Control window treats `.teapot/runs/` as
+excluded, like private env files, and offers to add it to `.gitignore`. If the folder cannot be
+written, the runs go to Application Support. Schedules themselves are always kept in Application
+Support, per folder.
+
+**CI:** to run the same file in GitHub Actions with JetBrains `ijhttp`, see
+[docs/ci-ijhttp.md](docs/ci-ijhttp.md).
+
 ## Done in M1
 
 - TeapotCore: parser, environments, variables, execution, JSON formatter, tokenizer
@@ -1055,7 +1210,44 @@ command to convert them. Network Settings has a key file field for PEM / DER.
 - Samples: a binary frame + handler WebSocket request in `essentials.http` (the demo echo
   returns binary frames)
 
+## Done in M10
+
+- TeapotCore:
+  - HAR 1.2 parser (Chrome / Safari / Firefox quirks) and a multi-cURL splitter (bash and cmd);
+  - noise and host filter;
+  - correlation engine (JSON, headers, Location, hidden inputs, CSRF meta → path, query, headers,
+    Bearer / Basic, JSON, form, multipart);
+  - scenario writer with env and private env, status and goal tests;
+  - `# @scenario` directive, stop-on-failure Run All and `ScenarioRunner`;
+  - scheduler timing with an injected clock;
+  - `.teapot/runs/` run log with rotation and masking;
+  - 497 Swift Testing tests, including an end-to-end test: import the HAR fixture, run it against
+    the demo shop, every step passes with fresh values.
+- Both apps:
+  - HAR source and correlation review in Import, `.har` drop on the sidebar;
+  - Run File as Scenario;
+  - Schedules (window / sheet) with Run Now, history and failure notifications;
+  - `.teapot/runs/` excluded in Source Control.
+- Demo server: the fictional Kettle & Leaf shop under `/shop/*`. Samples: `recordings/kettle-and-leaf.har`,
+  `shop.http`, `shop` / `shop-staging` environments.
+- Docs: [docs/ci-ijhttp.md](docs/ci-ijhttp.md), [docs/run-history.md](docs/run-history.md).
+
 ## Not done yet / known limitations
+
+- Recording (M10):
+  - Correlation is value matching, not data-flow analysis:
+    - a value that the server derives (hashes, signatures, request-time HMACs) or the browser
+      computes in JavaScript is not found;
+    - a value that appears in a response but is sent in a different encoding (base64, a JSON
+      string inside a form field) is not found;
+    - short values (under 4 characters, numbers below 1000, plain words) are never correlated.
+  - Cookies are left to the cookie jar.
+  - GraphQL bodies are correlated as JSON, without operation awareness.
+  - WebSocket and SSE steps are dropped.
+  - Multipart files must be added by hand.
+  - Schedules run only while the app runs (iPad: in the foreground). There is no CLI runner; use
+    `ijhttp` in CI.
+  - Run history is not shown on iPhone yet (M11).
 
 - iPad: no Source Control (no git on iPadOS), one window; OAuth loopback redirects not verified on a device; built and run in the Simulator only.
 - Mock server: HTTP/1.1 with `Connection: close` (no keep-alive, no TLS, no chunked request
