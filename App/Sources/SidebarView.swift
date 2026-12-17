@@ -67,7 +67,7 @@ struct SidebarView: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url) else { return false }
-            if case .openAPI(_, _, _, _, false) = ImportDetector.detect(data: data).kind {
+            if case .openAPI = ImportDetector.detect(data: data).kind {
                 workspace.addSpecFile(url, folderURL: folder)
             } else {
                 workspace.showImport(data: data, fileName: url.lastPathComponent)

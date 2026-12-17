@@ -17,9 +17,9 @@ final class ImportModel: Identifiable {
     enum Offer: Equatable {
         /// An OpenAPI / Swagger document: add it as a collection (saved into the folder).
         case spec(text: String, title: String, isYAML: Bool)
-        /// A URL that names a spec: add it as a collection by URL.
+        /// A URL that names a spec: Find OpenAPI.
         case specURL(URL)
-        /// Any other URL: a GET request (through the cURL pipeline).
+        /// Any other URL: a new GET request.
         case url(URL)
         /// JetBrains `.http` text: save it as a file.
         case httpText(String)
@@ -96,12 +96,10 @@ final class ImportModel: Identifiable {
             refresh()
         case .har:
             load(data: Data(d.text.utf8), name: name ?? "Pasted HAR")
-        case .openAPI(_, _, _, _, true):
-            error = "This is a Swagger 2.0 document. Teapot reads OpenAPI 3.0 and 3.1; convert it first (for example with swagger2openapi)."
         case .openAPI(let title, _, _, _, _):
             let yaml = !d.text.hasPrefix("{")
             offer = .spec(text: d.text, title: title, isYAML: yaml)
-            offerFileName = Self.slug(title) + (yaml ? ".openapi.yaml" : ".openapi.json")
+            offerFileName = NewAPIGenerator.slug(title) + (yaml ? ".openapi.yaml" : ".openapi.json")
         case .specURL(let url):
             offer = .specURL(url)
         case .url(let url):
@@ -132,12 +130,6 @@ final class ImportModel: Identifiable {
         ingest(text: String(decoding: data, as: UTF8.self), name: name)
     }
 
-    /// `Kettle Fleet API` → `kettle-fleet-api` (a file name for a pasted spec).
-    static func slug(_ title: String) -> String {
-        let parts = title.lowercased().split { !($0.isLetter || $0.isNumber) || !$0.isASCII }
-        return parts.isEmpty ? "api" : parts.joined(separator: "-")
-    }
-
     func ingestPasteboard() {
         guard let text = Platform.pasteboardText() else {
             detection = ImportDetection(kind: .unknown, summary: "The clipboard is empty.", text: "")
@@ -156,15 +148,11 @@ final class ImportModel: Identifiable {
             if let folder = workspace.folderURL { workspace.expandedCollections.insert(FolderPath.display(url, in: folder)) }
             workspace.importModel = nil
         case .specURL(let url):
-            // Added as a collection by URL (downloaded when the folder opens).
             workspace.importModel = nil
-            workspace.addSpecURL(url.absoluteString)
+            workspace.startSheet = .findOpenAPI(FindOpenAPIModel(workspace: workspace, input: url.absoluteString, autoStart: true))
         case .url(let url):
-            // A plain URL: a GET request through the cURL pipeline (preview, then append).
-            self.offer = nil
-            source = .curl
-            curlText = "curl '" + url.absoluteString.replacingOccurrences(of: "'", with: "'\\''") + "'"
-            refresh()
+            workspace.importModel = nil
+            workspace.presentNewRequest(NewRequestDraft(method: "GET", url: url.absoluteString))
         case .httpText(let text):
             guard let url = writeOfferFile(text.hasSuffix("\n") ? text : text + "\n") else { return }
             workspace.reload()
@@ -434,16 +422,15 @@ struct ImportView: View {
             case .specURL(let url):
                 Label("A link to an API description", systemImage: "link").font(.headline)
                 Text(url.absoluteString).font(.callout.monospaced()).textSelection(.enabled)
-                Text("Add it as a collection by URL: the spec is downloaded whenever the folder opens.")
+                Text("Find OpenAPI checks it (and the documentation page around it) and lists the specs it finds.")
                     .foregroundStyle(.secondary)
-                Button("Add Collection from URL", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
+                Button("Find OpenAPI…", systemImage: "sparkle.magnifyingglass") { model.performOffer() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(workspace.folderURL == nil)
             case .url(let url):
                 Label("A URL", systemImage: "link").font(.headline)
                 Text(url.absoluteString).font(.callout.monospaced()).textSelection(.enabled)
-                Text("Import it as a GET request (previewed as a cURL import before it is added).").foregroundStyle(.secondary)
-                Button("Import as GET Request", systemImage: "plus") { model.performOffer() }
+                Text("Make it a new GET request.").foregroundStyle(.secondary)
+                Button("New Request…", systemImage: "plus") { model.performOffer() }
                     .buttonStyle(.borderedProminent)
                     .disabled(workspace.folderURL == nil)
             case .httpText(let text):

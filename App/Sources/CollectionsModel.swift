@@ -176,7 +176,7 @@ extension Workspace {
     /// collection stays reachable (sandbox) and the config stays relative and git-friendly.
     func addSpecFile() {
         guard let folderURL else { return }
-        pickFile(types: [.json, .yaml], directory: folderURL, message: "Choose an OpenAPI 3.0 / 3.1 file (JSON or YAML)") { [weak self] url in
+        pickFile(types: [.json, .yaml], directory: folderURL, message: "Choose an OpenAPI 3.0 / 3.1 or Swagger 2.0 file (JSON or YAML)") { [weak self] url in
             self?.addSpecFile(url, folderURL: folderURL)
         }
     }

@@ -1,0 +1,635 @@
+import Foundation
+import Observation
+import SwiftUI
+import TeapotCore
+
+/// M12 "Start an API from zero": the sheets of File ▸ New and the sidebar "+" menus.
+enum StartSheet: Identifiable {
+    case newFile(NewFileModel)
+    case newAPI(NewAPIModel)
+    case findOpenAPI(FindOpenAPIModel)
+    case newRequest(NewRequestModel)
+    case addOperation(AddOperationModel)
+
+    var id: ObjectIdentifier {
+        switch self {
+        case .newFile(let m): ObjectIdentifier(m)
+        case .newAPI(let m): ObjectIdentifier(m)
+        case .findOpenAPI(let m): ObjectIdentifier(m)
+        case .newRequest(let m): ObjectIdentifier(m)
+        case .addOperation(let m): ObjectIdentifier(m)
+        }
+    }
+}
+
+// MARK: - New HTTP File
+
+@Observable
+@MainActor
+final class NewFileModel {
+    @ObservationIgnored private weak var workspace: Workspace?
+    var name = ""
+    /// Subfolder of the opened folder ("" = the folder itself).
+    var folder = ""
+    var error: String?
+
+    init(workspace: Workspace, folder: String = "") {
+        self.workspace = workspace
+        self.folder = folder
+    }
+
+    var subfolders: [String] {
+        guard let workspace else { return [""] }
+        let dirs = Set(workspace.files.filter { !workspace.isScratch($0) }.map { ($0.relativePath as NSString).deletingLastPathComponent })
+        return ([""] + dirs.filter { !$0.isEmpty }.sorted())
+    }
+
+    var validation: Result<String, NewHTTPFile.NameError> {
+        NewHTTPFile.validate(name, folder: folder, existing: workspace?.existingRelativePaths(in: folder) ?? [])
+    }
+
+    func create() -> Bool {
+        guard let workspace, let root = workspace.folderURL else { return false }
+        switch validation {
+        case .failure(let e):
+            error = e.description
+            return false
+        case .success(let path):
+            let url = root.appendingPathComponent(path)
+            let variable = workspace.environments.variables(for: workspace.selectedEnvironment)["baseUrl"] != nil || workspace.collections.isEmpty ? "baseUrl" : "baseUrl"
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                guard !FileManager.default.fileExists(atPath: url.path) else { error = NewHTTPFile.NameError.exists(path).description; return false }
+                try NewHTTPFile.template(name: (path as NSString).lastPathComponent, baseVariable: variable).write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                self.error = "Could not create \(path): \(error.localizedDescription)"
+                return false
+            }
+            workspace.reload()
+            workspace.openFile(url, line: 6)
+            return true
+        }
+    }
+}
+
+// MARK: - New Request
+
+@Observable
+@MainActor
+final class NewRequestModel {
+    enum Target: Hashable {
+        case file(URL)
+        case newFile
+        case scratch
+    }
+
+    @ObservationIgnored private weak var workspace: Workspace?
+    var method = "GET"
+    var customMethod = ""
+    var url = ""
+    var name = ""
+    var tag: String?
+    var headers: [HTTPHeader] = []
+    /// nil = the method's skeleton.
+    var body: String?
+    var target: Target
+    /// For `.newFile`: folder-relative path of the file (`kettle-fleet.http`, `api/teas.http`).
+    var newFilePath = ""
+    /// Insert below this request of the target file instead of appending.
+    var insertAfter: Int?
+    /// Paths of the collection the request is created for (autocomplete after the base URL).
+    var pathSuggestions: [String] = []
+    var title = "New Request"
+    var note: String?
+    var error: String?
+
+    init(workspace: Workspace, target: Target) {
+        self.workspace = workspace
+        self.target = target
+    }
+
+    var effectiveMethod: String {
+        method == "Custom…" ? customMethod.trimmingCharacters(in: .whitespaces).uppercased() : method
+    }
+
+    var draft: RequestDraft {
+        RequestDraft(method: effectiveMethod, url: url, name: name, tag: tag, headers: headers, body: body)
+    }
+
+    var preview: String { RequestInserter.block(for: draft) }
+
+    var canAdd: Bool { !effectiveMethod.isEmpty && !url.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// A cURL command typed or pasted into the URL field becomes the whole request.
+    func urlChanged(_ text: String) {
+        guard CurlImporter.looksLikeCurl(text), let (d, warnings) = RequestDraft.fromCurl(text) else { return }
+        method = RequestDraft.methods.contains(d.method) ? d.method : "Custom…"
+        if method == "Custom…" { customMethod = d.method }
+        url = d.url
+        headers = d.headers
+        body = d.body
+        note = "Converted from cURL" + (warnings.isEmpty ? "" : " – " + warnings.joined(separator: "; "))
+    }
+
+    /// `{{` completion: variables of the current environment matching the unfinished name.
+    var variableSuggestions: [String] {
+        guard let workspace, let open = url.range(of: "{{", options: .backwards), !url[open.upperBound...].contains("}") else { return [] }
+        let typed = String(url[open.upperBound...]).trimmingCharacters(in: .whitespaces)
+        let names = workspace.environments.variables(for: workspace.selectedEnvironment).keys
+            .filter { !$0.hasPrefix("Security") && (typed.isEmpty || $0.localizedCaseInsensitiveContains(typed)) }
+        let dynamic = ["$uuid", "$timestamp", "$randomInt"].filter { typed.isEmpty ? false : $0.hasPrefix(typed) }
+        return (names.sorted() + dynamic).prefix(8).map { $0 }
+    }
+
+    func complete(variable: String) {
+        guard let open = url.range(of: "{{", options: .backwards) else { return }
+        url = String(url[..<open.upperBound]) + variable + "}}"
+    }
+
+    /// Spec paths matching what follows the base URL (`{{kettleFleetUrl}}/ket…`).
+    var matchingPaths: [String] {
+        guard !pathSuggestions.isEmpty else { return [] }
+        let rest: String
+        if let close = url.range(of: "}}", options: .backwards) { rest = String(url[close.upperBound...]) } else { rest = url }
+        guard !pathSuggestions.contains(rest) else { return [] }
+        return pathSuggestions.filter { rest.isEmpty || rest == "/" || $0.hasPrefix(rest) }.prefix(8).map { $0 }
+    }
+
+    func complete(path: String) {
+        let base = url.range(of: "}}", options: .backwards).map { String(url[..<$0.upperBound]) } ?? ""
+        // `{id}` → `{{id}}`: JetBrains variables the request can fill.
+        url = base + path.replacingOccurrences(of: #"\{([^}/]+)\}"#, with: "{{$1}}", options: .regularExpression)
+    }
+
+    var targets: [(Target, String)] {
+        guard let workspace else { return [] }
+        var out: [(Target, String)] = workspace.files.filter { !workspace.isScratch($0) }.map { (.file($0.url), $0.relativePath) }
+        out.append((.newFile, "New File…"))
+        out.append((.scratch, "Scratch (not committed)"))
+        return out
+    }
+
+    func add() -> Bool {
+        guard let workspace else { return false }
+        guard canAdd else { error = "Enter a method and a URL."; return false }
+        let block = preview
+        do {
+            let file: HTTPFileDocument
+            switch target {
+            case .file(let url):
+                guard let f = workspace.files.first(where: { $0.url == url }) else { error = "The file is not in the folder any more."; return false }
+                file = f
+            case .scratch:
+                file = try workspace.scratchDocument()
+            case .newFile:
+                file = try workspace.createEmptyHTTPFile(newFilePath)
+            }
+            let edit: RequestInserter.Edit
+            if let index = insertAfter, case .file = target {
+                edit = try RequestInserter.insert(block, after: index, in: file.text)
+            } else {
+                edit = RequestInserter.append(block, to: file.text)
+            }
+            file.text = edit.text
+            file.saveNow()
+            workspace.openFile(file.url, line: edit.requestLine)
+            return true
+        } catch {
+            self.error = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            return false
+        }
+    }
+}
+
+// MARK: - Add Operation to Spec
+
+@Observable
+@MainActor
+final class AddOperationModel {
+    @ObservationIgnored private weak var workspace: Workspace?
+    let collection: APICollection
+    let fileURL: URL
+    var method = "GET"
+    var path = "/"
+    var summary = ""
+    var tag: String
+    var requestExample = ""
+    var responseExample = ""
+    var error: String?
+
+    init(workspace: Workspace, collection: APICollection, fileURL: URL, tag: String = "") {
+        self.workspace = workspace
+        self.collection = collection
+        self.fileURL = fileURL
+        self.tag = tag
+    }
+
+    var isYAML: Bool { ["yaml", "yml"].contains(fileURL.pathExtension.lowercased()) }
+
+    func save() -> Bool {
+        do {
+            let text = try String(contentsOf: fileURL, encoding: .utf8)
+            let op = SpecOperationInserter.Operation(method: method, path: path, summary: summary, tag: tag,
+                                                     requestExample: requestExample, responseExample: responseExample)
+            let edited = try SpecOperationInserter.insert(op, into: text, isYAML: isYAML)
+            try edited.write(to: fileURL, atomically: true, encoding: .utf8)
+        } catch let e as SpecOperationInserter.InsertError {
+            error = e.description
+            return false
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+        let collection = collection
+        let opID = method.uppercased() + " " + path
+        Task { [weak workspace] in
+            await collection.load()
+            workspace?.select(.operation(collection.id, opID))
+        }
+        return true
+    }
+}
+
+// MARK: - Find OpenAPI
+
+@Observable
+@MainActor
+final class FindOpenAPIModel {
+    @ObservationIgnored private weak var workspace: Workspace?
+    var input: String
+    var steps: [DiscoveryStep] = []
+    var result: DiscoveryResult?
+    var isRunning = false
+    var sendAuth = false
+    var authHeaderName = "Authorization"
+    var authHeaderValue = ""
+    /// Spec URL → what was done with it ("Added by URL", "Saved as kettle.openapi.json").
+    var added: [String: String] = [:]
+    var error: String?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private let autoStart: Bool
+
+    init(workspace: Workspace, input: String = "", autoStart: Bool = false) {
+        self.workspace = workspace
+        self.input = input
+        self.autoStart = autoStart
+    }
+
+    func startIfRequested() {
+        if autoStart, result == nil, !isRunning { start() }
+    }
+
+    func start() {
+        guard let workspace else { return }
+        guard OpenAPIDiscovery.normalize(input) != nil else { error = "Enter an http(s) URL."; return }
+        error = nil
+        steps = []
+        result = nil
+        isRunning = true
+        var options = DiscoveryOptions()
+        if sendAuth, !authHeaderName.isEmpty {
+            let value = workspace.resolver.resolve(authHeaderValue)
+            options.authHeader = (authHeaderName, value)
+        }
+        let discovery = OpenAPIDiscovery(options: options, fetcher: OpenAPIDiscovery.executorFetcher(HTTPExecutor(), network: workspace.settings.network))
+        let input = input
+        task = Task { [weak self] in
+            let result = await discovery.run(input) { step in
+                Task { @MainActor [weak self] in self?.update(step) }
+            }
+            guard let self else { return }
+            // Let queued progress updates land first.
+            try? await Task.sleep(for: .milliseconds(50))
+            self.result = result
+            self.steps = result.steps
+            self.isRunning = false
+        }
+    }
+
+    private func update(_ step: DiscoveryStep) {
+        guard isRunning else { return }
+        if let i = steps.firstIndex(where: { $0.id == step.id }) { steps[i] = step } else { steps.append(step) }
+    }
+
+    func cancel() {
+        task?.cancel()
+    }
+
+    /// Added as a collection by URL: refreshed whenever the folder opens.
+    func addByURL(_ spec: DiscoveredSpec) {
+        guard let workspace else { return }
+        workspace.addSpecURL(spec.url.absoluteString)
+        added[spec.id] = "Added by URL"
+    }
+
+    /// Saved into the opened folder (committed with the requests) and added.
+    func download(_ spec: DiscoveredSpec) {
+        guard let workspace, let folder = workspace.folderURL else { return }
+        var name = spec.suggestedFileName
+        var n = 2
+        while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
+            let ext = name.hasSuffix(".openapi.yaml") ? ".openapi.yaml" : name.hasSuffix(".openapi.json") ? ".openapi.json"
+                : name.hasSuffix(".swagger.json") ? ".swagger.json" : "." + (name as NSString).pathExtension
+            name = String(spec.suggestedFileName.dropLast(ext.count)) + "-\(n)" + ext
+            n += 1
+        }
+        let url = folder.appendingPathComponent(name)
+        do {
+            try spec.text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            self.error = "Could not save \(name): \(error.localizedDescription)"
+            return
+        }
+        workspace.addSpecFile(url, folderURL: folder)
+        added[spec.id] = "Saved as \(name)"
+    }
+}
+
+// MARK: - New API
+
+@Observable
+@MainActor
+final class NewAPIModel {
+    enum AuthKind: String, CaseIterable, Identifiable {
+        case none = "None", bearer = "Bearer token", basic = "Basic", apiKey = "API key header", oauth2 = "OAuth 2"
+        var id: String { rawValue }
+    }
+
+    struct EnvRow: Identifiable, Hashable {
+        let id = UUID()
+        var name: String
+        var url: String
+    }
+
+    @ObservationIgnored private weak var workspace: Workspace?
+    var name = ""
+    var environments: [EnvRow] = NewAPISpec.defaultEnvironments.map { EnvRow(name: $0.name, url: "") }
+    var authKind: AuthKind = .none
+    var token = ""
+    var username = ""
+    var password = ""
+    var apiKeyHeader = "X-API-Key"
+    var apiKeyValue = ""
+    var oauth = NewAPISpec.OAuth()
+    var secretStorage: NewAPISpec.SecretStorage = .privateFile
+    var createOpenAPI = false
+    var addToGitignore = true
+    var error: String?
+
+    init(workspace: Workspace) {
+        self.workspace = workspace
+    }
+
+    var isGitRepository: Bool {
+        guard let folder = workspace?.folderURL else { return false }
+        return FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path)
+    }
+
+    var spec: NewAPISpec {
+        let auth: NewAPISpec.Auth = switch authKind {
+        case .none: .none
+        case .bearer: .bearer(token: token)
+        case .basic: .basic(username: username, password: password)
+        case .apiKey: .apiKey(header: apiKeyHeader, value: apiKeyValue)
+        case .oauth2: .oauth2(oauth)
+        }
+        return NewAPISpec(name: name, environments: environments.map { .init(name: $0.name.trimmingCharacters(in: .whitespaces), baseURL: $0.url) },
+                          auth: auth, secretStorage: secretStorage, createOpenAPI: createOpenAPI, addToGitignore: addToGitignore)
+    }
+
+    var context: NewAPIContext? {
+        guard let workspace, let folder = workspace.folderURL else { return nil }
+        let fm = FileManager.default
+        let existing = Set((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
+        let gitignore = try? String(contentsOf: folder.appendingPathComponent(".gitignore"), encoding: .utf8)
+        let others = workspace.files.contains { !workspace.isScratch($0) } || !workspace.collections.isEmpty
+        return NewAPIContext(store: workspace.envStore, existingPaths: existing, hasOtherAPIs: others, isGitRepository: isGitRepository,
+                             gitignore: gitignore, collections: workspace.collectionsConfig)
+    }
+
+    var plan: Result<NewAPIPlan, Error> {
+        guard let context else { return .failure(NewAPIGenerator.PlanError.missingName) }
+        return Result { try NewAPIGenerator.plan(spec, context: context) }
+    }
+
+    func create() -> Bool {
+        guard let workspace, let folder = workspace.folderURL else { return false }
+        do {
+            let plan = try plan.get()
+            for item in plan.keychainItems {
+                try workspace.secrets.write(item.value, account: item.account, synchronizable: false)
+            }
+            try plan.writePlainFiles(to: folder)
+            var store = plan.store
+            try store.save()
+            workspace.reload()
+            workspace.openFile(folder.appendingPathComponent(plan.httpPath), line: nil)
+            if let first = workspace.selectedFile?.parsed.requests.first { workspace.reveal(line: first.requestLineRange.startLine) }
+            return true
+        } catch {
+            self.error = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            return false
+        }
+    }
+}
+
+// MARK: - Workspace actions
+
+extension Workspace {
+    var scratchURL: URL? { folderURL.map(ScratchFile.url(in:)) }
+
+    func isScratch(_ file: HTTPFileDocument) -> Bool {
+        file.url.standardizedFileURL == scratchURL?.standardizedFileURL
+    }
+
+    var scratchFile: HTTPFileDocument? { files.first(where: isScratch) }
+
+    /// The scratch document, created on first use (and kept out of git).
+    func scratchDocument() throws -> HTTPFileDocument {
+        if let scratchFile { return scratchFile }
+        guard let folder = folderURL, let url = scratchURL else { throw CocoaError(.fileNoSuchFile) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try ScratchFile.header.write(to: url, atomically: true, encoding: .utf8)
+        }
+        // In a git repository the scratch file is listed in .gitignore right away.
+        if FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) {
+            let ignoreURL = folder.appendingPathComponent(".gitignore")
+            let current = (try? String(contentsOf: ignoreURL, encoding: .utf8)) ?? ""
+            let updated = GitIgnore.appending([ScratchFile.relativePath], to: current)
+            if updated != current { try? updated.write(to: ignoreURL, atomically: true, encoding: .utf8) }
+        }
+        let doc = HTTPFileDocument(url: url, relativePath: ScratchFile.relativePath, text: try String(contentsOf: url, encoding: .utf8))
+        addFile(doc)
+        return doc
+    }
+
+    /// A new, empty `.http` file (New Request ▸ New File…).
+    func createEmptyHTTPFile(_ path: String) throws -> HTTPFileDocument {
+        guard let folder = folderURL else { throw CocoaError(.fileNoSuchFile) }
+        let dir = (path as NSString).deletingLastPathComponent
+        let name = (path as NSString).lastPathComponent
+        switch NewHTTPFile.validate(name, folder: dir, existing: existingRelativePaths(in: dir)) {
+        case .failure(let e): throw e
+        case .success(let rel):
+            let url = folder.appendingPathComponent(rel)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "".write(to: url, atomically: true, encoding: .utf8)
+            let doc = HTTPFileDocument(url: url, relativePath: rel, text: "")
+            addFile(doc)
+            return doc
+        }
+    }
+
+    /// Folder-relative paths of the files in `subfolder` (name clashes, case-insensitive).
+    func existingRelativePaths(in subfolder: String) -> Set<String> {
+        guard let folder = folderURL else { return [] }
+        let dir = subfolder.isEmpty ? folder : folder.appendingPathComponent(subfolder)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        return Set(names.map { subfolder.isEmpty ? $0 : subfolder + "/" + $0 })
+    }
+
+    /// Selects a file (and the request at `line`): the editor on Mac / iPad, the card on iPhone.
+    func openFile(_ url: URL, line: Int?) {
+        selectedFileURL = url
+        expandedFiles.insert(url)
+        guard let file = files.first(where: { $0.url == url }) else { return }
+        if let line, let request = file.parsed.requests.first(where: { $0.requestLineRange.startLine == line }) ?? file.parsed.request(atLine: line) {
+            sidebarSelection = .request(url, request.index)
+            reveal(line: request.requestLineRange.startLine)
+            if isCompactLayout {
+                compactPath = [.file(url), .request(RequestReference(fileURL: url, request: request))]
+            }
+        } else {
+            sidebarSelection = .file(url)
+            if let line { reveal(line: line) }
+            if isCompactLayout { compactPath = [.file(url)] }
+        }
+    }
+
+    // MARK: Presenting
+
+    func presentNewFile() {
+        guard folderURL != nil else { return }
+        startSheet = .newFile(NewFileModel(workspace: self))
+    }
+
+    func presentNewAPI() {
+        guard folderURL != nil else { return }
+        startSheet = .newAPI(NewAPIModel(workspace: self))
+    }
+
+    func presentFindOpenAPI(_ input: String = "", autoStart: Bool = false) {
+        guard folderURL != nil else { return }
+        startSheet = .findOpenAPI(FindOpenAPIModel(workspace: self, input: input, autoStart: autoStart))
+    }
+
+    /// New Request (⌘T): into the selected file, or Scratch when there is none.
+    func presentNewRequest(_ draft: RequestDraft = RequestDraft(), target: NewRequestModel.Target? = nil, insertAfter: Int? = nil) {
+        guard folderURL != nil else { return }
+        let fallback: NewRequestModel.Target = selectedFile.map { .file($0.url) } ?? (files.isEmpty ? .newFile : .scratch)
+        let model = NewRequestModel(workspace: self, target: target ?? fallback)
+        model.method = RequestDraft.methods.contains(draft.method.uppercased()) ? draft.method.uppercased() : (draft.method.isEmpty ? "GET" : "Custom…")
+        if model.method == "Custom…" { model.customMethod = draft.method }
+        model.url = draft.url.isEmpty ? (environments.variables(for: selectedEnvironment)["baseUrl"] != nil ? "{{baseUrl}}/" : "") : draft.url
+        model.name = draft.name
+        model.tag = draft.tag
+        model.headers = draft.headers
+        model.body = draft.body
+        model.insertAfter = insertAfter
+        if case .newFile = model.target { model.newFilePath = "requests.http" }
+        startSheet = .newRequest(model)
+    }
+
+    /// "New Request in This API…" on a collection or one of its tags: the URL starts with the
+    /// collection's server as an environment variable (an existing one with the same value, or
+    /// `<name>Url` added to the current environment); the target is `<stem>.http` next to the spec.
+    func presentNewRequest(in collection: APICollection, tag: String? = nil, operation: OpenAPIOperation? = nil) {
+        guard let folder = folderURL else { return }
+        let base = serverVariable(for: collection)
+        var draft = RequestDraft(method: operation?.method ?? "GET", url: base.map { "{{\($0)}}" } ?? "", tag: tag ?? operation?.tags.first)
+        if let operation {
+            draft.url += operation.path.replacingOccurrences(of: #"\{([^}/]+)\}"#, with: "{{$1}}", options: .regularExpression)
+            draft.name = operation.operationId ?? ""
+            if let body = operation.requestBody, let media = body.content.first(where: \.isJSON) ?? body.content.first {
+                draft.headers = [HTTPHeader(name: "Content-Type", value: media.contentType)]
+                draft.body = media.allExamples.first.map { $0.value.json(pretty: true) } ?? (media.isJSON ? "{\n  \n}" : "")
+            }
+            let query = operation.parameters.filter { $0.location == .query && $0.required }
+            if !query.isEmpty { draft.url += "?" + query.map { "\($0.name)={{\($0.name)}}" }.joined(separator: "&") }
+        } else {
+            draft.url += "/"
+        }
+        // `<collection-stem>.http` next to the spec (created when missing).
+        let stem = collection.fileName.replacingOccurrences(of: #"(\.openapi|\.swagger)?\.(json|ya?ml)$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        var relative = (stem.isEmpty ? NewAPIGenerator.slug(collection.name) : stem) + ".http"
+        if case .file(let url) = collection.source, let rel = FolderPath.relative(url.deletingLastPathComponent(), to: folder), !rel.isEmpty, rel != "." {
+            relative = rel + "/" + relative
+        }
+        let existing = files.first { $0.url.standardizedFileURL == folder.appendingPathComponent(relative).standardizedFileURL }
+        presentNewRequest(draft, target: existing.map { .file($0.url) } ?? .newFile)
+        if case .newRequest(let model)? = startSheet {
+            model.newFilePath = relative
+            model.pathSuggestions = collection.document?.paths ?? []
+            model.title = operation == nil ? "New Request in \(collection.name)" : "Duplicate as Request"
+        }
+    }
+
+    /// The variable holding the collection's first server: reused when the environment already
+    /// has one with that value, else `<collection>Url` added to every environment (public file).
+    func serverVariable(for collection: APICollection) -> String? {
+        guard let doc = collection.document, let server = doc.servers.first?.resolvedURL([:]), server.contains("://") else {
+            return environments.variables(for: selectedEnvironment)["baseUrl"] != nil ? "baseUrl" : nil
+        }
+        let value = server.hasSuffix("/") ? String(server.dropLast()) : server
+        if let (name, _) = environments.variables(for: selectedEnvironment).first(where: { $0.value == value || $0.value == server }) {
+            return name
+        }
+        let name = NewAPIGenerator.variablePrefix(collection.name) + "Url"
+        let envs = envStore.environmentNames.isEmpty ? [selectedEnvironment ?? "dev"] : envStore.environmentNames
+        for env in envs where envStore.entry(name, in: env) == nil {
+            addVariable(name, env: env, value: value, location: .publicFile)
+        }
+        if selectedEnvironment == nil { selectedEnvironment = envs.first }
+        return name
+    }
+
+    func presentAddOperation(to collection: APICollection, tag: String = "") {
+        guard case .file(let url) = collection.source else { return }
+        startSheet = .addOperation(AddOperationModel(workspace: self, collection: collection, fileURL: url, tag: tag))
+    }
+
+    // MARK: Request actions (sidebar context menus)
+
+    func duplicateRequest(_ index: Int, in file: HTTPFileDocument) {
+        do {
+            let edit = try RequestInserter.duplicate(index, in: file.text)
+            file.text = edit.text
+            file.saveNow()
+            openFile(file.url, line: edit.requestLine)
+        } catch {
+            runError = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+        }
+    }
+
+    /// Move to…: a request (usually a scratch one) appended to another file.
+    func moveRequest(_ index: Int, from source: HTTPFileDocument, to target: HTTPFileDocument) {
+        guard source.url != target.url else { return }
+        do {
+            let (newSource, edit) = try RequestInserter.move(index, from: source.text, to: target.text)
+            target.text = edit.text
+            target.saveNow()
+            source.text = newSource
+            source.saveNow()
+            openFile(target.url, line: edit.requestLine)
+        } catch {
+            runError = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+        }
+    }
+
+    /// Appends a document the scan does not see (scratch, a file created just now).
+    func addFile(_ doc: HTTPFileDocument) {
+        guard !files.contains(where: { $0.url.standardizedFileURL == doc.url.standardizedFileURL }) else { return }
+        appendFile(doc)
+    }
+}
