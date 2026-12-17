@@ -12,3 +12,6 @@ http-client.private.env.json
 
 # Postman compatibility corpus cache (downloaded at test time)
 /.corpus/
+
+# Scenario run history (local results)
+.teapot/runs/

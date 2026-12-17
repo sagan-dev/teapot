@@ -50,6 +50,12 @@ struct ScenarioRunTests {
         #expect(globals.get("orderId")?.stringValue.hasPrefix("ORD-") == true)
         let record = result.record(file: "shop.http", environment: "shop", scheduleID: nil, trigger: .manual)
         #expect(record.passed && record.steps == 9 && record.passedSteps == 9 && record.failedStep == nil)
+        #expect(record.stepResults.map(\.status) == [200, 200, 200, 200, 201, 200, 200, 201, 200])
+        #expect(record.stepResults.filter { !$0.passed }.isEmpty)
+        // The login response's token never reaches the run file.
+        let login = try #require(record.stepResults.first { $0.name.contains("login") })
+        #expect(login.excerpt?.contains("\"token\":\"\(Redactor.mask)\"") == true)
+        #expect(login.excerpt?.contains("eyJ") == false)
     }
 
     /// Without correlation the recorded (stale) values fail, and the scenario stops there.
@@ -70,7 +76,7 @@ struct ScenarioRunTests {
         let redactor = Redactor(secrets: [ShopDemo.password])
         let record = result.record(file: "shop.http", environment: "shop", scheduleID: UUID(), trigger: .schedule, redactor: redactor)
         #expect(!record.passed)
-        #expect(record.failedStep == "5. POST 5. POST /shop/api/carts")
+        #expect(record.failedStep == "5. POST /shop/api/carts")
         #expect(record.failedStepIndex == 4)
         #expect(record.status == 401)
         #expect(record.message?.contains("Status 2xx (recorded 201)") == true)
@@ -239,5 +245,101 @@ struct SchedulerTests {
         #expect(RunHistory.load(from: hurl) == history)
         history.removeAll(for: id)
         #expect(history.records.count == 1)
+    }
+}
+
+// MARK: - Run log (.teapot/runs)
+
+@Suite("Recording: run log in the folder")
+struct RunLogTests {
+    private func tempFolder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("runlog-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func record(_ file: String, at seconds: TimeInterval, env: String? = "staging", passed: Bool = true) -> ScenarioRunRecord {
+        var r = ScenarioRunRecord(scheduleID: nil, file: file, environment: env, startedAt: Date(timeIntervalSince1970: 1_800_000_000 + seconds),
+                                  duration: 1.25, passed: passed, steps: 2, passedSteps: passed ? 2 : 1, trigger: .schedule)
+        var step = ScenarioRunRecord.Step(index: 0, name: "1. GET /a", method: "GET", passed: true)
+        step.status = 200
+        r.stepResults = [step]
+        return r
+    }
+
+    @Test func namesAreStableAndSafe() {
+        #expect(RunLog.stem(for: "api/shop.http") == "api--shop")
+        #expect(RunLog.stem(for: "./My Flows/check out.rest") == "My_Flows--check_out")
+        let r = record("shop.http", at: 0.5, env: "shop eu")
+        #expect(RunLog.fileName(for: r) == "20270115T080000.500Z-shop_eu.json")
+        #expect(RunLog.fileName(for: record("shop.http", at: 0, env: nil)) == "20270115T080000.000Z-no-env.json")
+    }
+
+    @Test func writesOneFilePerRunAndReadsThemBack() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = RunLog(folder: folder)
+        let first = try log.write(record("api/shop.http", at: 0))
+        try log.write(record("api/shop.http", at: 60, passed: false))
+        try log.write(record("other.http", at: 30))
+        #expect(first.path.hasSuffix(".teapot/runs/api--shop/20270115T080000.000Z-staging.json"))
+        let runs = log.records(forFile: "api/shop.http")
+        #expect(runs.count == 2)
+        #expect(runs.first?.passed == false) // newest first
+        #expect(runs.first?.stepResults.first?.status == 200)
+        #expect(log.latest(limit: 2).map(\.file) == ["api/shop.http", "other.http"])
+        // Stable, documented format.
+        let json = try String(contentsOf: first, encoding: .utf8)
+        #expect(json.contains("\"formatVersion\" : 1"))
+        #expect(json.contains("\"startedAt\" : \"2027-01-15T08:00:00Z\""))
+        // Two runs in the same millisecond do not overwrite each other.
+        try log.write(record("other.http", at: 30))
+        #expect(log.records(forFile: "other.http").count == 2)
+        try log.removeAll(forFile: "other.http")
+        #expect(log.records(forFile: "other.http").isEmpty)
+    }
+
+    @Test func keepsTheNewestRunsPerFile() throws {
+        let folder = try tempFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = RunLog(folder: folder, limit: 3)
+        for i in 0..<5 { try log.write(record("shop.http", at: TimeInterval(i * 60))) }
+        try log.write(record("other.http", at: 0))
+        let runs = log.records(forFile: "shop.http")
+        #expect(runs.count == 3)
+        #expect(runs.map(\.startedAt.timeIntervalSince1970) == [1_800_000_240, 1_800_000_180, 1_800_000_120])
+        #expect(log.records(forFile: "other.http").count == 1)
+        #expect(RunLog.defaultLimit == 200)
+    }
+
+    @Test func excerptsAreMasked() {
+        let redactor = Redactor(secrets: ["oolong-demo-pass"])
+        let body = #"{"token":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.c2lnbmF0dXJl","refresh_token":"r-123456789","password":"oolong-demo-pass","pin":1234,"orderId":"ORD-123"}"#
+        let masked = RunLogMasking.excerpt(Data(body.utf8), redactor: redactor) ?? ""
+        #expect(!masked.contains("eyJ"))
+        #expect(!masked.contains("r-123456789"))
+        #expect(!masked.contains("oolong-demo-pass"))
+        #expect(masked.contains("\"orderId\":\"ORD-123\""))
+        #expect(masked.contains("\"token\":\"\(Redactor.mask)\""))
+        // Known secrets anywhere, Bearer values, cookies, JWTs in plain text.
+        let text = "Authorization: Bearer abcdefghijkl123\nSet-Cookie: sid=s3cr3tvalue; Path=/\nuse oolong-demo-pass or eyJabcd.eyJefgh.sig"
+        let m = RunLogMasking.mask(text, redactor: redactor)
+        #expect(m == "Authorization: Bearer \(Redactor.mask)\nSet-Cookie: sid=\(Redactor.mask); Path=/\nuse \(Redactor.mask) or \(Redactor.mask)")
+        // CSRF tokens and secret hidden inputs in HTML.
+        let html = #"<meta name="csrf-token" content="24o3ve88o5xm"><input type="hidden" name="checkout_ref" value="chk_1"><input name="api_token" value="t-998877">"#
+        #expect(RunLogMasking.mask(html, redactor: redactor)
+                == #"<meta name="csrf-token" content="••••••"><input type="hidden" name="checkout_ref" value="chk_1"><input name="api_token" value="••••••">"#)
+        // Short, trimmed excerpts.
+        let long = RunLogMasking.excerpt(Data(String(repeating: "a", count: 1000).utf8), redactor: redactor, length: 10)
+        #expect(long == "aaaaaaaaaa…")
+        #expect(RunLogMasking.excerpt(Data(), redactor: redactor) == nil)
+    }
+
+    @Test func runFilesAreNeverCommitted() {
+        let info = GitSafety.sensitivity(of: ".teapot/runs/shop/20270115T080000.000Z-staging.json")
+        #expect(info?.ignorePattern == ".teapot/runs/")
+        #expect(GitSafety.sensitivity(of: "api/.teapot/runs/x/y.json") != nil)
+        #expect(GitSafety.sensitivity(of: ".teapot/mock-routes.json") == nil)
+        #expect(GitIgnore.appending([".teapot/runs/", ".teapot/runs/"], to: "x\n").hasSuffix(".teapot/runs/\n"))
     }
 }

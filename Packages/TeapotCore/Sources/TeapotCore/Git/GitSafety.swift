@@ -18,6 +18,10 @@ public enum GitSafety {
         if lower == "http-client.private.env.json" || lower.hasSuffix(".private.env.json") {
             return SensitiveFile(path: path, reason: "Private environment file (secrets)", ignorePattern: name)
         }
+        let components = path.split(separator: "/").map(String.init)
+        if let i = components.firstIndex(of: ".teapot"), components.count > i + 2, components[i + 1] == "runs" {
+            return SensitiveFile(path: path, reason: "Scenario run history (response excerpts)", ignorePattern: RunLog.directoryPath + "/")
+        }
         if lower == "http-client.cookies" {
             return SensitiveFile(path: path, reason: "Cookie jar (session cookies)", ignorePattern: name)
         }
