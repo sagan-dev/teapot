@@ -746,6 +746,14 @@ server in-process.
   the default and shows a warning) — plus Teapot extensions `clientIdentity` (a Keychain
   identity) and `caCertificates` (custom CA PEM per host), and a `Proxy` entry (system by
   default; HTTP / HTTPS / SOCKS5, no-proxy list, password in the Keychain).
+- **HTML, XML and SVG bodies** (build 6): Pretty indents them with syntax colours (a tolerant
+  tokenizer; `pre`, `textarea`, `script` and `style` stay as received; broken markup never
+  fails, at worst the raw text is shown highlighted). Bodies over 2 MB show as received with
+  **Format Anyway**; formatting runs off the main thread. **Preview** (HTML, SVG) renders the
+  page with JavaScript off, nothing loaded from the network (optional **Load images**), no
+  cookies, and links that open only with ⌘-click after a confirmation. ⌘F searches the body.
+  `application/x-www-form-urlencoded` bodies show as a table; `text/plain` JSON is formatted
+  as JSON. `samples/mock.http` has a `GET {{mockHost}}/teapot.html` page.
 - **Timeline** tab: queue / DNS / TCP / TLS / request / TTFB / download per hop, HTTP version,
   new or reused connection, remote address, TLS version, cipher and certificate chain, and the
   redirect chain.
