@@ -57,11 +57,18 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .compactSidebarRows()
         // Dropping a Postman collection / environment JSON or a HAR recording opens the import sheet.
+        // Dropping a file: detected like a paste (Postman, HAR, cURL text, OpenAPI, .http text);
+        // an OpenAPI / Swagger file is added as a collection right away.
         .dropDestination(for: URL.self) { urls, _ in
-            guard workspace.folderURL != nil, let url = urls.first(where: { ["json", "har"].contains($0.pathExtension.lowercased()) }),
-                  let data = try? Data(contentsOf: url),
-                  PostmanImporter.detect(data) != nil || HARParser.looksLikeHAR(data) else { return false }
-            workspace.showImport(data: data, fileName: url.lastPathComponent)
+            guard let folder = workspace.folderURL, let url = urls.first, url.isFileURL else { return false }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else { return false }
+            if case .openAPI(_, _, _, _, false) = ImportDetector.detect(data: data).kind {
+                workspace.addSpecFile(url, folderURL: folder)
+            } else {
+                workspace.showImport(data: data, fileName: url.lastPathComponent)
+            }
             return true
         }
         .searchable(text: $filter, placement: .sidebar, prompt: workspace.collections.isEmpty ? "Filter requests" : "Search operations and requests")

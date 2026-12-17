@@ -13,9 +13,29 @@ final class ImportModel: Identifiable {
         var id: String { rawValue }
     }
 
+    /// Pasted or dropped content that none of the three pipelines takes, with what to do instead.
+    enum Offer: Equatable {
+        /// An OpenAPI / Swagger document: add it as a collection (saved into the folder).
+        case spec(text: String, title: String, isYAML: Bool)
+        /// A URL that names a spec: add it as a collection by URL.
+        case specURL(URL)
+        /// Any other URL: a GET request (through the cURL pipeline).
+        case url(URL)
+        /// JetBrains `.http` text: save it as a file.
+        case httpText(String)
+    }
+
     let id = UUID()
     @ObservationIgnored private weak var workspace: Workspace?
-    var source: Source = .postman
+    /// cURL by default; a dropped or picked file preselects its own kind.
+    var source: Source = .curl
+    /// What the last paste / drop was ("Detected: Postman collection v2.1 – 22 requests").
+    var detection: ImportDetection?
+    var offer: Offer?
+    /// File name for `.spec` / `.httpText` offers.
+    var offerFileName = ""
+    /// The text was pasted into the editor and diverted here ("Paste as Text" puts it back).
+    var pastedInEditor: String?
     var data: Data?
     var sourceName = ""
     var curlText = ""
@@ -51,6 +71,124 @@ final class ImportModel: Identifiable {
         workspace?.pickFile(types: [.json], message: "Choose a Postman collection (v2.0 / v2.1) or environment export") { [weak self] url in
             guard let data = try? Data(contentsOf: url) else { return }
             self?.load(data: data, name: url.lastPathComponent)
+        }
+    }
+
+    // MARK: Paste anywhere
+
+    /// Pasted text (⌘V with no field focused, or the Paste button): detected and routed to the
+    /// matching pipeline; the source picker follows (the user can still switch it).
+    func ingest(text: String, name: String? = nil) {
+        let d = ImportDetector.detect(text: text)
+        detection = d
+        offer = nil
+        error = nil
+        switch d.kind {
+        case .curl:
+            source = .curl
+            curlText = d.text
+            refresh()
+        case .postmanCollection, .postmanEnvironment, .postmanGlobals:
+            data = Data(d.text.utf8)
+            sourceName = name ?? "Pasted Postman JSON"
+            source = .postman
+            recording = nil
+            refresh()
+        case .har:
+            load(data: Data(d.text.utf8), name: name ?? "Pasted HAR")
+        case .openAPI(_, _, _, _, true):
+            error = "This is a Swagger 2.0 document. Teapot reads OpenAPI 3.0 and 3.1; convert it first (for example with swagger2openapi)."
+        case .openAPI(let title, _, _, _, _):
+            let yaml = !d.text.hasPrefix("{")
+            offer = .spec(text: d.text, title: title, isYAML: yaml)
+            offerFileName = Self.slug(title) + (yaml ? ".openapi.yaml" : ".openapi.json")
+        case .specURL(let url):
+            offer = .specURL(url)
+        case .url(let url):
+            offer = .url(url)
+        case .httpFile:
+            offer = .httpText(d.text)
+            offerFileName = name.map { ($0 as NSString).deletingPathExtension + ".http" } ?? "Pasted.http"
+        case .file(let url):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else {
+                error = "Could not read \(url.lastPathComponent) (drop the file here or use Choose… so the app may open it)."
+                return
+            }
+            ingest(data: data, name: url.lastPathComponent)
+        case .unknown:
+            break
+        }
+    }
+
+    /// A dropped or picked file: detected the same way.
+    func ingest(data: Data, name: String) {
+        if HARParser.looksLikeHAR(data) || PostmanImporter.detect(data) != nil {
+            load(data: data, name: name)
+            detection = ImportDetector.detect(data: data)
+            return
+        }
+        ingest(text: String(decoding: data, as: UTF8.self), name: name)
+    }
+
+    /// `Kettle Fleet API` → `kettle-fleet-api` (a file name for a pasted spec).
+    static func slug(_ title: String) -> String {
+        let parts = title.lowercased().split { !($0.isLetter || $0.isNumber) || !$0.isASCII }
+        return parts.isEmpty ? "api" : parts.joined(separator: "-")
+    }
+
+    func ingestPasteboard() {
+        guard let text = Platform.pasteboardText() else {
+            detection = ImportDetection(kind: .unknown, summary: "The clipboard is empty.", text: "")
+            return
+        }
+        ingest(text: text)
+    }
+
+    /// Carries out an offer; returns false when it failed (the error is shown).
+    func performOffer() {
+        guard let workspace, let offer else { return }
+        switch offer {
+        case .spec(let text, _, _):
+            guard let url = writeOfferFile(text) else { return }
+            workspace.reloadCollections()
+            if let folder = workspace.folderURL { workspace.expandedCollections.insert(FolderPath.display(url, in: folder)) }
+            workspace.importModel = nil
+        case .specURL(let url):
+            // Added as a collection by URL (downloaded when the folder opens).
+            workspace.importModel = nil
+            workspace.addSpecURL(url.absoluteString)
+        case .url(let url):
+            // A plain URL: a GET request through the cURL pipeline (preview, then append).
+            self.offer = nil
+            source = .curl
+            curlText = "curl '" + url.absoluteString.replacingOccurrences(of: "'", with: "'\\''") + "'"
+            refresh()
+        case .httpText(let text):
+            guard let url = writeOfferFile(text.hasSuffix("\n") ? text : text + "\n") else { return }
+            workspace.reload()
+            workspace.selectedFileURL = url
+            workspace.sidebarSelection = .file(url)
+            workspace.importModel = nil
+        }
+    }
+
+    private func writeOfferFile(_ text: String) -> URL? {
+        guard let folder = workspace?.folderURL else { error = "Open a folder first."; return nil }
+        let name = offerFileName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, !name.contains("/") else { error = "Enter a file name."; return nil }
+        let url = folder.appendingPathComponent(name)
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            error = "\(name) already exists in the folder; choose another name."
+            return nil
+        }
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            return url
+        } catch {
+            self.error = "Could not save \(name): \(error.localizedDescription)"
+            return nil
         }
     }
 
@@ -235,18 +373,87 @@ struct ImportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            if let detection = model.detection {
+                detectionLine(detection)
+            }
             Divider()
             SplitHStack {
                 options
                     .frame(minWidth: model.isRecording ? 400 : 300, idealWidth: model.isRecording ? 470 : 330,
-                           maxWidth: model.isRecording ? 560 : 380)
-                preview
-                    .frame(minWidth: Platform.macMin(420))
+                           maxWidth: model.isRecording ? 560 : 380, maxHeight: .infinity, alignment: .top)
+                Group {
+                    if let offer = model.offer { offerView(offer) } else { preview }
+                }
+                .frame(minWidth: Platform.macMin(420), maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
+            .frame(maxHeight: .infinity, alignment: .top)
             Divider()
             footer
         }
+        .frame(maxHeight: .infinity, alignment: .top)
+        #if os(macOS)
+        // ⌘V with no text field focused: read the pasteboard and detect what it is.
+        .onPasteCommand(of: [.fileURL, .utf8PlainText, .plainText]) { _ in model.ingestPasteboard() }
+        #endif
         .onMac { $0.frame(minWidth: 940, idealWidth: model.isRecording ? 1240 : 1040, minHeight: 600, idealHeight: model.isRecording ? 780 : 680) }
+    }
+
+    private func detectionLine(_ d: ImportDetection) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: d.kind == .unknown ? "questionmark.circle" : "sparkle.magnifyingglass")
+                .foregroundStyle(d.kind == .unknown ? Color.orange : Color.accentColor)
+            Text(d.summary).font(.callout).foregroundStyle(d.kind == .unknown ? .primary : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
+    }
+
+    @ViewBuilder
+    private func offerView(_ offer: ImportModel.Offer) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            switch offer {
+            case .spec(let text, let title, _):
+                Label("\(title) — an API description", systemImage: "books.vertical").font(.headline)
+                Text("Add it as a collection: it is saved into the opened folder and appears under Collections.")
+                    .foregroundStyle(.secondary)
+                TextField("File name", text: $model.offerFileName).codeInput(ascii: true)
+                Button("Add as Collection", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(workspace.folderURL == nil)
+                CodeEditor(text: .constant(String(text.prefix(20_000))), mode: text.hasPrefix("{") ? .json : .http, isEditable: false, showsGutter: false)
+                    .frame(minHeight: 200)
+            case .specURL(let url):
+                Label("A link to an API description", systemImage: "link").font(.headline)
+                Text(url.absoluteString).font(.callout.monospaced()).textSelection(.enabled)
+                Text("Add it as a collection by URL: the spec is downloaded whenever the folder opens.")
+                    .foregroundStyle(.secondary)
+                Button("Add Collection from URL", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(workspace.folderURL == nil)
+            case .url(let url):
+                Label("A URL", systemImage: "link").font(.headline)
+                Text(url.absoluteString).font(.callout.monospaced()).textSelection(.enabled)
+                Text("Import it as a GET request (previewed as a cURL import before it is added).").foregroundStyle(.secondary)
+                Button("Import as GET Request", systemImage: "plus") { model.performOffer() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(workspace.folderURL == nil)
+            case .httpText(let text):
+                Label("JetBrains .http requests", systemImage: "doc.text").font(.headline)
+                TextField("File name", text: $model.offerFileName).codeInput(ascii: true)
+                Button("Save as .http File", systemImage: "square.and.arrow.down") { model.performOffer() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(workspace.folderURL == nil)
+                CodeEditor(text: .constant(text), mode: .http, isEditable: false, showsGutter: false)
+                    .frame(minHeight: 200)
+            }
+            if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
     }
 
     private var header: some View {
@@ -265,7 +472,10 @@ struct ImportView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .fixedSize()
-            .onChange(of: model.source) { model.refresh() }
+            .onChange(of: model.source) {
+                model.offer = nil
+                model.refresh()
+            }
         }
         .padding(16)
     }
@@ -386,8 +596,24 @@ struct ImportView: View {
             }
             let text = model.previewText(model.selectedPreview)
             if text.isEmpty {
-                ContentUnavailableView("Nothing to preview", systemImage: "square.and.arrow.down",
-                                       description: Text(placeholder))
+                ContentUnavailableView {
+                    Label("Paste or drop anything", systemImage: "doc.on.clipboard")
+                } description: {
+                    Text(placeholder + "\n" + (Platform.isPad ? "Tap Paste" : "Press ⌘V") + " to paste a cURL command, a Postman or HAR export, an OpenAPI document, a URL or .http text — Teapot detects which.")
+                } actions: {
+                    Button("Paste from Clipboard", systemImage: "doc.on.clipboard") { model.ingestPasteboard() }
+                        .buttonStyle(.bordered)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, 24)
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard let url = urls.first else { return false }
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    guard let data = try? Data(contentsOf: url) else { return false }
+                    model.ingest(data: data, name: url.lastPathComponent)
+                    return true
+                }
             } else {
                 CodeEditor(text: .constant(text), mode: (model.selectedPreview ?? "").hasSuffix(".json") ? .json : .http, isEditable: false,
                            showsGutter: false)
@@ -416,6 +642,13 @@ struct ImportView: View {
                 Text(summary).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
+            if let pasted = model.pastedInEditor {
+                Button("Paste as Text") {
+                    workspace.importModel = nil
+                    workspace.send(.insertAtCaret(pasted))
+                }
+                .help("Insert the pasted text into the editor as it is")
+            }
             Button("Cancel") { workspace.importModel = nil }
                 .keyboardShortcut(.cancelAction)
             Button("Import") { model.perform() }

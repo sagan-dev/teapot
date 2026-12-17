@@ -181,7 +181,7 @@ extension Workspace {
         }
     }
 
-    private func addSpecFile(_ url: URL, folderURL: URL) {
+    func addSpecFile(_ url: URL, folderURL: URL) {
         var relative: String
         if let inside = FolderPath.relative(url, to: folderURL) {
             relative = inside

@@ -39,6 +39,20 @@ enum Platform {
         #endif
     }
 
+    /// The pasteboard's text, or the path of a copied file (Finder ⌘C).
+    static func pasteboardText() -> String? {
+        #if os(macOS)
+        let pb = NSPasteboard.general
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], let url = urls.first {
+            return url.absoluteString
+        }
+        return pb.string(forType: .string)
+        #else
+        if let url = UIPasteboard.general.url, url.isFileURL { return url.absoluteString }
+        return UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString
+        #endif
+    }
+
     static func beep() {
         #if os(macOS)
         NSSound.beep()
@@ -118,7 +132,10 @@ struct SplitHStack<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
+        // A flexible height: otherwise the split view takes its panes' ideal height and the sheet
+        // or window shows them in a band (the Import sheet of 1.0 (2)).
         HSplitView { content }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         #else
         HStack(spacing: 0) { content }
         #endif

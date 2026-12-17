@@ -117,14 +117,28 @@ extension Workspace {
 
     func showImport(data: Data? = nil, fileName: String? = nil) {
         let model = ImportModel(workspace: self)
-        if let data { model.load(data: data, name: fileName ?? "Postman file") }
+        if let data { model.ingest(data: data, name: fileName ?? "Dropped file") }
         importModel = model
     }
 
-    /// Paste in the editor: a cURL command becomes a request.
+    /// Paste in the editor: a cURL command becomes a request; a Postman / HAR / OpenAPI blob
+    /// opens Import with it instead of landing in the file as raw JSON ("Paste as Text" there
+    /// still inserts it).
     func httpTextForPaste(_ text: String) -> String? {
-        guard CurlImporter.looksLikeCurl(text), let result = try? CurlImporter.parse(text) else { return nil }
-        return result.httpText + "\n"
+        if CurlImporter.looksLikeCurl(text), let result = try? CurlImporter.parse(text) {
+            return result.httpText + "\n"
+        }
+        guard text.count > 40, !isCompactLayout else { return nil }
+        switch ImportDetector.detect(text: text).kind {
+        case .postmanCollection, .postmanEnvironment, .postmanGlobals, .har, .openAPI:
+            let model = ImportModel(workspace: self)
+            model.ingest(text: text, name: nil)
+            model.pastedInEditor = text
+            importModel = model
+            return ""
+        default:
+            return nil
+        }
     }
 
     /// A Server-Sent Events response or a WebSocket is streaming right now.
