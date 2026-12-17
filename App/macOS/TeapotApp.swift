@@ -52,6 +52,15 @@ struct TeapotApp: App {
                     .disabled(workspace.envStore.privatePlainValues.isEmpty)
             }
             CommandGroup(after: .newItem) {
+                Button("New Request…") { workspace.presentNewRequest() }
+                    .keyboardShortcut("t", modifiers: .command)
+                    .disabled(workspace.folderURL == nil)
+                Button("New HTTP File…") { workspace.presentNewFile() }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(workspace.folderURL == nil)
+                Button("New Folder…") { workspace.startSheet = .newFolder(NewFolderModel(workspace: workspace)) }
+                    .disabled(workspace.folderURL == nil)
+                Divider()
                 Button("Open Folder…") { workspace.chooseFolder() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Open Samples") { workspace.openSamples() }

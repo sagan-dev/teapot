@@ -93,6 +93,8 @@ final class Workspace {
     // Folder & files
     private(set) var folderURL: URL?
     private(set) var files: [HTTPFileDocument] = []
+    /// File ▸ New and the sidebar "+" menus (New HTTP File, New Request, New Folder, …).
+    var startSheet: StartSheet?
     var selectedFileURL: URL? {
         didSet {
             if oldValue?.deletingLastPathComponent() != selectedFileURL?.deletingLastPathComponent() { environmentScopeDidChange() }
@@ -495,6 +497,12 @@ final class Workspace {
                 return nil
             }
         }
+        // The scratch file lives in the hidden `.teapot/` folder the scan skips.
+        let scratch = ScratchFile.url(in: folderURL)
+        if let text = try? String(contentsOf: scratch, encoding: .utf8),
+           !files.contains(where: { $0.url.standardizedFileURL == scratch.standardizedFileURL }) {
+            files.append(HTTPFileDocument(url: scratch, relativePath: ScratchFile.relativePath, text: text))
+        }
         loadEnvironments()
         reloadCollections()
         mock.refreshRoutes(self)
@@ -578,6 +586,12 @@ final class Workspace {
     /// Hidden files are skipped by hand: iCloud placeholders are hidden files too.
     private static let scanOptions: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
     #endif
+
+    /// A document the folder scan does not list (scratch, a file created just now).
+    func appendFile(_ doc: HTTPFileDocument) {
+        files.append(doc)
+        files.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+    }
 
     static func scan(_ root: URL) -> [URL] {
         let skip: Set<String> = ["node_modules", ".git", ".build", "build", "DerivedData", "Pods"]

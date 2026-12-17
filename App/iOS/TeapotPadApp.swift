@@ -68,7 +68,16 @@ private struct TeapotCommands: Commands {
         let workspace = focused
         // Import, the mock server and schedules are hidden in the compact layout (see README, M11).
         let compact = workspace?.isCompactLayout ?? false
-        CommandGroup(after: .newItem) {
+        CommandGroup(replacing: .newItem) {
+            Button("New Request…") { workspace?.presentNewRequest() }
+                .keyboardShortcut("t", modifiers: .command)
+                .disabled(workspace?.folderURL == nil)
+            Button("New HTTP File…") { workspace?.presentNewFile() }
+                .keyboardShortcut("n", modifiers: .command)
+                .disabled(workspace?.folderURL == nil)
+            Button("New Folder…") { if let workspace { workspace.startSheet = .newFolder(NewFolderModel(workspace: workspace)) } }
+                .disabled(workspace?.folderURL == nil)
+            Divider()
             Button("Open Folder…") { workspace?.chooseFolder() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
             Button("Open Samples") { workspace?.openSamples() }

@@ -23,6 +23,7 @@ struct ContentView: View {
         .sheet(item: Binding(get: { workspace.importModel }, set: { workspace.importModel = $0 })) { model in
             ImportView(model: model).environment(workspace)
         }
+        .startSheets(workspace)
         .task {
             // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.
             let d = UserDefaults.standard

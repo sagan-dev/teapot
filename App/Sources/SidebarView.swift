@@ -32,6 +32,7 @@ struct SidebarView: View {
                         Text("HTTP Files")
                         Spacer()
                         Text("\(workspace.files.count)").monospacedDigit()
+                        HTTPFilesAddMenu()
                     }
                     .scrollerSafeTrailing()
                 }
@@ -113,6 +114,10 @@ struct SidebarView: View {
                     Image(systemName: "folder")
                     Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle)
                     Spacer()
+                    #if os(iOS)
+                    // The header's "+" scrolls away with the list; this one stays.
+                    HTTPFilesAddMenu().font(.body)
+                    #endif
                     Button {
                         workspace.reload()
                     } label: { Image(systemName: "arrow.clockwise") }
@@ -579,5 +584,37 @@ extension View {
         #else
         self
         #endif
+    }
+}
+
+/// The "+" of the HTTP Files header (and of the iPad sidebar's bottom bar): your own requests,
+/// outside the collections.
+struct HTTPFilesAddMenu: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        Menu {
+            HTTPFilesAddMenuItems()
+        } label: {
+            Image(systemName: "plus")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("New request, file or folder")
+        .accessibilityLabel("Add to HTTP Files")
+        .disabled(workspace.folderURL == nil)
+    }
+}
+
+struct HTTPFilesAddMenuItems: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        Button("New Request…", systemImage: "plus.square") { workspace.presentNewRequest() }
+        Button("New HTTP File…", systemImage: "doc.badge.plus") { workspace.presentNewFile() }
+        Button("New Folder…", systemImage: "folder.badge.plus") { workspace.startSheet = .newFolder(NewFolderModel(workspace: workspace)) }
+        Divider()
+        Button("Paste cURL / Import…", systemImage: "doc.on.clipboard") { workspace.showImportFromClipboard() }
     }
 }

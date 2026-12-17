@@ -148,11 +148,12 @@ final class ImportModel: Identifiable {
             if let folder = workspace.folderURL { workspace.expandedCollections.insert(FolderPath.display(url, in: folder)) }
             workspace.importModel = nil
         case .specURL(let url):
+            // Added as a collection by URL (Find OpenAPI comes with the New API work).
             workspace.importModel = nil
-            workspace.startSheet = .findOpenAPI(FindOpenAPIModel(workspace: workspace, input: url.absoluteString, autoStart: true))
+            workspace.addSpecURL(url.absoluteString)
         case .url(let url):
             workspace.importModel = nil
-            workspace.presentNewRequest(NewRequestDraft(method: "GET", url: url.absoluteString))
+            workspace.presentNewRequest(RequestDraft(method: "GET", url: url.absoluteString))
         case .httpText(let text):
             guard let url = writeOfferFile(text.hasSuffix("\n") ? text : text + "\n") else { return }
             workspace.reload()
@@ -422,10 +423,11 @@ struct ImportView: View {
             case .specURL(let url):
                 Label("A link to an API description", systemImage: "link").font(.headline)
                 Text(url.absoluteString).font(.callout.monospaced()).textSelection(.enabled)
-                Text("Find OpenAPI checks it (and the documentation page around it) and lists the specs it finds.")
+                Text("Add it as a collection by URL: the spec is downloaded whenever the folder opens.")
                     .foregroundStyle(.secondary)
-                Button("Find OpenAPI…", systemImage: "sparkle.magnifyingglass") { model.performOffer() }
+                Button("Add Collection from URL", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
                     .buttonStyle(.borderedProminent)
+                    .disabled(workspace.folderURL == nil)
             case .url(let url):
                 Label("A URL", systemImage: "link").font(.headline)
                 Text(url.absoluteString).font(.callout.monospaced()).textSelection(.enabled)

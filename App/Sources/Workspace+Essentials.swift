@@ -115,6 +115,13 @@ extension Workspace {
 
     // MARK: Import
 
+    /// "+" ▸ Paste cURL / Import…: Import with the clipboard already detected.
+    func showImportFromClipboard() {
+        let model = ImportModel(workspace: self)
+        model.ingestPasteboard()
+        importModel = model
+    }
+
     func showImport(data: Data? = nil, fileName: String? = nil) {
         let model = ImportModel(workspace: self)
         if let data { model.ingest(data: data, name: fileName ?? "Dropped file") }

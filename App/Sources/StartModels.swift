@@ -10,9 +10,11 @@ enum StartSheet: Identifiable {
     case findOpenAPI(FindOpenAPIModel)
     case newRequest(NewRequestModel)
     case addOperation(AddOperationModel)
+    case newFolder(NewFolderModel)
 
     var id: ObjectIdentifier {
         switch self {
+        case .newFolder(let m): ObjectIdentifier(m)
         case .newFile(let m): ObjectIdentifier(m)
         case .newAPI(let m): ObjectIdentifier(m)
         case .findOpenAPI(let m): ObjectIdentifier(m)
@@ -56,7 +58,7 @@ final class NewFileModel {
             return false
         case .success(let path):
             let url = root.appendingPathComponent(path)
-            let variable = workspace.environments.variables(for: workspace.selectedEnvironment)["baseUrl"] != nil || workspace.collections.isEmpty ? "baseUrl" : "baseUrl"
+            let variable = workspace.environmentVariables(for: workspace.selectedEnvironment, file: workspace.selectedFile?.url)["baseUrl"] != nil || workspace.collections.isEmpty ? "baseUrl" : "baseUrl"
             do {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 guard !FileManager.default.fileExists(atPath: url.path) else { error = NewHTTPFile.NameError.exists(path).description; return false }
@@ -69,6 +71,40 @@ final class NewFileModel {
             workspace.openFile(url, line: 6)
             return true
         }
+    }
+}
+
+// MARK: - New Folder
+
+/// A subfolder of the opened folder; New HTTP File opens in it right away (a folder without
+/// `.http` files does not show in the sidebar).
+@Observable
+@MainActor
+final class NewFolderModel {
+    @ObservationIgnored private weak var workspace: Workspace?
+    var name = ""
+    var error: String?
+
+    init(workspace: Workspace) { self.workspace = workspace }
+
+    var trimmed: String { name.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+
+    var isValid: Bool {
+        !trimmed.isEmpty && !trimmed.hasPrefix(".") && !trimmed.contains("..") && trimmed.rangeOfCharacter(from: CharacterSet(charactersIn: ":\\")) == nil
+    }
+
+    func create() -> Bool {
+        guard let workspace, let root = workspace.folderURL, isValid else { error = "Enter a folder name."; return false }
+        let url = root.appendingPathComponent(trimmed, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        } catch {
+            self.error = "Could not create \(trimmed): \(error.localizedDescription)"
+            return false
+        }
+        let folder = trimmed
+        workspace.startSheet = .newFile(NewFileModel(workspace: workspace, folder: folder))
+        return true
     }
 }
 
@@ -135,7 +171,7 @@ final class NewRequestModel {
     var variableSuggestions: [String] {
         guard let workspace, let open = url.range(of: "{{", options: .backwards), !url[open.upperBound...].contains("}") else { return [] }
         let typed = String(url[open.upperBound...]).trimmingCharacters(in: .whitespaces)
-        let names = workspace.environments.variables(for: workspace.selectedEnvironment).keys
+        let names = workspace.environmentVariables(for: workspace.selectedEnvironment, file: workspace.selectedFile?.url).keys
             .filter { !$0.hasPrefix("Security") && (typed.isEmpty || $0.localizedCaseInsensitiveContains(typed)) }
         let dynamic = ["$uuid", "$timestamp", "$randomInt"].filter { typed.isEmpty ? false : $0.hasPrefix(typed) }
         return (names.sorted() + dynamic).prefix(8).map { $0 }
@@ -531,7 +567,7 @@ extension Workspace {
         let model = NewRequestModel(workspace: self, target: target ?? fallback)
         model.method = RequestDraft.methods.contains(draft.method.uppercased()) ? draft.method.uppercased() : (draft.method.isEmpty ? "GET" : "Custom…")
         if model.method == "Custom…" { model.customMethod = draft.method }
-        model.url = draft.url.isEmpty ? (environments.variables(for: selectedEnvironment)["baseUrl"] != nil ? "{{baseUrl}}/" : "") : draft.url
+        model.url = draft.url.isEmpty ? (environmentVariables(for: selectedEnvironment, file: selectedFile?.url)["baseUrl"] != nil ? "{{baseUrl}}/" : "") : draft.url
         model.name = draft.name
         model.tag = draft.tag
         model.headers = draft.headers
@@ -579,10 +615,10 @@ extension Workspace {
     /// has one with that value, else `<collection>Url` added to every environment (public file).
     func serverVariable(for collection: APICollection) -> String? {
         guard let doc = collection.document, let server = doc.servers.first?.resolvedURL([:]), server.contains("://") else {
-            return environments.variables(for: selectedEnvironment)["baseUrl"] != nil ? "baseUrl" : nil
+            return environmentVariables(for: selectedEnvironment, file: selectedFile?.url)["baseUrl"] != nil ? "baseUrl" : nil
         }
         let value = server.hasSuffix("/") ? String(server.dropLast()) : server
-        if let (name, _) = environments.variables(for: selectedEnvironment).first(where: { $0.value == value || $0.value == server }) {
+        if let (name, _) = environmentVariables(for: selectedEnvironment, file: selectedFile?.url).first(where: { $0.value == value || $0.value == server }) {
             return name
         }
         let name = NewAPIGenerator.variablePrefix(collection.name) + "Url"
