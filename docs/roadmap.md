@@ -264,6 +264,49 @@ Not verified on hardware: no iPhone Duo Simulator exists, so folding was tested 
 and request-reference logic. Tapping a red `{{token}}` inside the code editor is not wired yet
 (the request bar and the card's URL are).
 
+## M12 — Start an API from zero (done)
+
+1. **New Request** (⌘T), **New HTTP File** (⌘N), **New Folder**, from a URL or a pasted cURL command.
+2. **New API…**: a `.http` file, environments with a URL variable and authentication (secrets in the private env file or the Keychain), optionally an empty OpenAPI spec. Every file it creates or changes is listed before Create.
+3. **Find OpenAPI…**: from a docs page, base URL or spec URL to the spec (Swagger UI / Redoc configs, `service-desc` links, well-known paths), within a request budget, with an optional header sent only to the entered host. See [openapi-discovery.md](openapi-discovery.md).
+4. **Add Operation to Spec**: method, path, tag and JSON examples written into a spec file in place.
+5. **Templates** instead of Open Samples; **HTML / XML** Pretty and sandboxed Preview.
+
+## M13 — Request tabs
+
+The principle: **left = what we send, right = what comes back**, with the two panes symmetric.
+
+1. **Raw | Tabs** on the request pane, like Tabs | Raw on the response pane.
+   - Raw is the `.http` editor and stays the default, so power users see no change.
+   - The mode and the last tab are remembered.
+   - Later: a "Resolved" option inside Raw, showing the exact bytes to be sent (variables resolved, secrets masked).
+2. **Tabs**, on the same overflow tab bar as the response pane:
+   - core: Params, Headers, Body, Auth, Cookies;
+   - dynamic: JWT, Scripts, Data, Tests.
+
+   Tabs with content come first, as in `TabBarModel.arrange`. The labels have no counts: counts go in the accessibility label and in the section title ("3 headers"). The indicators are dots: Tests red or green after a run, JWT red when expired and amber under 5 minutes. JWT only shows when the request carries a token. Cookies is a viewer, disabled when empty. The others are editors and stay enabled.
+3. **Every edit is a minimal patch** of the request's text: `RequestFormEditor` for Params, Headers and Body, `RequestAuth` for Auth, `RequestScriptEditor` for Scripts. Comments, ordering and everything outside the edited lines stay byte-identical. What a tab cannot edit safely is shown read-only, with **Edit in .http**:
+   - `< file` bodies, GraphQL and WebSocket;
+   - encoded Basic, `# @oauth1` and `# @aws-sigv4`;
+   - several script blocks, or one-line script blocks.
+4. **Auth**: None, Bearer, Basic, Digest, API key, or an `$auth.token` profile, written as the matching header.
+5. **JWT** on the request side. Tokens are found in:
+   - the Bearer value (resolved, so `{{accessToken}}` and `{{$auth.token(…)}}` count);
+   - other headers and cookies;
+   - query parameters and JSON body fields.
+
+   Decoding works as on the response side.
+6. **Cookies**: what the jar of the selected environment sends to the resolved URL.
+7. iPad uses the same component. The iPhone compact layout keeps its Form.
+
+Next in M13:
+- enable / disable parameters and headers by commenting them out;
+- `{{variable}}` completion in values;
+- a body type picker (none / JSON / form / multipart / raw / GraphQL / file);
+- Auth for OAuth 1 and SigV4 directives;
+- headers that are added automatically, shown greyed;
+- an "expired token" chip before sending, with "Re-run" for tokens set by a handler.
+
 ## Later / ideas
 
 - Own CLI runner (until then, JetBrains' `ijhttp` runs the same files in CI, without
