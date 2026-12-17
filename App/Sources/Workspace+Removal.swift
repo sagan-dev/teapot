@@ -38,7 +38,7 @@ extension Workspace {
         do {
             file.text = try RequestInserter.removing(index, from: before)
         } catch {
-            runError = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            runError = String(describing: error)
             return
         }
         file.saveNow()

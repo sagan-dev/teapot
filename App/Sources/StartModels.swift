@@ -231,7 +231,7 @@ final class NewRequestModel {
             workspace.openFile(file.url, line: edit.requestLine)
             return true
         } catch {
-            self.error = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            self.error = String(describing: error)
             return false
         }
     }
@@ -324,15 +324,16 @@ final class FindOpenAPIModel {
         isRunning = true
         var options = DiscoveryOptions()
         if sendAuth, !authHeaderName.isEmpty {
-            let value = workspace.resolver.resolve(authHeaderValue)
+            let value = workspace.resolver.resolve(authHeaderValue).text
             options.authHeader = (authHeaderName, value)
         }
         let discovery = OpenAPIDiscovery(options: options, fetcher: OpenAPIDiscovery.executorFetcher(HTTPExecutor(), network: workspace.settings.network))
         let input = input
+        let progress: @Sendable (DiscoveryStep) -> Void = { [weak self] step in
+            Task { @MainActor in self?.update(step) }
+        }
         task = Task { [weak self] in
-            let result = await discovery.run(input) { step in
-                Task { @MainActor [weak self] in self?.update(step) }
-            }
+            let result = await discovery.run(input, progress: progress)
             guard let self else { return }
             // Let queued progress updates land first.
             try? await Task.sleep(for: .milliseconds(50))
@@ -463,7 +464,7 @@ final class NewAPIModel {
             if let first = workspace.selectedFile?.parsed.requests.first { workspace.reveal(line: first.requestLineRange.startLine) }
             return true
         } catch {
-            self.error = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            self.error = String(describing: error)
             return false
         }
     }
@@ -589,7 +590,7 @@ extension Workspace {
             draft.name = operation.operationId ?? ""
             if let body = operation.requestBody, let media = body.content.first(where: \.isJSON) ?? body.content.first {
                 draft.headers = [HTTPHeader(name: "Content-Type", value: media.contentType)]
-                draft.body = media.allExamples.first.map { $0.value.json(pretty: true) } ?? (media.isJSON ? "{\n  \n}" : "")
+                draft.body = media.allExamples.first?.value.map { $0.json(pretty: true) } ?? (media.isJSON ? "{\n  \n}" : "")
             }
             let query = operation.parameters.filter { $0.location == .query && $0.required }
             if !query.isEmpty { draft.url += "?" + query.map { "\($0.name)={{\($0.name)}}" }.joined(separator: "&") }
@@ -606,7 +607,7 @@ extension Workspace {
         presentNewRequest(draft, target: existing.map { .file($0.url) } ?? .newFile)
         if case .newRequest(let model)? = startSheet {
             model.newFilePath = relative
-            model.pathSuggestions = collection.document?.paths ?? []
+            model.pathSuggestions = Array(Set(collection.document?.operations.map(\.path) ?? [])).sorted()
             model.title = operation == nil ? "New Request in \(collection.name)" : "Duplicate as Request"
         }
     }
@@ -623,7 +624,7 @@ extension Workspace {
         }
         let name = NewAPIGenerator.variablePrefix(collection.name) + "Url"
         let envs = envStore.environmentNames.isEmpty ? [selectedEnvironment ?? "dev"] : envStore.environmentNames
-        for env in envs where envStore.entry(name, in: env) == nil {
+        for env in envs where envStore(for: env).variables(for: env, secrets: secrets)[name] == nil {
             addVariable(name, env: env, value: value, location: .publicFile)
         }
         if selectedEnvironment == nil { selectedEnvironment = envs.first }
@@ -644,7 +645,7 @@ extension Workspace {
             file.saveNow()
             openFile(file.url, line: edit.requestLine)
         } catch {
-            runError = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            runError = String(describing: error)
         }
     }
 
@@ -659,7 +660,7 @@ extension Workspace {
             source.saveNow()
             openFile(target.url, line: edit.requestLine)
         } catch {
-            runError = (error as? CustomStringConvertible)?.description ?? error.localizedDescription
+            runError = String(describing: error)
         }
     }
 
