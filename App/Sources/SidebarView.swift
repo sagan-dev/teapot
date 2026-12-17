@@ -220,6 +220,16 @@ struct SidebarView: View {
             }
             .tag(SidebarItem.file(file.url))
             .help("\(file.relativePath) · \(Self.requestCount(file))")
+            .contextMenu {
+                Button("Run All Requests", systemImage: "forward.fill") { workspace.runAll(in: file) }
+                    .disabled(file.parsed.requests.isEmpty || workspace.isRunning)
+                Button("New Request in This File…", systemImage: "plus.square") { workspace.presentNewRequest(target: .file(file.url)) }
+                Divider()
+                Button("New HTTP File…", systemImage: "doc.badge.plus") { workspace.presentNewFile() }
+                if Platform.canReveal {
+                    Button("Show in Finder") { Platform.reveal([file.url]) }
+                }
+            }
             #if os(iOS)
             .swipeActions(edge: .trailing) {
                 Button("Run All", systemImage: "forward.fill") { workspace.runAll(in: file) }
@@ -238,6 +248,21 @@ struct SidebarView: View {
             }
             .tag(SidebarItem.request(file.url, req.index))
             .help("\(req.method) \(req.url)")
+            .contextMenu {
+                Button("Run", systemImage: "play.fill") { workspace.run(req, in: file) }.disabled(workspace.isRunning)
+                Button("Add Request Below…", systemImage: "plus.square") {
+                    workspace.presentNewRequest(target: .file(file.url), insertAfter: req.index)
+                }
+                Button("Duplicate", systemImage: "plus.square.on.square") { workspace.duplicateRequest(req.index, in: file) }
+                let others = workspace.files.filter { $0.url != file.url && !workspace.isScratch($0) }
+                if !others.isEmpty {
+                    Menu("Move to") {
+                        ForEach(others, id: \.url) { target in
+                            Button(target.relativePath) { workspace.moveRequest(req.index, from: file, to: target) }
+                        }
+                    }
+                }
+            }
         }
     }
 
