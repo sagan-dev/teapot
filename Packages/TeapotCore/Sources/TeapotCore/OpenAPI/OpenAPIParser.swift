@@ -9,7 +9,7 @@ public enum OpenAPIError: Error, Hashable, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .swagger2: "Swagger 2.0 not supported yet"
+        case .swagger2: "Swagger 2.0 could not be converted"
         case .notOpenAPI: "Not an OpenAPI document (no \"openapi\" field)"
         case .unsupportedVersion(let v): "OpenAPI \(v) is not supported (3.0 and 3.1 are)"
         case .syntax(let m): m
@@ -18,7 +18,9 @@ public enum OpenAPIError: Error, Hashable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Parses OpenAPI 3.0 / 3.1 documents (JSON or YAML) into `OpenAPIDocument`.
+/// Parses OpenAPI 3.0 / 3.1 documents (JSON or YAML) into `OpenAPIDocument`. Swagger 2.0
+/// documents are converted to OpenAPI 3.0 first (`Swagger2Converter`) and flagged with
+/// `convertedFromSwagger2`.
 ///
 /// `$ref`s are resolved within the document (`#/components/...`) and to other files relative
 /// to the referring file (`./schemas/order.yaml#/Order`). Recursive schema references are
@@ -95,9 +97,19 @@ private final class Context {
     // MARK: Document
 
     func document() throws -> OpenAPIDocument {
-        let root = self.root
+        var root = self.root
         guard case .object = root else { throw OpenAPIError.notOpenAPI }
-        if root["swagger"] != nil { throw OpenAPIError.swagger2 }
+        var converted = false
+        if root["swagger"] != nil {
+            guard Swagger2Converter.isSwagger2(root) else {
+                throw OpenAPIError.unsupportedVersion("swagger \(root["swagger"]?.plainText ?? "?")")
+            }
+            let out = Swagger2Converter.convert(root, sourceURL: rootURL)
+            root = out.document
+            documents[Self.key(rootURL)] = root
+            for w in out.warnings { warn("Swagger 2.0: " + w) }
+            converted = true
+        }
         guard let version = root["openapi"]?.plainText else { throw OpenAPIError.notOpenAPI }
         guard version.hasPrefix("3.") else { throw OpenAPIError.unsupportedVersion(version) }
         if !version.hasPrefix("3.0"), !version.hasPrefix("3.1") { warn("OpenAPI \(version) is read as 3.1") }
@@ -110,6 +122,7 @@ private final class Context {
             version: info?["version"]?.plainText ?? "",
             description: info?["description"]?.string
         )
+        doc.convertedFromSwagger2 = converted
         doc.servers = servers(root["servers"], base: rootURL)
         if doc.servers.isEmpty { doc.servers = [OpenAPIServer(url: "/")] }
         doc.tags = (root["tags"]?.array ?? []).compactMap { t in

@@ -200,9 +200,11 @@ struct OpenAPIParserTests {
         #expect(status.style == .form && !status.explode)
     }
 
-    @Test func swagger2IsRejected() {
+    @Test func swagger2IsConvertedOnLoad() throws {
         let text = #"{"swagger": "2.0", "info": {"title": "Old", "version": "1"}, "paths": {}}"#
-        #expect(throws: OpenAPIError.swagger2) { try OpenAPIParser().parse(text: text) }
+        let doc = try OpenAPIParser().parse(text: text)
+        #expect(doc.convertedFromSwagger2)
+        #expect(doc.title == "Old" && doc.openAPIVersion == "3.0.3")
         #expect(OpenAPIParser.kind(of: text) == .swagger2)
         #expect(throws: OpenAPIError.notOpenAPI) { try OpenAPIParser().parse(text: "title: nothing") }
         #expect(throws: OpenAPIError.unsupportedVersion("2.1")) { try OpenAPIParser().parse(text: "openapi: '2.1'") }

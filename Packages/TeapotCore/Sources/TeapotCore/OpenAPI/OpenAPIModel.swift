@@ -15,6 +15,8 @@ public struct OpenAPIDocument: Sendable {
     public var security: [SecurityRequirement]
     /// Problems that did not stop parsing (unresolved `$ref`s, unknown parameter styles…).
     public var warnings: [String]
+    /// The source was a Swagger 2.0 document, converted to OpenAPI 3.0 on load.
+    public var convertedFromSwagger2 = false
 
     public init(openAPIVersion: String, title: String, version: String, description: String? = nil,
                 servers: [OpenAPIServer] = [], tags: [OpenAPITag] = [], operations: [OpenAPIOperation] = [],

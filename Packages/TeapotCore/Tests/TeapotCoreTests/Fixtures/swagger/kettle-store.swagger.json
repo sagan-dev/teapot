@@ -1,0 +1,177 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Kettle Store",
+    "description": "A fictional store of kettles, shaped like the classic Petstore 2.0 sample.",
+    "version": "1.0.7"
+  },
+  "host": "store.kettle.example",
+  "basePath": "/v2",
+  "schemes": ["https", "http"],
+  "consumes": ["application/json"],
+  "produces": ["application/json", "application/xml"],
+  "tags": [
+    {"name": "kettle", "description": "Everything about kettles"},
+    {"name": "store", "description": "Orders"},
+    {"name": "user", "description": "Store users"}
+  ],
+  "paths": {
+    "/kettle": {
+      "post": {
+        "tags": ["kettle"],
+        "summary": "Add a kettle",
+        "operationId": "addKettle",
+        "parameters": [
+          {"in": "body", "name": "body", "description": "The kettle", "required": true, "schema": {"$ref": "#/definitions/Kettle"}}
+        ],
+        "responses": {"405": {"description": "Invalid input"}},
+        "security": [{"kettlestore_auth": ["write:kettles", "read:kettles"]}]
+      },
+      "put": {
+        "tags": ["kettle"],
+        "summary": "Update a kettle",
+        "operationId": "updateKettle",
+        "consumes": ["application/json", "application/xml"],
+        "parameters": [
+          {"in": "body", "name": "body", "required": true, "schema": {"$ref": "#/definitions/Kettle"}}
+        ],
+        "responses": {"400": {"description": "Invalid ID"}, "404": {"description": "Not found"}}
+      }
+    },
+    "/kettle/findByStatus": {
+      "get": {
+        "tags": ["kettle"],
+        "summary": "Finds kettles by status",
+        "operationId": "findKettlesByStatus",
+        "parameters": [
+          {"name": "status", "in": "query", "required": true, "type": "array",
+           "items": {"type": "string", "enum": ["available", "boiling", "sold"], "default": "available"},
+           "collectionFormat": "multi"}
+        ],
+        "responses": {
+          "200": {"description": "OK", "schema": {"type": "array", "items": {"$ref": "#/definitions/Kettle"}},
+                  "examples": {"application/json": [{"id": 1, "name": "Copper"}]}},
+          "400": {"description": "Invalid status value"}
+        }
+      }
+    },
+    "/kettle/{kettleId}": {
+      "parameters": [
+        {"$ref": "#/parameters/kettleId"}
+      ],
+      "get": {
+        "tags": ["kettle"],
+        "summary": "Find a kettle by ID",
+        "operationId": "getKettleById",
+        "responses": {
+          "200": {"description": "OK", "schema": {"$ref": "#/definitions/Kettle"},
+                  "headers": {"X-Rate-Limit": {"type": "integer", "format": "int32", "description": "Calls per hour"}}},
+          "404": {"$ref": "#/responses/NotFound"}
+        },
+        "security": [{"api_key": []}]
+      },
+      "post": {
+        "tags": ["kettle"],
+        "summary": "Update a kettle with form data",
+        "operationId": "updateKettleWithForm",
+        "consumes": ["application/x-www-form-urlencoded"],
+        "parameters": [
+          {"name": "name", "in": "formData", "type": "string"},
+          {"name": "status", "in": "formData", "type": "string", "required": true}
+        ],
+        "responses": {"405": {"description": "Invalid input"}}
+      },
+      "delete": {
+        "tags": ["kettle"],
+        "operationId": "deleteKettle",
+        "parameters": [
+          {"name": "api_key", "in": "header", "type": "string"}
+        ],
+        "responses": {"400": {"description": "Invalid ID"}}
+      }
+    },
+    "/kettle/{kettleId}/uploadImage": {
+      "post": {
+        "tags": ["kettle"],
+        "summary": "Upload an image",
+        "operationId": "uploadFile",
+        "consumes": ["multipart/form-data"],
+        "produces": ["application/json"],
+        "parameters": [
+          {"$ref": "#/parameters/kettleId"},
+          {"name": "additionalMetadata", "in": "formData", "type": "string"},
+          {"name": "file", "in": "formData", "type": "file", "required": true}
+        ],
+        "responses": {"200": {"description": "OK", "schema": {"$ref": "#/definitions/ApiResponse"}}}
+      }
+    },
+    "/store/order": {
+      "post": {
+        "tags": ["store"],
+        "operationId": "placeOrder",
+        "parameters": [{"in": "body", "name": "body", "required": true, "schema": {"$ref": "#/definitions/Order"}}],
+        "responses": {"200": {"description": "OK", "schema": {"$ref": "#/definitions/Order"}}}
+      }
+    },
+    "/user/login": {
+      "get": {
+        "tags": ["user"],
+        "operationId": "loginUser",
+        "parameters": [
+          {"name": "username", "in": "query", "required": true, "type": "string"},
+          {"name": "password", "in": "query", "required": true, "type": "string", "format": "password"},
+          {"name": "fields", "in": "query", "type": "array", "items": {"type": "string"}, "collectionFormat": "pipes"}
+        ],
+        "responses": {"200": {"description": "OK", "schema": {"type": "string"}}},
+        "deprecated": true
+      }
+    }
+  },
+  "parameters": {
+    "kettleId": {"name": "kettleId", "in": "path", "required": true, "type": "integer", "format": "int64", "description": "ID of the kettle"}
+  },
+  "responses": {
+    "NotFound": {"description": "Kettle not found"}
+  },
+  "securityDefinitions": {
+    "kettlestore_auth": {
+      "type": "oauth2",
+      "authorizationUrl": "https://auth.kettle.example/oauth/authorize",
+      "flow": "implicit",
+      "scopes": {"write:kettles": "modify kettles", "read:kettles": "read kettles"}
+    },
+    "api_key": {"type": "apiKey", "name": "api_key", "in": "header"},
+    "basic": {"type": "basic"},
+    "service": {"type": "oauth2", "flow": "application", "tokenUrl": "https://auth.kettle.example/oauth/token", "scopes": {}}
+  },
+  "definitions": {
+    "Order": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "integer", "format": "int64"},
+        "kettleId": {"type": "integer", "format": "int64"},
+        "quantity": {"type": "integer", "format": "int32"},
+        "shipDate": {"type": "string", "format": "date-time"},
+        "status": {"type": "string", "enum": ["placed", "approved", "delivered"]},
+        "complete": {"type": "boolean", "default": false},
+        "note": {"type": "string", "x-nullable": true}
+      }
+    },
+    "Category": {"type": "object", "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}},
+    "Kettle": {
+      "type": "object",
+      "required": ["name"],
+      "discriminator": "kind",
+      "properties": {
+        "id": {"type": "integer", "format": "int64"},
+        "kind": {"type": "string"},
+        "category": {"$ref": "#/definitions/Category"},
+        "name": {"type": "string", "example": "Copper"},
+        "tags": {"type": "array", "items": {"$ref": "#/definitions/Tag"}},
+        "status": {"type": "string", "enum": ["available", "boiling", "sold"]}
+      }
+    },
+    "Tag": {"type": "object", "properties": {"id": {"type": "integer"}, "name": {"type": "string"}}},
+    "ApiResponse": {"type": "object", "properties": {"code": {"type": "integer"}, "type": {"type": "string"}, "message": {"type": "string"}}}
+  }
+}
