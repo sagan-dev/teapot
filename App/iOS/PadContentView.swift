@@ -92,8 +92,7 @@ struct PadContentView: View {
             } else {
                 Button("Run", systemImage: "play.fill") { workspace.runAtCursor() }
                     .disabled(workspace.currentRequest == nil && workspace.activeSession == nil)
-                Button("Run All", systemImage: "forward.fill") { workspace.runAllInFile() }
-                    .disabled(workspace.activeSession != nil || (workspace.selectedFile?.parsed.requests.isEmpty ?? true))
+                // Run All lives next to the file in the editor header and on the sidebar row.
             }
         }
     }

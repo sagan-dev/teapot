@@ -19,33 +19,10 @@ struct EditorPane: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 6)
             }
-            EditorTabBar(request: request)
+            EditorTabBar(request: request, file: file)
             Divider()
             ZStack {
-            CodeEditor(
-                text: $file.text,
-                mode: .http,
-                requestLines: file.parsed.requests.map(\.requestLineRange.startLine),
-                revealLine: workspace.revealRequest,
-                onCursorLine: { line in
-                    if workspace.cursorLine != line { workspace.cursorLine = line }
-                },
-                onRunLine: { line in
-                    if let req = file.parsed.request(atLine: line) {
-                        workspace.cursorLine = line
-                        workspace.run(req, in: file)
-                    }
-                },
-                revealColumn: workspace.revealColumn,
-                diagnostics: diagnostics,
-                command: workspace.editorCommand,
-                completion: { text, offset, manual in
-                    graphQL.completion(fileText: text, offset: offset, file: file, resolver: resolver, manual: manual)
-                },
-                onPasteText: { workspace.httpTextForPaste($0) },
-                scrollKey: "editor-" + file.url.path
-            )
-            .id(file.url)
+            editor(file: file, diagnostics: diagnostics, graphQL: graphQL, resolver: resolver)
             .opacity(showData ? 0 : 1)
             .allowsHitTesting(!showData)
             if showData, let request {
@@ -58,12 +35,75 @@ struct EditorPane: View {
             StatusBar(file: file, diagnostics: diagnostics)
         }
     }
+
+    /// The whole file, or only the selected request's block (focused view): its real line numbers,
+    /// ▶ markers, diagnostics and completion map to the file, and edits are spliced into that
+    /// block only, so the rest of the file stays byte for byte as it was.
+    @ViewBuilder
+    private func editor(file: HTTPFileDocument, diagnostics: [EditorDiagnostic], graphQL: GraphQLModel, resolver: VariableResolver) -> some View {
+        @Bindable var file = file
+        let focused = workspace.focusedRequest
+        let block = focused.map { RequestFocus.block(of: $0, in: file.text) }
+        let toFile: (Int) -> Int = { block?.fileLine($0) ?? $0 }
+        let toLocal: (Int) -> Int? = { line in block.map { $0.local(line) } ?? line }
+        let offset = block?.range.location ?? 0
+        CodeEditor(
+            text: block == nil ? $file.text : Binding(
+                get: { workspace.focusedRequest.map { RequestFocus.text(of: RequestFocus.block(of: $0, in: file.text), in: file.text) } ?? file.text },
+                set: { new in
+                    guard let req = workspace.focusedRequest else { file.text = new; return }
+                    file.text = RequestFocus.splice(file.text, block: RequestFocus.block(of: req, in: file.text), replacement: new)
+                }
+            ),
+            mode: .http,
+            requestLines: file.parsed.requests.compactMap { toLocal($0.requestLineRange.startLine) },
+            firstLineNumber: block?.firstLine ?? 1,
+            revealLine: workspace.revealRequest.flatMap { r in toLocal(r.line).map { (line: $0, token: r.token) } },
+            onCursorLine: { line in
+                let fileLine = toFile(line)
+                if workspace.cursorLine != fileLine { workspace.cursorLine = fileLine }
+            },
+            onRunLine: { line in
+                if let req = file.parsed.request(atLine: toFile(line)) {
+                    workspace.cursorLine = toFile(line)
+                    workspace.run(req, in: file)
+                }
+            },
+            revealColumn: workspace.revealColumn,
+            diagnostics: diagnostics.compactMap { d in
+                guard let block else { return d }
+                guard let line = block.local(d.line), d.range.location >= offset else { return nil }
+                var local = d
+                local.line = line
+                local.range.location -= offset
+                return local
+            },
+            command: workspace.editorCommand,
+            completion: { text, caret, manual in
+                // Completion works on the whole file; ranges come back into the block.
+                let full = block == nil ? text : file.text
+                guard var result = graphQL.completion(fileText: full, offset: caret + offset, file: file, resolver: resolver, manual: manual) else { return nil }
+                result.replaceRange.location -= offset
+                return result.replaceRange.location >= 0 ? result : nil
+            },
+            onPasteText: { workspace.httpTextForPaste($0) },
+            scrollKey: "editor-" + file.url.path + (focused.map { "#\($0.index)" } ?? "")
+        )
+        .id(file.url.path + (focused.map { "#\($0.index)" } ?? ""))
+        .onChange(of: file.parsed.requests.count) { _, count in
+            // The focused block was deleted: back to the file.
+            if case .request(let url, let index)? = workspace.sidebarSelection, url == file.url, index >= count {
+                workspace.select(.file(file.url))
+            }
+        }
+    }
 }
 
 /// Request text or the Data tab (iteration table, CSV binding, per-row results).
 private struct EditorTabBar: View {
     @Environment(Workspace.self) private var workspace
     let request: HTTPRequestDefinition?
+    let file: HTTPFileDocument
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -77,9 +117,52 @@ private struct EditorTabBar: View {
             .fixedSize()
             .help("Data: the iterations of the request under the cursor (loops and # @data files)")
             Spacer()
+            focusControls
         }
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
+    }
+}
+
+extension EditorTabBar {
+    /// Focused request: "Whole File". Whole file: "Run All" (and "Focus Request" when a request
+    /// row is selected).
+    @ViewBuilder
+    var focusControls: some View {
+        if workspace.focusedRequest != nil {
+            Button {
+                withAnimation(.snappy) { workspace.showWholeFile = true }
+            } label: {
+                Label("Whole File", systemImage: "doc.text")
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .help("Show the whole file (the request stays selected)")
+        } else {
+            if case .request? = workspace.sidebarSelection, workspace.showWholeFile {
+                Button {
+                    withAnimation(.snappy) { workspace.showWholeFile = false }
+                } label: {
+                    Label("Focus Request", systemImage: "scope")
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+                .help("Show only the selected request")
+            }
+            Button {
+                workspace.runAllInFile()
+            } label: {
+                Label("Run All", systemImage: "forward.fill")
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
+            .disabled(file.parsed.requests.isEmpty || workspace.isRunning)
+            .help("Run all requests in \(file.name), in order (⇧⌘↩)")
+            .accessibilityLabel("Run all requests in \(file.name)")
+        }
     }
 }
 

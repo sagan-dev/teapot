@@ -202,19 +202,16 @@ struct SidebarView: View {
         switch row.payload {
         case .file(let file):
             OutlineDisclosureRow(row: row, toggle: { toggleFile(file) }) {
-                HStack(spacing: 6) {
-                    Text("{ }")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.tint)
-                    Text(file.relativePath).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    if file.isDirty { Circle().fill(.secondary).frame(width: 6, height: 6) }
-                    Text(file.parsed.requests.count == 1 ? "1 request" : "\(file.parsed.requests.count) requests")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
+                FileRowContent(file: file, isSelected: workspace.sidebarSelection == .file(file.url))
             }
             .tag(SidebarItem.file(file.url))
+            .help("\(file.relativePath) · \(Self.requestCount(file))")
+            #if os(iOS)
+            .swipeActions(edge: .trailing) {
+                Button("Run All", systemImage: "forward.fill") { workspace.runAll(in: file) }
+                    .tint(.green)
+            }
+            #endif
         case .request(let file, let req):
             OutlineDisclosureRow(row: row, toggle: {}) {
                 HStack(spacing: 6) {
@@ -228,6 +225,10 @@ struct SidebarView: View {
             .tag(SidebarItem.request(file.url, req.index))
             .help("\(req.method) \(req.url)")
         }
+    }
+
+    static func requestCount(_ file: HTTPFileDocument) -> String {
+        file.parsed.requests.count == 1 ? "1 request" : "\(file.parsed.requests.count) requests"
     }
 
     private func toggleFile(_ file: HTTPFileDocument) {
@@ -456,6 +457,62 @@ private struct OperationSearchSection: View {
                     .lineLimit(1)
             }
         }
+    }
+}
+
+/// A file row: `{ }`, path, request count. On hover (pointer) or when selected, a real Run All
+/// button takes the count's place (same width, nothing shifts); clicking it runs the file without
+/// changing the selection or expanding the row.
+struct FileRowContent: View {
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.backgroundProminence) private var prominence
+    let file: HTTPFileDocument
+    let isSelected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        let emphasized = prominence == .increased
+        let showsRun = (hovering || isSelected) && !file.parsed.requests.isEmpty && !workspace.isRunning
+        HStack(spacing: 6) {
+            Text("{ }")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(emphasized ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
+            Text(file.relativePath).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 4)
+            if file.isDirty { Circle().fill(emphasized ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)).frame(width: 6, height: 6) }
+            ZStack(alignment: .trailing) {
+                Text(SidebarView.requestCount(file))
+                    .font(.caption)
+                    .foregroundStyle(emphasized ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+                    .opacity(showsRun ? 0 : 1)
+                if showsRun {
+                    Button {
+                        workspace.runAll(in: file)
+                    } label: {
+                        Image(systemName: "forward.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 26, height: 18)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(RowActionButtonStyle())
+                    .help("Run all requests (⇧⌘↩)")
+                    .accessibilityLabel("Run all requests in \(file.name)")
+                    #if os(macOS)
+                    .onHover { inside in if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() } }
+                    #endif
+                }
+            }
+        }
+        .onHover { hovering = $0 }
+    }
+}
+
+/// A small borderless row button with a pressed state.
+struct RowActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(.primary)
+            .background(.primary.opacity(configuration.isPressed ? 0.22 : 0.1), in: .rect(cornerRadius: 5))
     }
 }
 

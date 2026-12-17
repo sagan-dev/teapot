@@ -12,7 +12,7 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
 - [ ] Release binaries contain no debug hooks. `strings` finds none of these:
   - `TeapotSnapshot`, `DebugSnapshot`, `TeapotImportBase64`, `JSContextGroupSetExecutionTimeLimit`;
   - `DebugDemoRepo`, `TeapotStartMock`, `TeapotRunAll`, `TeapotDemoSchedules`;
-  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`;
+  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`, `TeapotDataTab`, `TeapotWholeFile`;
   - `DebugMirror`, `TeapotSidebarDemo`, `TeapotRegression`.
 - [ ] `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` are the ones you mean to ship.
 
@@ -58,6 +58,9 @@ Pass when:
 - [ ] The editor and response fill the window at any size, with no centred band.
 - [ ] The gutter's separator line starts at line 1. Nothing is drawn through the URL bar or the Request/Data tabs.
 - [ ] Response pane: the status row sits at the top, under the toolbar, at every window size and on every tab. The tabs never collapse into a popup. Body, Headers and Cookies keep their places. Empty tabs are greyed with a tooltip. Tabs that don't fit go under "»", and the selected tab is always visible. ⌥⌘R switches between Tabs and Raw.
+- [ ] Selecting a request row shows only that request (real line numbers, ▶ runs, edits leave the rest of the file untouched). Whole File / Focus Request (⌃⌘L) switches views. ⌃⌘↓ / ⌃⌘↑ go to the next / previous request. ⇧⌘↩ on a focused request switches to the whole file and runs it. There is no ▶▶ in the toolbar: Run All sits next to the file in the editor header and on the file row (hover or selection). The row button runs the file without changing the selection.
+- [ ] Selected sidebar rows: the `{ }` icon, method labels and counts stay readable on the accent selection, in Light and Dark, in active and inactive windows.
+- [ ] Data tab: the variables the request uses, with value, source (env file path · env / Keychain / client.global set by … / dynamic / auth profile) and Add… for unresolved ones. Loop rows come above the variables, and the content is top-aligned.
 - [ ] Settings ▸ Appearance: Light and Dark switch every open window, sheet and Settings at once, and the choice survives a relaunch. Check the editor colours, the JSON viewer, the timeline and the mock log. Try it with `-appearance dark` / `light` as a launch argument, not by changing the system setting.
 - [ ] With scroll bars set to Always (`-AppleShowScrollBars Always`), the Collections "+" and the counts sit left of the scroller, and "+" can be clicked.
 - [ ] Import (⇧⌘I):

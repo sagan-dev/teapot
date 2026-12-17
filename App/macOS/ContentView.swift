@@ -109,9 +109,7 @@ struct ContentView: View {
                 Button("Run", systemImage: "play.fill") { workspace.runAtCursor() }
                     .disabled(workspace.currentRequest == nil && workspace.activeSession == nil)
                     .help("Run request under cursor (⌘↩)")
-                Button("Run All", systemImage: "forward.fill") { workspace.runAllInFile() }
-                    .disabled(workspace.activeSession != nil || (workspace.selectedFile?.parsed.requests.isEmpty ?? true))
-                    .help("Run all requests in this file, in order (⇧⌘↩)")
+                // Run All lives next to the file in the editor header and on the sidebar row.
             }
         }
     }

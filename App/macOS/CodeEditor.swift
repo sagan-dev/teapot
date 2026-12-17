@@ -18,6 +18,8 @@ struct CodeEditor: NSViewRepresentable {
     var mode: Mode = .http
     var isEditable = true
     var requestLines: [Int] = []
+    /// The number shown for the first line (a focused request shows its real file line numbers).
+    var firstLineNumber = 1
     var revealLine: (line: Int, token: Int)?
     var onCursorLine: ((Int) -> Void)?
     var onRunLine: ((Int) -> Void)?
@@ -80,6 +82,7 @@ struct CodeEditor: NSViewRepresentable {
             let ruler = GutterRulerView(textView: textView)
             ruler.onRunLine = { line in context.coordinator.parent.onRunLine?(line) }
             ruler.requestLines = Set(requestLines)
+            ruler.firstLineNumber = firstLineNumber
             scroll.verticalRulerView = ruler
             scroll.hasVerticalRuler = true
             scroll.rulersVisible = true
@@ -107,6 +110,10 @@ struct CodeEditor: NSViewRepresentable {
                 return NSValue(range: NSRange(location: min(r.location, length), length: 0))
             }
             c.highlight()
+        }
+        if let ruler = c.ruler, ruler.firstLineNumber != firstLineNumber {
+            ruler.firstLineNumber = firstLineNumber
+            ruler.needsDisplay = true
         }
         if let ruler = c.ruler, ruler.requestLines != Set(requestLines) {
             ruler.requestLines = Set(requestLines)
@@ -417,6 +424,7 @@ final class EditorScrollView: NSScrollView {
 
 final class GutterRulerView: NSRulerView, NSViewToolTipOwner {
     var requestLines: Set<Int> = []
+    var firstLineNumber = 1
     /// Line → has an error (else only warnings).
     var diagnosticLines: [Int: Bool] = [:]
     var diagnosticMessages: [Int: String] = [:]
@@ -476,7 +484,7 @@ final class GutterRulerView: NSRulerView, NSViewToolTipOwner {
                 .font: numberFont,
                 .foregroundColor: line == caretLine ? NSColor.labelColor : NSColor.tertiaryLabelColor,
             ]
-            let s = "\(line)" as NSString
+            let s = "\(line + firstLineNumber - 1)" as NSString
             let size = s.size(withAttributes: attrs)
             s.draw(at: NSPoint(x: ruleThickness - size.width - 8, y: y + (lineRect.height - size.height) / 2), withAttributes: attrs)
             if requestLines.contains(line) {

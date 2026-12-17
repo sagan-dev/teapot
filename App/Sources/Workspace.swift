@@ -249,6 +249,8 @@ final class Workspace {
 
     // Editor state
     var cursorLine = 1
+    /// Per window: a selected request row shows the whole file instead of only its block.
+    var showWholeFile = false
     /// Bumped to ask the editor to move the caret to a line (e.g. sidebar click).
     private(set) var revealRequest: (line: Int, token: Int)?
     /// Column for the next reveal (GraphQL error locations); nil = start of the line.
@@ -602,6 +604,24 @@ final class Workspace {
 
     // MARK: - Navigation
 
+    /// The request whose block the editor shows alone (a request row is selected and the window
+    /// is not in "whole file" mode); nil = the whole file.
+    var focusedRequest: HTTPRequestDefinition? {
+        guard !showWholeFile, case .request(let url, let index)? = sidebarSelection, url == selectedFileURL else { return nil }
+        return selectedFile?.parsed.requests[safeIndex: index]
+    }
+
+    /// ⌃⌘↓ / ⌃⌘↑: the next / previous request of the file.
+    func selectNeighbourRequest(step: Int) {
+        guard let file = selectedFile else { return }
+        let current: Int
+        if case .request(let url, let index)? = sidebarSelection, url == file.url { current = index }
+        else { current = file.parsed.request(atLine: cursorLine)?.index ?? (step > 0 ? -1 : file.parsed.requests.count) }
+        guard let next = RequestFocus.neighbour(of: current, step: step, count: file.parsed.requests.count) else { return }
+        expandedFiles.insert(file.url)
+        select(.request(file.url, next))
+    }
+
     func select(_ item: SidebarItem?) {
         if case .history(let id)? = item {
             guard let entry = history.first(where: { $0.id == id }) else { return }
@@ -682,8 +702,15 @@ final class Workspace {
     /// Runs every request of the selected file in order (⇧⌘↩), sharing globals between them.
     /// A file with `# @scenario` (or `asScenario`) runs as a scenario: it stops at the first
     /// failing request, and `fresh-cookies` starts from an empty in-memory cookie jar.
-    func runAllInFile(asScenario: Bool = false) {
-        guard let file = selectedFile, !file.parsed.requests.isEmpty else {
+    /// Run All from a file row: runs that file; the selection and expansion stay as they are.
+    func runAll(in file: HTTPFileDocument) {
+        runAllInFile(file: file)
+    }
+
+    func runAllInFile(asScenario: Bool = false, file chosen: HTTPFileDocument? = nil) {
+        // ⇧⌘↩ on a focused request: show the whole file first, so it is clear what runs.
+        if chosen == nil, focusedRequest != nil { showWholeFile = true }
+        guard let file = chosen ?? selectedFile, !file.parsed.requests.isEmpty else {
             runError = "The file has no requests."
             return
         }

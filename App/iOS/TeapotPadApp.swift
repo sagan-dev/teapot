@@ -90,6 +90,12 @@ private struct TeapotCommands: Commands {
             Button("Run File as Scenario") { workspace?.runAllInFile(asScenario: true) }
                 .keyboardShortcut(.return, modifiers: [.command, .shift, .option])
                 .disabled(workspace?.selectedFile == nil || workspace?.isRunning == true)
+            Button("Next Request") { workspace?.selectNeighbourRequest(step: 1) }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+            Button("Previous Request") { workspace?.selectNeighbourRequest(step: -1) }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .control])
+            Button("Show Whole File / Focus Request") { workspace?.showWholeFile.toggle() }
+                .keyboardShortcut("l", modifiers: [.command, .control])
             Button("Stop") { workspace?.cancelRun() }
                 .keyboardShortcut(".", modifiers: .command)
                 .disabled(workspace?.isRunning != true)

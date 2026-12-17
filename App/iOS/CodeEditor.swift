@@ -16,6 +16,8 @@ struct CodeEditor: UIViewRepresentable {
     var mode: Mode = .http
     var isEditable = true
     var requestLines: [Int] = []
+    /// The number shown for the first line (a focused request shows its real file line numbers).
+    var firstLineNumber = 1
     var revealLine: (line: Int, token: Int)?
     var onCursorLine: ((Int) -> Void)?
     var onRunLine: ((Int) -> Void)?
@@ -61,6 +63,7 @@ struct CodeEditor: UIViewRepresentable {
             let gutter = GutterView()
             gutter.textView = view
             gutter.requestLines = Set(requestLines)
+            gutter.firstLineNumber = firstLineNumber
             gutter.onRunLine = { [weak coordinator = context.coordinator] line in coordinator?.parent.onRunLine?(line) }
             view.gutter = gutter
             view.addSubview(gutter)
@@ -78,6 +81,10 @@ struct CodeEditor: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         view.isEditable = isEditable
+        if let gutter = view.gutter, gutter.firstLineNumber != firstLineNumber {
+            gutter.firstLineNumber = firstLineNumber
+            gutter.setNeedsDisplay()
+        }
         if let gutter = view.gutter, gutter.requestLines != Set(requestLines) {
             gutter.requestLines = Set(requestLines)
             gutter.setNeedsDisplay()
@@ -375,6 +382,7 @@ final class GutterView: UIView {
     static let width: CGFloat = 44
     weak var textView: UITextView?
     var requestLines: Set<Int> = []
+    var firstLineNumber = 1
     var onRunLine: ((Int) -> Void)?
 
     override init(frame: CGRect) {
@@ -422,7 +430,7 @@ final class GutterView: UIView {
         let font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.tertiaryLabel]
         for (line, y, height) in visibleLines() where y + height >= 0 && y <= bounds.height {
-            let number = "\(line)" as NSString
+            let number = "\(line + firstLineNumber - 1)" as NSString
             let size = number.size(withAttributes: attributes)
             number.draw(at: CGPoint(x: Self.width - 6 - size.width, y: y + (height - size.height) / 2), withAttributes: attributes)
             if requestLines.contains(line) {

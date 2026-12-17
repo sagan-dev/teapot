@@ -121,6 +121,8 @@ enum DebugHooks {
                 workspace.select(.request(f.url, r.index))
                 workspace.selectedEnvironment = UserDefaults.standard.string(forKey: "TeapotOpenEnv") ?? "mock"
                 workspace.responseRaw = UserDefaults.standard.bool(forKey: "TeapotResponseRaw")
+                if UserDefaults.standard.bool(forKey: "TeapotDataTab") { workspace.editorTab = .data }
+                if UserDefaults.standard.bool(forKey: "TeapotWholeFile") { workspace.showWholeFile = true }
                 workspace.run(r, in: f)
                 for _ in 0..<100 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
             }

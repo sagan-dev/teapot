@@ -73,6 +73,17 @@ struct TeapotApp: App {
                 Button("Run File as Scenario") { workspace.runAllInFile(asScenario: true) }
                     .keyboardShortcut(.return, modifiers: [.command, .shift, .option])
                     .disabled(workspace.selectedFile == nil || workspace.isRunning)
+                Divider()
+                Button("Next Request") { workspace.selectNeighbourRequest(step: 1) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+                    .disabled(workspace.selectedFile == nil)
+                Button("Previous Request") { workspace.selectNeighbourRequest(step: -1) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .control])
+                    .disabled(workspace.selectedFile == nil)
+                Button(workspace.focusedRequest != nil ? "Show Whole File" : "Focus Request") { workspace.showWholeFile.toggle() }
+                    .keyboardShortcut("l", modifiers: [.command, .control])
+                    .disabled(!{ if case .request? = workspace.sidebarSelection { true } else { false } }())
+                Divider()
                 Button("Stop") { workspace.cancelRun() }
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!workspace.isRunning)
