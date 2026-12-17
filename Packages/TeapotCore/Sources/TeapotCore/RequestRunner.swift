@@ -151,7 +151,9 @@ public actor RequestRunner {
     public typealias ResultHandler = @Sendable (ExchangeResult) async -> Void
 
     /// Runs every runnable request of the file in order (gRPC is skipped; WebSockets close after their script).
-    public func runAll(context: RunContext, onResult: ResultHandler = { _ in }) async -> [ExchangeResult] {
+    /// `stopOnFailure` (scenarios, `# @scenario stop-on-failure`): stops after the first request
+    /// with a failed exchange (error, failed test, script error or an error status without tests).
+    public func runAll(context: RunContext, stopOnFailure: Bool = false, onResult: ResultHandler = { _ in }) async -> [ExchangeResult] {
         var results: [ExchangeResult] = []
         var context = context
         context.keepWebSocketsOpen = false
@@ -160,6 +162,7 @@ public actor RequestRunner {
             let exchanges = await run(def, context: context, onResult: onResult)
             results += exchanges
             if exchanges.contains(where: \.stopsRun) { break }
+            if stopOnFailure, exchanges.contains(where: { !$0.isSuccess }) { break }
         }
         return results
     }
