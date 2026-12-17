@@ -11,9 +11,14 @@ import Foundation
 /// { "message": "Hello" }
 /// === wait-for-server
 /// { "message": "after the first reply" }
+/// === binary
+/// AAECAw==
 /// ```
+/// `=== binary` (Teapot extension) sends the next message as a binary frame: base64 text, or the
+/// raw bytes of a `< ./file` reference.
 public enum WebSocketStep: Hashable, Sendable {
     case send(String)
+    case sendBinary(Data)
     /// Wait for the next server message (repeat the line to wait for several).
     case waitForServer
 }
@@ -22,18 +27,28 @@ public enum WebSocketScript {
     public static func parse(_ body: String) -> [WebSocketStep] {
         var steps: [WebSocketStep] = []
         var current: [String] = []
+        var binary = false
         func flush() {
             var lines = current
             while let f = lines.first, f.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
             while let l = lines.last, l.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
-            if !lines.isEmpty { steps.append(.send(lines.joined(separator: "\n"))) }
+            if !lines.isEmpty {
+                let text = lines.joined(separator: "\n")
+                if binary, let data = Data(base64Encoded: text.filter { !$0.isWhitespace }) {
+                    steps.append(.sendBinary(data))
+                } else {
+                    steps.append(.send(text))
+                }
+            }
             current = []
         }
         for line in body.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("===") {
                 flush()
-                if t.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased() == "wait-for-server" {
+                let option = t.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased()
+                binary = option == "binary"
+                if option == "wait-for-server" {
                     steps.append(.waitForServer)
                 }
             } else {
@@ -53,6 +68,16 @@ public struct WebSocketMessage: Hashable, Sendable, Identifiable {
     public var direction: Direction
     public var text: String
     public var isBinary = false
+    /// The bytes of a binary frame.
+    public var data: Data?
+
+    /// Binary frames: UTF-8 text when it is printable, otherwise `N bytes · base64`.
+    public static func describe(_ data: Data) -> String {
+        if let s = String(data: data, encoding: .utf8), !s.unicodeScalars.contains(where: { $0.value < 0x20 && $0 != "\n" && $0 != "\r" && $0 != "\t" }) {
+            return s
+        }
+        return "\(data.count) bytes · base64 \(data.base64EncodedString())"
+    }
 
     public var isJSON: Bool {
         guard direction == .sent || direction == .received else { return false }
@@ -73,6 +98,27 @@ public struct WebSocketLog: Sendable {
 
     public var sentCount: Int { messages.filter { $0.direction == .sent }.count }
     public var receivedCount: Int { messages.filter { $0.direction == .received }.count }
+    /// The connection was established (`101 Switching Protocols`).
+    public var connected: Bool { messages.contains { $0.direction == .info && $0.text.hasPrefix("Connected") } }
+
+    /// The frames for response handler scripts: `[{type, text, data, binary, base64, time}]` as JSON
+    /// (`data` is the parsed JSON of a text frame, when it is JSON).
+    public var scriptMessagesJSON: String {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let items: [[String: Any]] = messages.filter { $0.direction == .sent || $0.direction == .received }.map { m in
+            var o: [String: Any] = ["type": m.direction.rawValue, "text": m.text, "binary": m.isBinary, "time": iso.string(from: m.date)]
+            if let d = m.data { o["base64"] = d.base64EncodedString() }
+            if !m.isBinary, let parsed = try? JSONSerialization.jsonObject(with: Data(m.text.utf8), options: [.fragmentsAllowed]) {
+                o["data"] = parsed
+            } else {
+                o["data"] = m.text
+            }
+            return o
+        }
+        let data = (try? JSONSerialization.data(withJSONObject: items, options: [])) ?? Data("[]".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
 }
 
 /// Runs a `WEBSOCKET` request: connect, play the scripted steps, then (interactive) keep the
@@ -128,6 +174,16 @@ public enum WebSocketClient {
                 }
             }
         }
+        control.onSendData { data in
+            Task {
+                await box.record(.sent, WebSocketMessage.describe(data), binary: true, data: data)
+                do {
+                    try await task.send(.data(data))
+                } catch {
+                    await box.record(.error, "Send failed: \(error.localizedDescription)")
+                }
+            }
+        }
 
         // Receive loop.
         let received = Counter()
@@ -155,7 +211,7 @@ public enum WebSocketClient {
                 }
                 switch message {
                 case .string(let s): await box.record(.received, s)
-                case .data(let d): await box.record(.received, String(decoding: d, as: UTF8.self), binary: true)
+                case .data(let d): await box.record(.received, WebSocketMessage.describe(d), binary: true, data: d)
                 @unknown default: break
                 }
                 received.increment()
@@ -171,6 +227,13 @@ public enum WebSocketClient {
                 await box.record(.sent, text)
                 do {
                     try await task.send(.string(text))
+                } catch {
+                    await box.record(.error, "Send failed: \(error.localizedDescription)")
+                }
+            case .sendBinary(let data):
+                await box.record(.sent, WebSocketMessage.describe(data), binary: true, data: data)
+                do {
+                    try await task.send(.data(data))
                 } catch {
                     await box.record(.error, "Send failed: \(error.localizedDescription)")
                 }
@@ -222,10 +285,10 @@ private final class LogBox: @unchecked Sendable { // guarded by `lock`
 
     func update(_ body: (inout WebSocketLog) -> Void) { lock.withLock { body(&log) } }
 
-    func record(_ direction: WebSocketMessage.Direction, _ text: String, binary: Bool = false) async {
+    func record(_ direction: WebSocketMessage.Direction, _ text: String, binary: Bool = false, data: Data? = nil) async {
         let m: WebSocketMessage = lock.withLock {
             counter += 1
-            let m = WebSocketMessage(id: counter, date: Date(), direction: direction, text: text, isBinary: binary)
+            let m = WebSocketMessage(id: counter, date: Date(), direction: direction, text: text, isBinary: binary, data: data)
             log.messages.append(m)
             return m
         }

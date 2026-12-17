@@ -26,7 +26,10 @@ struct ResponseView: View {
                 GraphQLStreamView(messages: workspace.liveStream, isLive: true, onStop: { workspace.cancelRun() })
             } else if workspace.isRunning && workspace.isWebSocketRunning {
                 WebSocketView(messages: workspace.liveWebSocket, isLive: true,
-                              onSend: { workspace.streamControl?.send($0) }, onStop: { workspace.cancelRun() })
+                              onSend: { workspace.streamControl?.send($0) },
+                              onSendData: { workspace.streamControl?.send($0) },
+                              onSendFile: { workspace.sendWebSocketFile() },
+                              onStop: { workspace.cancelRun() })
             } else if workspace.isRunning && !workspace.liveEvents.isEmpty {
                 ServerEventsView(events: workspace.liveEvents, isLive: true, onStop: { workspace.cancelRun() })
             } else if let result = workspace.selectedResult {

@@ -233,6 +233,13 @@ public struct RequestBuilder: Sendable {
                 script += r.text
             case .file(let path):
                 let resolvedPath = resolver.resolve(path).text
+                // `=== binary` before the reference: the file's bytes are sent as one binary frame.
+                let lastSeparator = script.components(separatedBy: "\n").last { $0.trimmingCharacters(in: .whitespaces).hasPrefix("===") }
+                if lastSeparator?.trimmingCharacters(in: .whitespaces).dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased() == "binary" {
+                    guard let bytes = try? Data(contentsOf: resolveFile(resolvedPath)) else { throw RequestBuildError.bodyFileNotFound(resolvedPath) }
+                    script += bytes.base64EncodedString()
+                    continue
+                }
                 guard let contents = try? String(contentsOf: resolveFile(resolvedPath), encoding: .utf8) else {
                     throw RequestBuildError.bodyFileNotFound(resolvedPath)
                 }

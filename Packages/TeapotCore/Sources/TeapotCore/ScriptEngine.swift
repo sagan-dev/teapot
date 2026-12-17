@@ -95,6 +95,8 @@ public struct ScriptResponseContext: Sendable {
     public var cookies: [Cookie]
     /// Milliseconds from sending to the last byte (`response.responseTime`, a Teapot extension).
     public var responseTime: Double?
+    /// `WEBSOCKET` requests: the frames as JSON (`response.messages`, a Teapot extension).
+    public var messagesJSON: String?
 
     public init(status: Int, headers: [HTTPHeader], bodyText: String, contentType: String?, cookies: [Cookie] = [],
                 responseTime: Double? = nil) {
@@ -109,6 +111,20 @@ public struct ScriptResponseContext: Sendable {
     public init(_ record: HTTPResponseRecord) {
         self.init(status: record.statusCode, headers: record.headers, bodyText: record.bodyText, contentType: record.contentType,
                   cookies: record.cookies.compactMap(\.cookie), responseTime: (record.duration * 1000).rounded())
+    }
+
+    /// A `WEBSOCKET` exchange for response handlers (Teapot extension): `status` 101 when the
+    /// connection was established, `body` the received messages (parsed JSON when possible),
+    /// `messages` every sent / received frame.
+    public init(webSocket log: WebSocketLog) {
+        let received = log.messages.filter { $0.direction == .received }.map { m -> Any in
+            if !m.isBinary, let parsed = try? JSONSerialization.jsonObject(with: Data(m.text.utf8), options: [.fragmentsAllowed]) { return parsed }
+            return m.text
+        }
+        let body = (try? JSONSerialization.data(withJSONObject: received, options: [])).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        self.init(status: log.connected ? 101 : 0, headers: [], bodyText: body, contentType: "application/json",
+                  responseTime: (log.duration * 1000).rounded())
+        messagesJSON = log.scriptMessagesJSON
     }
 
     /// `application/json; charset=utf-8` → (`application/json`, `utf-8`).
@@ -460,6 +476,7 @@ public struct ScriptEngine: Sendable {
             "charset": r.charset,
             "responseTime": r.responseTime as Any? ?? NSNull(),
             "statusText": HTTPStatus.reasonPhrase(r.status),
+            "messagesJSON": r.messagesJSON as Any? ?? NSNull(),
             "cookies": r.cookies.map { c -> [String: Any] in
                 [
                     "name": c.name, "value": c.value, "domain": c.domain, "path": c.path,
@@ -667,6 +684,7 @@ public struct ScriptEngine: Sendable {
           contentType: { mimeType: S.mimeType, charset: S.charset },
           responseTime: S.responseTime, // Teapot extension (milliseconds)
           statusText: S.statusText, // Teapot extension ("Created")
+          messages: S.messagesJSON ? JSON.parse(S.messagesJSON) : undefined, // Teapot extension (WEBSOCKET)
           cookies() { return S.cookies.map((c) => Object.assign({}, c)); },
           cookiesByName(name) {
             const n = String(name);

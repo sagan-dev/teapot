@@ -640,6 +640,16 @@ final class Workspace {
 
     var isStreaming: Bool { isRunning && !liveStream.isEmpty }
 
+    /// Sends a file's bytes as one binary WebSocket frame (send box).
+    func sendWebSocketFile() {
+        pickFile(types: [.data], directory: folderURL, message: "Choose a file to send as one binary frame", prompt: "Send") { [weak self] url in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else { return }
+            self?.streamControl?.send(data)
+        }
+    }
+
     /// Runs a request by name once the folder is loaded (used for demo screenshots).
     func autoRunIfRequested() {
         openOperationIfRequested()

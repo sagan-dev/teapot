@@ -278,6 +278,11 @@ final class WebSocketTestServer: @unchecked Sendable {
                     return
                 }
                 send("echo:" + text, on: conn)
+            } else if let data, meta?.opcode == .binary {
+                // Binary frames come back reversed, as binary.
+                let meta = NWProtocolWebSocket.Metadata(opcode: .binary)
+                let ctx = NWConnection.ContentContext(identifier: "binary", metadata: [meta])
+                conn.send(content: Data(data.reversed()), contentContext: ctx, isComplete: true, completion: .contentProcessed { _ in })
             }
             receive(conn)
         }
@@ -326,6 +331,50 @@ struct WebSocketTests {
         #expect(traffic.filter { $0 != "<welcome" } == [">first", "<echo:first", #">{"n": 2}"#, #"<echo:{"n": 2}"#])
         #expect(results.first?.isSuccess == true)
         #expect(results.first?.prepared?.url.absoluteString == "ws://127.0.0.1:\(port)/ws")
+    }
+
+    @Test func binaryFramesAndResponseHandlers() async throws {
+        let server = try WebSocketTestServer()
+        let port = try await server.start()
+        defer { server.stop() }
+        let dir = try scratch("ws-binary")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data([0x00, 0xFF, 0x10]).write(to: dir.appendingPathComponent("frame.bin"))
+        let file = HTTPFileParser().parse("""
+        WEBSOCKET ws://127.0.0.1:{{port}}/ws
+
+        === binary
+        AQID
+        === wait-for-server
+        === binary
+        < ./frame.bin
+        === wait-for-server
+        {"tea": "sencha"}
+        === wait-for-server
+
+        > {%
+          client.test("connected", () => client.assert(response.status === 101, "status " + response.status));
+          const binary = response.messages.filter((m) => m.binary && m.type === "received").map((m) => m.base64);
+          client.test("binary echo", () => client.assert(binary.join(",") === "AwIB,EP8A", binary.join(",")));
+          client.test("json reply", () => client.assert(response.body.includes('echo:{"tea": "sencha"}'), JSON.stringify(response.body)));
+          client.global.set("frames", response.messages.length);
+        %}
+        """)
+        #expect(WebSocketScript.parse("=== binary\nAQID\n===\ntext").prefix(2) == [.sendBinary(Data([1, 2, 3])), .send("text")])
+        var context = RunContext(file: file, baseDirectory: dir, environment: ["port": String(port)], settings: .init(timeout: 5))
+        context.keepWebSocketsOpen = false
+        let globals = GlobalVariableStore()
+        let results = await RequestRunner(globals: globals).run(file.requests[0], context: context)
+        let r = try #require(results.first)
+        #expect(r.webSocket?.error == nil)
+        #expect(r.tests.map(\.name) == ["connected", "binary echo", "json reply"])
+        let messages = r.tests.compactMap(\.message)
+        #expect(r.failedTests == 0, "\(messages)")
+        #expect(r.isSuccess)
+        let frames = globals.get("frames")?.stringValue ?? ""
+        let frameCount = Double(frames) ?? 0 // 3 sent, 3 replies (+ the greeting)
+        #expect(frameCount >= 6, "\(frames)")
+        #expect(r.webSocket?.messages.contains { $0.isBinary && $0.text.hasPrefix("3 bytes · base64") } == true)
     }
 
     @Test func interactiveSendAndServerClose() async throws {

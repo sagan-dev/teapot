@@ -114,6 +114,7 @@ public final class StreamControl: @unchecked Sendable { // guarded by `lock`
     private var stopped = false
     private var handlers: [@Sendable () -> Void] = []
     private var senders: [@Sendable (String) -> Void] = []
+    private var dataSenders: [@Sendable (Data) -> Void] = []
 
     public init() {}
 
@@ -144,6 +145,15 @@ public final class StreamControl: @unchecked Sendable { // guarded by `lock`
 
     public func onSend(_ handler: @escaping @Sendable (String) -> Void) {
         lock.withLock { senders.append(handler) }
+    }
+
+    /// Interactive WebSocket send box: a binary frame.
+    public func send(_ data: Data) {
+        lock.withLock { dataSenders }.forEach { $0(data) }
+    }
+
+    public func onSendData(_ handler: @escaping @Sendable (Data) -> Void) {
+        lock.withLock { dataSenders.append(handler) }
     }
 }
 

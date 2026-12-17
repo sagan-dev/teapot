@@ -44,7 +44,7 @@ public struct ExchangeResult: Sendable, Identifiable {
     /// without tests, a non-4xx/5xx status.
     public var isSuccess: Bool {
         if let stream { return error == nil && stream.error == nil }
-        if let webSocket { return error == nil && webSocket.error == nil }
+        if let webSocket { return error == nil && webSocket.error == nil && scriptError == nil && failedTests == 0 }
         guard error == nil, scriptError == nil, failedTests == 0, let response else { return false }
         // A GraphQL request error (no data at all) is a failure even with HTTP 200.
         if let graphQL, graphQL.contains(where: \.isRequestError) { return false }
@@ -296,8 +296,20 @@ public actor RequestRunner {
                     } onCancel: {
                         control.stop()
                     }
-                    if !def.responseHandlers.isEmpty {
-                        item.console.append(ConsoleLine(.warning, "Response handlers are not run for WebSocket requests yet."))
+                    // Response handlers run on the message log once the connection is closed (Teapot extension).
+                    if let log = item.webSocket, !def.responseHandlers.isEmpty {
+                        let reqCtx = ScriptRequestContext(definition: def, sent: prepared, iteration: i, templateValues: plan.templateValues(for: i))
+                        for script in def.responseHandlers {
+                            let outcome = runScript(script, context: context, request: reqCtx, response: ScriptResponseContext(webSocket: log),
+                                                    state: state)
+                            item.tests += outcome.tests
+                            item.console += outcome.console
+                            if let error = outcome.error {
+                                item.scriptError = error
+                                break
+                            }
+                        }
+                        if state.stopRequested { item.stopsRun = true }
                     }
                     item.console = item.console.map(redactor.redact)
                     results.append(item)

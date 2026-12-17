@@ -339,8 +339,15 @@ struct WebSocketView: View {
     var log: WebSocketLog?
     var isLive = false
     var onSend: ((String) -> Void)?
+    /// A binary frame (base64 typed in the send box).
+    var onSendData: ((Data) -> Void)?
+    /// Picks a file and sends its bytes as one binary frame.
+    var onSendFile: (() -> Void)?
     var onStop: (() -> Void)?
     @State private var draft = ""
+    @State private var binary = false
+
+    private var draftData: Data? { Data(base64Encoded: draft.filter { !$0.isWhitespace }) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -381,18 +388,37 @@ struct WebSocketView: View {
             if let onSend, isLive {
                 Divider()
                 HStack(alignment: .bottom, spacing: 8) {
-                    TextField("Message (⌘↩ sends)", text: $draft, axis: .vertical)
+                    if onSendData != nil {
+                        Picker("Frame", selection: $binary) {
+                            Text("Text").tag(false)
+                            Text("Binary").tag(true)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .help("Binary: type base64; the decoded bytes are sent as one binary frame")
+                    }
+                    TextField(binary ? "Base64 (⌘↩ sends a binary frame)" : "Message (⌘↩ sends)", text: $draft, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12, design: .monospaced))
                         .lineLimit(1...6)
+                    if let onSendFile {
+                        Button("File…", systemImage: "doc.badge.arrow.up", action: onSendFile)
+                            .labelStyle(.iconOnly)
+                            .help("Send a file's bytes as one binary frame")
+                    }
                     Button("Send", systemImage: "paperplane.fill") {
                         let text = draft
                         guard !text.isEmpty else { return }
-                        onSend(text)
+                        if binary {
+                            guard let data = draftData else { return }
+                            onSendData?(data)
+                        } else {
+                            onSend(text)
+                        }
                         draft = ""
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(draft.isEmpty)
+                    .disabled(draft.isEmpty || (binary && draftData == nil))
                 }
                 .padding(10)
             }
@@ -401,8 +427,8 @@ struct WebSocketView: View {
 
     private func badge(_ m: WebSocketMessage) -> String {
         switch m.direction {
-        case .sent: "↑ sent"
-        case .received: "↓ received"
+        case .sent: m.isBinary ? "↑ sent · binary" : "↑ sent"
+        case .received: m.isBinary ? "↓ received · binary" : "↓ received"
         case .info: "info"
         case .error: "error"
         }
