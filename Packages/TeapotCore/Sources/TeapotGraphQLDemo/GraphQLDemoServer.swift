@@ -139,7 +139,7 @@ public final class GraphQLDemoServer: @unchecked Sendable {
     }
 
     private func respond(_ conn: NWConnection, status: Int, contentType: String = "application/json", body: Data) {
-        let reason = HTTPURLResponse.localizedString(forStatusCode: status).capitalized
+        let reason = Self.reasonPhrase(status)
         let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         conn.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in conn.cancel() })
     }
@@ -365,7 +365,7 @@ private final class Once: @unchecked Sendable {
 extension GraphQLDemoServer {
     fileprivate func essentials(_ conn: NWConnection, _ req: HTTPRequest, path: String) {
         func send(_ status: Int, _ headers: [(String, String)], _ body: Data) {
-            let reason = HTTPURLResponse.localizedString(forStatusCode: status).capitalized
+            let reason = Self.reasonPhrase(status)
             var head = "HTTP/1.1 \(status) \(reason)\r\n"
             for (k, v) in headers { head += "\(k): \(v)\r\n" }
             head += "Content-Length: \(body.count)\r\nConnection: close\r\n\r\n"
@@ -406,10 +406,33 @@ extension GraphQLDemoServer {
                     conn.send(content: Data(event.utf8), completion: .contentProcessed { _ in if last { conn.cancel() } })
                 }
             }
+        case "/essentials/orders" where req.method == "POST":
+            // Data-driven sample (samples/data.http + samples/data/orders.csv): validates one order.
+            let order = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any] ?? [:]
+            let tea = (order["tea"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+            let quantity = (order["quantity"] as? Int) ?? Int(order["quantity"] as? String ?? "") ?? 0
+            let email = order["email"] as? String ?? ""
+            var problems: [String] = []
+            if !Self.teas.contains(tea) { problems.append("unknown tea \(Self.quote(tea))") }
+            if !(1...50).contains(quantity) { problems.append("quantity must be 1–50") }
+            if !email.contains("@") { problems.append("invalid email") }
+            if problems.isEmpty {
+                let id = "ORD-" + String(format: "%04d", (tea.unicodeScalars.reduce(0) { $0 + Int($1.value) } * 7 + quantity) % 10_000)
+                let body = "{\"orderId\":\(Self.quote(id)),\"tea\":\(Self.quote(tea)),\"quantity\":\(quantity),\"status\":\"accepted\"}"
+                send(201, [json], Data(body.utf8))
+            } else {
+                let body = "{\"error\":\"invalid order\",\"problems\":[" + problems.map(Self.quote).joined(separator: ",") + "]}"
+                send(422, [json], Data(body.utf8))
+            }
         default:
             send(404, [json], Data(#"{"error":"not found"}"#.utf8))
         }
     }
+
+    fileprivate static let teas: Set<String> = ["Sencha", "Earl Grey", "Gyokuro", "Darjeeling", "Rooibos", "Oolong", "Matcha"]
+
+    /// RFC 9110 reason phrases (`HTTPURLResponse.localizedString` says "no error" for 200).
+    static func reasonPhrase(_ status: Int) -> String { HTTPStatus.reasonPhrase(status) }
 
     fileprivate static func quote(_ s: String) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: [s])) ?? Data("[\"\"]".utf8)

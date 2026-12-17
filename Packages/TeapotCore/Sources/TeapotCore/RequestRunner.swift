@@ -79,6 +79,9 @@ public struct RunContext: Sendable {
     /// A single interactive run keeps a WebSocket open after its script (until Stop);
     /// Run All closes it once the script is done.
     public var keepWebSocketsOpen = false
+    /// Only these iterations (0-based rows) of a loop / data-driven request are sent
+    /// (`nil` = all). Used for "run this row" and "rerun failed rows".
+    public var iterations: Set<Int>?
 
     public init(file: HTTPFile, fileName: String = "request.http", baseDirectory: URL? = nil,
                 environment: [String: String] = [:], settings: ExecutionSettings = .init(),
@@ -91,6 +94,25 @@ public struct RunContext: Sendable {
         self.auth = auth
         self.redactor = redactor
     }
+}
+
+/// What a request would iterate over (the Data tab), computed without sending it.
+public struct IterationPreview: Sendable {
+    public var plan: LoopPlan?
+    /// The `# @data` path of the request, if any.
+    public var dataFile: String?
+    /// A pre-request script or the data file failed.
+    public var error: String?
+    public var console: [ConsoleLine] = []
+
+    public init(plan: LoopPlan? = nil, dataFile: String? = nil, error: String? = nil) {
+        self.plan = plan
+        self.dataFile = dataFile
+        self.error = error
+    }
+
+    /// Number of iterations (1 for a plain request, 0 when nothing would be sent).
+    public var count: Int { plan?.count ?? 0 }
 }
 
 /// An auth profile could not provide a token for a request.
@@ -156,22 +178,33 @@ public actor RequestRunner {
             }
         }
 
-        // 2. Loop expansion.
-        let stringLayers = [context.file.variables, context.environment]
-        let plan = LoopPlanner.plan(for: def, requestVariables: state.requestVariables,
-                                    globals: globals.variables, stringLayers: stringLayers)
+        // 2. Loop expansion (arrays in request.variables, columns of a `# @data` file).
+        let plan: LoopPlan
+        do {
+            plan = try Self.plan(for: def, state: state, context: context, globals: globals)
+        } catch {
+            pending.error = String(describing: error)
+            await onResult(pending)
+            return [pending]
+        }
         pending.console += plan.warnings.map { ConsoleLine(.warning, $0) }
         if plan.count == 0 {
             pending.error = plan.warnings.last ?? "Nothing to run"
             await onResult(pending)
             return [pending]
         }
+        let selected = (0..<plan.count).filter { context.iterations?.contains($0) ?? true }
+        if selected.isEmpty {
+            pending.error = "The selected rows are not part of this run (\(plan.count) iteration\(plan.count == 1 ? "" : "s"))."
+            await onResult(pending)
+            return [pending]
+        }
 
         // 3. Iterations.
         var results: [ExchangeResult] = []
-        for i in 0..<plan.count {
+        for i in selected {
             if Task.isCancelled { break }
-            var item = i == 0 ? pending : ExchangeResult(requestIndex: def.index, requestName: def.displayName, method: def.method)
+            var item = i == selected[0] ? pending : ExchangeResult(requestIndex: def.index, requestName: def.displayName, method: def.method)
             if plan.isLoop {
                 item.iteration = i
                 item.iterationCount = plan.count
@@ -282,6 +315,11 @@ public actor RequestRunner {
                 item.response = response
 
                 let reqCtx = ScriptRequestContext(definition: def, sent: prepared, iteration: i, templateValues: plan.templateValues(for: i))
+                // Data columns of this row are `request.variables` while the handlers run.
+                let rowValues = plan.dataValues(for: i)
+                let saved = rowValues.keys.map { ($0, state.requestVariables[$0]) }
+                state.requestVariables.merge(rowValues) { _, row in row }
+                defer { for (name, value) in saved { state.requestVariables[name] = value } }
                 for script in def.responseHandlers {
                     let outcome = runScript(script, context: context, request: reqCtx, response: ScriptResponseContext(response), state: state)
                     item.tests += outcome.tests
@@ -300,6 +338,43 @@ public actor RequestRunner {
             await onResult(item)
         }
         return results
+    }
+
+    /// The loop plan of a request whose pre-request scripts have run (`state`), including the
+    /// rows of its `# @data` file.
+    nonisolated static func plan(for def: HTTPRequestDefinition, state: ScriptState, context: RunContext,
+                                 globals: GlobalVariableStore) throws -> LoopPlan {
+        var table: CSVTable?
+        let binding = DataBinding(def)
+        if let binding { table = try binding.load(relativeTo: context.baseDirectory) }
+        var plan = LoopPlanner.plan(for: def, requestVariables: state.requestVariables, globals: globals.variables,
+                                    stringLayers: [context.file.variables, context.environment],
+                                    data: table, dataFile: binding?.path)
+        if let table, let binding { plan.warnings = table.warnings.map { "\(binding.path): \($0)" } + plan.warnings }
+        return plan
+    }
+
+    /// The iterations a request would run, without sending anything: pre-request scripts run
+    /// against a copy of the globals (nothing is persisted), then the loop is planned.
+    public func preview(_ def: HTTPRequestDefinition, context: RunContext) -> IterationPreview {
+        let scratch = GlobalVariableStore()
+        for (name, value) in globals.variables { scratch.set(name, value) }
+        let state = ScriptState(environment: context.environment, globals: scratch)
+        var preview = IterationPreview(dataFile: DataBinding(def)?.path)
+        for script in def.preRequestScripts {
+            let outcome = runScript(script, context: context, request: ScriptRequestContext(definition: def), response: nil, state: state)
+            preview.console += outcome.console
+            if let error = outcome.error {
+                preview.error = "Pre-request script failed: \(error)"
+                return preview
+            }
+        }
+        do {
+            preview.plan = try Self.plan(for: def, state: state, context: context, globals: scratch)
+        } catch {
+            preview.error = String(describing: error)
+        }
+        return preview
     }
 
     /// request.variables > path expressions/loop values > file `@vars` > environment > globals.
