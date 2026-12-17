@@ -108,8 +108,26 @@ enum DebugHooks {
     /// `TPREG` lines.
     static func regressionIfRequested(_ workspace: Workspace, openWindow: @escaping (String) -> Void) async {
         guard let mode = UserDefaults.standard.string(forKey: "TeapotRegression"),
-              await openFreshSamples(workspace, name: "regression", keep: mode == "keep") else { return }
+              await openFreshSamples(workspace, name: "regression", keep: mode != "fresh") else { return }
         func log(_ s: String) { NSLog("TPREG %@", s) }
+        // `open`: only the fresh samples with auth.http selected (screenshots).
+        if mode == "open" {
+            if let f = workspace.files.first(where: { $0.relativePath == "auth.http" }) {
+                workspace.expandedFiles.insert(f.url)
+                workspace.select(.request(f.url, 0))
+            }
+            try? await Task.sleep(for: .seconds(1))
+            // Scroll the sidebar (a far row) so an overlay scroller is visible in the screenshot.
+            if let last = workspace.files.last, let r = last.parsed.requests.last, let f = workspace.files.first(where: { $0.relativePath == "auth.http" }) {
+                workspace.expandedFiles.insert(last.url)
+                workspace.select(.request(last.url, r.index))
+                try? await Task.sleep(for: .milliseconds(400))
+                workspace.select(.request(f.url, 0))
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            log("done")
+            return
+        }
         let pause = Duration.milliseconds(350)
         for _ in 0..<80 where workspace.collections.contains(where: { $0.document == nil && $0.error == nil }) {
             try? await Task.sleep(for: .milliseconds(100))

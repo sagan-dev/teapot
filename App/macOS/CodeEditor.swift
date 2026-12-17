@@ -386,6 +386,7 @@ final class GutterRulerView: NSRulerView, NSViewToolTipOwner {
         super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
         clientView = textView
         ruleThickness = 46
+        clipsToBounds = true
         NotificationCenter.default.addObserver(self, selector: #selector(redraw), name: NSView.boundsDidChangeNotification,
                                                object: textView.enclosingScrollView?.contentView)
     }
@@ -396,6 +397,18 @@ final class GutterRulerView: NSRulerView, NSViewToolTipOwner {
     @objc private func redraw() { needsDisplay = true }
 
     override var isFlipped: Bool { true }
+
+    /// Everything is drawn here, within `bounds`: the numbers and markers, then one hairline at
+    /// the trailing edge (AppKit's own ruler border is not drawn).
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = dirtyRect.intersection(bounds)
+        guard !rect.isEmpty else { return }
+        drawHashMarksAndLabels(in: rect)
+        let scale = window?.backingScaleFactor ?? 2
+        let width = 1 / scale
+        NSColor.separatorColor.setFill()
+        NSRect(x: bounds.maxX - width, y: rect.minY, width: width, height: rect.height).intersection(bounds).fill()
+    }
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
         guard let textView, let layout = textView.layoutManager, let container = textView.textContainer else { return }

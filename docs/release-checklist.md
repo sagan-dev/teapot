@@ -30,6 +30,8 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
 
 `-TeapotRegression keep` reuses the copy from the previous launch. Use it for the relaunch check.
 
+`-TeapotRegression open` only opens the copy on `auth.http`, for screenshots. Add `-AppleShowScrollBars Always` (or `WhenScrolling`) to try both scroller styles for this app only; the system setting is not changed.
+
 ```sh
 # macOS (Debug build)
 "…/Debug/418 Teapot.app/Contents/MacOS/418 Teapot" -TeapotRegression fresh -TeapotDemoSecrets YES 2>&1 | grep TPREG
@@ -54,6 +56,8 @@ Pass when:
   - tags are indented under their collection;
   - no rows overlap.
 - [ ] The editor and response fill the window at any size, with no centred band.
+- [ ] The gutter's separator line starts at line 1. Nothing is drawn through the URL bar or the Request/Data tabs.
+- [ ] With scroll bars set to Always (`-AppleShowScrollBars Always`), the Collections "+" and the counts sit left of the scroller, and "+" can be clicked.
 - [ ] Import (⇧⌘I):
   - the content starts at the top and cURL is selected;
   - ⌘V with a Postman, HAR, cURL or OpenAPI text shows a "Detected: …" line.

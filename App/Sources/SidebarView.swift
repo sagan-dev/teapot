@@ -32,6 +32,7 @@ struct SidebarView: View {
                         Spacer()
                         Text("\(workspace.files.count)").monospacedDigit()
                     }
+                    .scrollerSafeTrailing()
                 }
 
                 if !workspace.history.isEmpty {
@@ -46,6 +47,7 @@ struct SidebarView: View {
                                     .foregroundStyle(entry.status.map { Theme.statusColor($0) } ?? .red)
                             }
                             .font(.callout)
+                            .scrollerSafeTrailing()
                             // Its own selection value: the same request is also a row of HTTP Files.
                             .tag(SidebarItem.history(entry.id))
                             .compactSidebarRow()
@@ -166,6 +168,7 @@ struct SidebarView: View {
                 .fixedSize()
                 .help("Add an OpenAPI collection")
             }
+            .scrollerSafeTrailing()
         }
     }
 
@@ -299,6 +302,7 @@ struct OutlineDisclosureRow<Payload, Content: View>: View {
             .disabled(!row.isExpandable)
             .accessibilityLabel(row.isExpanded ? "Collapse" : "Expand")
             content
+                .scrollerSafeTrailing()
         }
     }
 }
@@ -452,6 +456,43 @@ private struct OperationSearchSection: View {
                     .lineLimit(1)
             }
         }
+    }
+}
+
+/// The width of the Mac's vertical scroller for the current "Show scroll bars" setting (legacy
+/// ~15 pt, overlay ~11 pt), kept up to date when the setting changes.
+@Observable
+@MainActor
+final class ScrollerMetrics {
+    static let shared = ScrollerMetrics()
+    private(set) var width: CGFloat = 0
+    @ObservationIgnored private var observer: NSObjectProtocol?
+
+    private init() {
+        #if os(macOS)
+        update()
+        observer = NotificationCenter.default.addObserver(forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ScrollerMetrics.shared.update() }
+        }
+        #endif
+    }
+
+    private func update() {
+        #if os(macOS)
+        width = NSScroller.scrollerWidth(for: .regular, scrollerStyle: NSScroller.preferredScrollerStyle)
+        #endif
+    }
+}
+
+extension View {
+    /// Mac sidebar: trailing room for the vertical scroller, so header buttons ("+") and counts
+    /// are never drawn under it (1.0 (3): "+" half hidden with "Show scroll bars: Always").
+    func scrollerSafeTrailing() -> some View {
+        #if os(macOS)
+        padding(.trailing, ScrollerMetrics.shared.width)
+        #else
+        self
+        #endif
     }
 }
 
