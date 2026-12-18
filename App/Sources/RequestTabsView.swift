@@ -342,6 +342,16 @@ private struct AddPairRow: View {
             VariableTextField(title: "Value", text: $value, focused: $valueFocused, onSubmit: commit)
                 .font(.system(.callout, design: .monospaced))
                 .codeInput(ascii: true)
+                #if DEBUG
+                .task {
+                    // `-TeapotM13Demo completion`: the list open under the new header's value (screenshots).
+                    guard UserDefaults.standard.string(forKey: "TeapotM13Demo") == "completion", names.isEmpty == false else { return }
+                    name = "X-Order"
+                    value = "{{"
+                    try? await Task.sleep(for: .milliseconds(400))
+                    valueFocused = true
+                }
+                #endif
             if !names.isEmpty {
                 Menu {
                     ForEach(names, id: \.self) { n in Button(n) { name = n } }

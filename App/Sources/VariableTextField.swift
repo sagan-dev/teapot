@@ -113,6 +113,8 @@ struct VariableSuggestionList: View {
                         Text(item.name)
                             .font(.system(.callout, design: .monospaced).weight(.medium))
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .layoutPriority(1)
                         Spacer(minLength: 12)
                         Text(item.detail)
                             .font(.caption)
