@@ -144,6 +144,9 @@ public enum RequestFormEdit: Hashable, Sendable {
     case removeBodyField(Int)
     /// The whole body (text bodies; also adds a body to a request without one).
     case bodyText(String)
+    /// Any body replaced as a whole, including the ones the form does not edit (`< file`,
+    /// multipart, GraphQL); nil removes the body with the blank line before it.
+    case replaceBody(String?)
     /// A `# @tag` line (no value) just above the request line; nothing when the tag is there.
     case addTag(String)
     /// The request's `# @tag` lines of that name.
@@ -651,6 +654,15 @@ struct RequestLayout {
             let after = headers.last?.line ?? lastURLLine
             return [.insert(nl + nl + normalized, at: source.contentEnd(line: after))]
 
+        case .replaceBody(let new):
+            let headEnd = source.contentEnd(line: headerSectionLastLine)
+            if let bodyRange {
+                guard let new else { return [.delete(headEnd..<bodyRange.upperBound)] }
+                return [TextPatch(range: bodyRange, replacement: source.normalizingNewlines(new))]
+            }
+            guard let new else { return [] }
+            return [.insert(nl + nl + source.normalizingNewlines(new), at: headEnd)]
+
         case .addTag(let name):
             guard tagLines(name).isEmpty else { return [] }
             return [.insert("# @" + name + nl, at: source.offset(line: request.requestLineRange.startLine))]
@@ -658,6 +670,11 @@ struct RequestLayout {
         case .removeTag(let name):
             return tagLines(name).map { .delete(source.wholeLineRange($0)) }
         }
+    }
+
+    /// The last line of the URL, headers and commented-out parameters / headers.
+    var headerSectionLastLine: Int {
+        ([lastURLLine] + headers.map(\.line) + disabledHeaders.map(\.line) + disabledQuery.map(\.param.line)).max() ?? lastURLLine
     }
 
     /// A new last query parameter (`name=value` as written): after the `?` of the URL, on the

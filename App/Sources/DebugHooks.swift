@@ -115,6 +115,10 @@ enum DebugHooks {
             workspace.applyForm([.addQuery(name: "limit", value: "10"), .addQuery(name: "origin", value: "Uji"), .disableQuery(1),
                                  .addHeader(name: "X-Trace", value: "{{$uuid}}"), .addHeader(name: "Prefer", value: "code=404"),
                                  .disableHeader(2)], to: ref)
+        case "bodyform":
+            if let edits = try? RequestBodyType.form.edits(text: file.text, requestIndex: request.index) {
+                workspace.applyForm(edits, to: ref)
+            }
         default:
             break
         }

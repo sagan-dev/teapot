@@ -73,6 +73,9 @@ struct RequestFormView: View {
                 addButton(.header)
             }
 
+            if let found = workspace.card(ref) {
+                BodyTypeSection(file: found.file, request: found.request) { error = workspace.applyForm($0, to: ref) }
+            }
             bodySection(form.body)
         }
         .restoresScroll(key: "form-\(ref.fileURL.path)-\(ref.index)")

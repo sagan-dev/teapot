@@ -142,7 +142,9 @@ private struct FormTab: View {
                 switch tab {
                 case .params: params(form)
                 case .headers: headers(form)
-                default: bodySection(form.body)
+                default:
+                    BodyTypeSection(file: file, request: request, apply: applyAll)
+                    bodySection(form.body)
                 }
             }
             .formStyle(.grouped)
@@ -260,6 +262,72 @@ private struct FormTab: View {
 
     private func apply(_ edit: RequestFormEdit) {
         error = workspace.applyForm([edit], to: ref)
+    }
+
+    private func applyAll(_ edits: [RequestFormEdit]) {
+        error = workspace.applyForm(edits, to: ref)
+    }
+}
+
+/// The body type picker (none / JSON / form / multipart / raw / GraphQL / file) and, for a file
+/// body, its path. A change writes the Content-Type header, the method (GraphQL, or POST for a
+/// GET that gets a body) and a converted body or a small template.
+struct BodyTypeSection: View {
+    let file: HTTPFileDocument
+    let request: HTTPRequestDefinition
+    let apply: ([RequestFormEdit]) -> Void
+    @State private var error: String?
+
+    var body: some View {
+        let current = RequestBodyType(text: file.text, requestIndex: request.index) ?? .none
+        Section {
+            Picker("Type", selection: Binding(get: { current }, set: { change(to: $0) })) {
+                ForEach(RequestBodyType.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.menu)
+            if current == .file, let path = Self.filePath(request) {
+                LabeledContent("File") {
+                    CommitTextField(title: "File", value: path, completes: true) { newPath in
+                        let p = newPath.trimmingCharacters(in: .whitespaces)
+                        guard !p.isEmpty else { return }
+                        apply([.replaceBody("< " + p)])
+                    }
+                }
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            }
+        } footer: {
+            Text(Self.footer(current))
+        }
+    }
+
+    private func change(to type: RequestBodyType) {
+        do {
+            let edits = try type.edits(text: file.text, requestIndex: request.index)
+            error = nil
+            if !edits.isEmpty { apply(edits) }
+        } catch {
+            self.error = String(describing: error)
+        }
+    }
+
+    /// The path of a body that is one `< ./file` line.
+    static func filePath(_ request: HTTPRequestDefinition) -> String? {
+        guard let parts = request.body?.parts, parts.count == 1, case .file(let path) = parts[0] else { return nil }
+        return path
+    }
+
+    static func footer(_ type: RequestBodyType) -> String {
+        switch type {
+        case .none: "No body is sent."
+        case .json: "Content-Type: application/json. Fields below; nested values are written as JSON."
+        case .form: "Content-Type: application/x-www-form-urlencoded: name=value&… fields."
+        case .multipart: "Content-Type: multipart/form-data. Parts (fields and < ./file) are edited in the .http text."
+        case .text: "Sent as written, with the Content-Type of the request (text/plain by default)."
+        case .graphQL: "A JetBrains GRAPHQL request: the document is edited in the .http text, with completion."
+        case .file: "The file's bytes are sent (< ./path, relative to the .http file)."
+        }
     }
 }
 
