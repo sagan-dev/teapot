@@ -279,6 +279,9 @@ struct BodyTypeSection: View {
     let request: HTTPRequestDefinition
     let apply: ([RequestFormEdit]) -> Void
     @State private var error: String?
+    @State private var note: String?
+    /// A change that drops the current body, waiting for confirmation.
+    @State private var pending: (type: RequestBodyType, change: RequestBodyType.Change)?
 
     var body: some View {
         let current = RequestBodyType(text: file.text, requestIndex: request.index) ?? .none
@@ -299,18 +302,46 @@ struct BodyTypeSection: View {
             if let error {
                 Text(error).font(.caption).foregroundStyle(.orange)
             }
+            if let note {
+                Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+            }
         } footer: {
             Text(Self.footer(current))
+        }
+        .confirmationDialog(pending.map { "Replace the body with \($0.type == .none ? "nothing" : $0.type.rawValue)?" } ?? "",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            titleVisibility: .visible) {
+            Button(pending?.type == RequestBodyType.none ? "Remove Body" : "Replace Body", role: .destructive) {
+                if let p = pending { commit(p.type, p.change) }
+                pending = nil
+            }
+            Button("Cancel", role: .cancel) { pending = nil }
+        } message: {
+            Text("The current body is not converted and will be lost (Undo in the .http text brings it back).")
         }
     }
 
     private func change(to type: RequestBodyType) {
         do {
-            let edits = try type.edits(text: file.text, requestIndex: request.index)
+            let change = try type.change(text: file.text, requestIndex: request.index)
             error = nil
-            if !edits.isEmpty { apply(edits) }
+            if change.discardsBody {
+                pending = (type, change)
+            } else {
+                commit(type, change)
+            }
         } catch {
             self.error = String(describing: error)
+            note = nil
+        }
+    }
+
+    private func commit(_ type: RequestBodyType, _ change: RequestBodyType.Change) {
+        guard !change.edits.isEmpty else { return }
+        let old = request.method
+        apply(change.edits)
+        note = change.newMethod.map { m in
+            m == "POST" && ["GET", "HEAD"].contains(old) ? "\(old) became POST: a \(old) request does not send a body." : "The method is now \(m)."
         }
     }
 
