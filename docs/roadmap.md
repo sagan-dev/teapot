@@ -316,20 +316,30 @@ The principle: **left = what we send, right = what comes back**, with the two pa
    Return or Tab inserts (closing braces already there are reused); ↑ ↓ move; Esc hides.
 10. **Body type picker**: None, JSON, Form URL-encoded, Multipart, Raw text, GraphQL, Binary file.
     A change writes the `Content-Type` (in place, added or removed), the method (`GRAPHQL`; a GET
-    that gets a body becomes POST) and the body: JSON ↔ form fields are converted, other changes
-    start from a small template. A file body has an editable path. Multipart parts and GraphQL
-    documents are still edited in the `.http` text.
+    that gets a body becomes POST, with a note) and the body. JSON ↔ form is converted only when
+    it comes back the same: percent-encoding both ways (`+` is a space, `{{variables}}` as
+    written), numbers only as JSON writes them (`00123`, `+48`, `nan` stay strings), strings stay
+    strings and variables stay quoted. Nested values, a top-level array, duplicate keys, a string
+    that would come back as a number or `true`, or an unquoted `{{var}}` refuse the conversion
+    with the reason. Other changes start from a small template; dropping a body asks first.
+    A file body has an editable path. Multipart parts and GraphQL documents are still edited in
+    the `.http` text.
 11. **OAuth 1.0a and AWS Signature V4** in the Auth tab, as the Teapot directives `# @oauth1` and
     `# @aws-sigv4` (M9's signers): one `key=value` line rewritten in place (its `#` / `//` kept),
     optional keys removed when emptied, signature method and placement as menus. A directive with
     keys the tab does not know stays read-only. JetBrains sends such requests unsigned.
-    Secret keys (consumer secret, token, token secret; secret key, session token) never take a
-    literal silently: a value typed or pasted there opens *Move to secrets* (the default action):
-    the value goes to the selected environment's Keychain (or iCloud Keychain, or the private env
-    file) under an editable name and the directive gets `{{name}}`. Writing it into the `.http`
-    file is a separate, explicit button; a literal already in the file gets a warning with the same
-    move. Bearer, Basic / Digest and API key fields do not have this yet (no such mechanism
-    there before M13): candidates for the next stage.
+    Secret keys (consumer secret, token, token secret; secret key, session token) are secure
+    fields (hold the eye to see the value) and never take a literal silently: a value typed or
+    pasted there opens *Move to secrets* (the default action): the value goes to the selected
+    environment's Keychain (or iCloud Keychain, or the private env file) under an editable name
+    and the directive gets `{{name}}`. One transaction (`AuthSecrets.move`): text made in memory,
+    secret stored, env files saved, `.http` saved; any failure puts the secret store, the env
+    files and the text back. A name that already holds another value (environment, shared
+    values, the file's `@variables`) is refused, never overwritten. The Keychain item is updated
+    in place, so a failed write keeps the old value. The private env file in a git folder that
+    does not ignore it is added to `.gitignore` (as the New API wizard does), or a warning says
+    the secret could be committed. Writing it into the `.http` file is a separate, explicit
+    button; a literal already in the file gets a warning with the same move.
 12. **Added when sent**, greyed under the headers: Host, User-Agent, Accept, Accept-Encoding,
     Connection, Content-Type / Content-Length for a body, the jar's cookies (values masked) and what
     `# @oauth1` / `# @aws-sigv4` / Digest add (credentials masked). Read-only; *Override* writes the
@@ -337,10 +347,23 @@ The principle: **left = what we send, right = what comes back**, with the two pa
     listed: the system decides it.
 13. **Expired token chip** above the request tabs (and on the iPhone card): a JWT of the resolved
     request is past its `exp`, or the last answer to the request was 401 while it carries
-    credentials. *Re-run «request»* runs the request whose response handler sets the variable
-    (`client.global.set("token", …)`, nearest above, else below) and then this one; for
-    `{{$auth.token("id")}}` it is *Refresh & Re-run* (refresh, else sign in). A token from the
-    environment only gets the hint to update it there.
+    credentials. *Re-run POST /login* runs the request whose response handler sets the variable
+    (`client.global.set("token", …)`, nearest above, else below) and then this one; only the
+    variable that holds the expired JWT counts (for a 401, those in the credential headers).
+    Anything but a GET or a POST that looks like signing in asks first. A 401 or a token from a
+    run in another environment shows no chip (no dev login re-run against prod). For
+    `{{$auth.token("id")}}` it is *Refresh & Re-run* (refresh, else sign in; a failure is shown).
+    A token from the environment only gets the hint to update it there.
+
+Open after M13 (from the review):
+- disabled headers: a comment such as `# Example: …` in the header section can still be read as
+  an off header (a word list guards against the common ones);
+- *Added when sent* is rebuilt on every redraw (builds the request); cache it per text + environment;
+- `{{` completion shows secret names with a masked detail; consider hiding Keychain values'
+  scope too, and masking in the list of a shared screen;
+- Keychain items as `…ThisDeviceOnly` for secrets that should not move to a new device;
+- *Move to secrets* for Bearer tokens, Basic / Digest passwords and API keys (the same
+  `AuthSecrets` core).
 
 Screenshots of 8–13 (light and dark): [docs/screenshots/m13/](screenshots/m13/).
 

@@ -171,6 +171,12 @@ enum DebugHooks {
                 if UserDefaults.standard.bool(forKey: "TeapotWholeFile") { workspace.showWholeFile = true }
                 var r = r
                 // `-TeapotM13Demo toggles`: the request edited the way the Form does it, for screenshots.
+                // `-TeapotCRLF YES`: the file as a Windows (CRLF) file first, to check the Form keeps it.
+                if UserDefaults.standard.bool(forKey: "TeapotCRLF") {
+                    f.text = f.text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+                    f.saveNow()
+                    r = f.parsed.requests[safeIndex: r.index] ?? r
+                }
                 if let demo = UserDefaults.standard.string(forKey: "TeapotM13Demo") {
                     m13Demo(demo, workspace: workspace, file: f, request: r)
                     r = f.parsed.requests[safeIndex: r.index] ?? r

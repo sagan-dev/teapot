@@ -129,4 +129,36 @@ struct RequestToggleTests {
         #expect(form.disabledHeaders.isEmpty)
         #expect(form.disabledQuery.isEmpty)
     }
+
+    /// A Windows (CRLF) file: every toggle keeps CRLF, adds no bare LF and leaves the body and
+    /// the next request alone; off and on again gives the same request.
+    @Test func crlfFileRoundTrip() throws {
+        let text = "### Teas\r\nPOST {{host}}/teas\r\n    ?limit=10\r\n    &origin=Uji\r\nAccept: */*\r\nX-Debug: 1\r\nContent-Type: application/json\r\n\r\n{\"name\": \"Sencha\"}\r\n\r\n### Next\r\nGET /b\r\n"
+        func noBareLF(_ t: String) -> Bool {
+            let u = Array(t.utf16)
+            return !u.indices.contains { u[$0] == 10 && ($0 == 0 || u[$0 - 1] != 13) }
+        }
+        var t = try apply(.disableQuery(1), text)
+        t = try apply(.disableHeader(1), t)
+        #expect(noBareLF(t))
+        #expect(t.contains("\r\n# &origin=Uji\r\n"))
+        #expect(t.contains("\r\n# X-Debug: 1\r\n"))
+        #expect(t.hasSuffix("{\"name\": \"Sencha\"}\r\n\r\n### Next\r\nGET /b\r\n"))
+        let off = try #require(RequestForm(text: t, requestIndex: 0))
+        #expect(off.query.map(\.name) == ["limit"])
+        #expect(off.disabledQuery.map(\.name) == ["origin"])
+        #expect(off.disabledHeaders.map(\.name) == ["X-Debug"])
+        // Sent without them.
+        let sent = HTTPFileParser().parse(t).requests[0]
+        #expect(!sent.url.contains("origin") && !sent.headers.contains { $0.name == "X-Debug" })
+        // Back on.
+        t = try apply(.enableHeader(0), t)
+        t = try apply(.enableQuery(0), t)
+        #expect(noBareLF(t))
+        let on = try #require(RequestForm(text: t, requestIndex: 0))
+        #expect(on.query.map(\.name) == ["limit", "origin"])
+        #expect(on.headers.map(\.name) == ["Accept", "X-Debug", "Content-Type"])
+        #expect(on.disabledQuery.isEmpty && on.disabledHeaders.isEmpty)
+        #expect(HTTPFileParser().parse(t).requests[0].body?.sourceText == HTTPFileParser().parse(text).requests[0].body?.sourceText)
+    }
 }
