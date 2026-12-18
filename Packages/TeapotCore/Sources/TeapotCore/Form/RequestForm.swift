@@ -58,6 +58,14 @@ public struct RequestForm: Hashable, Sendable {
     public var query: [Field]
     public var headers: [Field]
     public var body: Body
+    /// Query parameters turned off: `# &name=value` comment lines under the URL (JetBrains reads
+    /// them as comments). Not sent.
+    public var disabledQuery: [Field] = []
+    /// Headers turned off: `# Name: value` comment lines among the headers. Not sent.
+    public var disabledHeaders: [Field] = []
+    /// 1-based lines of `headers` and `disabledHeaders` (to show both in file order).
+    public var headerLines: [Int] = []
+    public var disabledHeaderLines: [Int] = []
 
     /// The form of the request at `index` (nil when there is no such request).
     public init?(text: String, requestIndex index: Int) {
@@ -65,7 +73,8 @@ public struct RequestForm: Hashable, Sendable {
         self = layout.form
     }
 
-    init(requestIndex: Int, method: String, hasExplicitMethod: Bool, url: String, query: [Field], headers: [Field], body: Body) {
+    init(requestIndex: Int, method: String, hasExplicitMethod: Bool, url: String, query: [Field], headers: [Field], body: Body,
+         disabledQuery: [Field] = [], disabledHeaders: [Field] = [], headerLines: [Int] = [], disabledHeaderLines: [Int] = []) {
         self.requestIndex = requestIndex
         self.method = method
         self.hasExplicitMethod = hasExplicitMethod
@@ -73,6 +82,10 @@ public struct RequestForm: Hashable, Sendable {
         self.query = query
         self.headers = headers
         self.body = body
+        self.disabledQuery = disabledQuery
+        self.disabledHeaders = disabledHeaders
+        self.headerLines = headerLines
+        self.disabledHeaderLines = disabledHeaderLines
     }
 
     /// The URL with its query, as one line (`{{host}}/teas?limit=5&page=2`).
@@ -114,6 +127,16 @@ public enum RequestFormEdit: Hashable, Sendable {
     case headerValue(Int, String)
     case addHeader(name: String, value: String)
     case removeHeader(Int)
+    /// Turns query parameter `i` off: it leaves the URL and becomes a `# &name=value` line under it.
+    case disableQuery(Int)
+    /// Turns disabled parameter `i` (of `disabledQuery`) back on: appended to the query.
+    case enableQuery(Int)
+    case removeDisabledQuery(Int)
+    /// Turns header `i` off by commenting its line out (`# Name: value`), in place.
+    case disableHeader(Int)
+    /// Turns disabled header `i` (of `disabledHeaders`) back on by removing the comment marker.
+    case enableHeader(Int)
+    case removeDisabledHeader(Int)
     /// A JSON member's key or a form field's name.
     case bodyFieldName(Int, String)
     case bodyFieldValue(Int, FieldValue)
@@ -179,6 +202,24 @@ struct RequestLayout {
         var valueRange: Range<Int>
     }
 
+    /// A `# &name=value` (or `// ?name=value`) line under the URL: one or more parameters.
+    struct DisabledQuery {
+        var param: QueryParam
+        /// Parameters on the same comment line (1: the line goes when it is enabled).
+        var siblings: Int
+        /// The first parameter of the line (its separator is the line's leading `?` / `&`).
+        var isFirstOnLine: Bool
+    }
+
+    /// A `# Name: value` line among the headers.
+    struct DisabledHeader {
+        var line: Int
+        /// The comment marker and the spaces after it.
+        var marker: Range<Int>
+        var nameRange: Range<Int>
+        var valueRange: Range<Int>
+    }
+
     struct FormParam {
         var range: Range<Int>
         var nameRange: Range<Int>
@@ -206,6 +247,8 @@ struct RequestLayout {
     let lastURLLine: Int
     let query: [QueryParam]
     let headers: [HeaderLine]
+    let disabledQuery: [DisabledQuery]
+    let disabledHeaders: [DisabledHeader]
     let bodyRange: Range<Int>?
     let body: BodyLayout
 
@@ -291,6 +334,11 @@ struct RequestLayout {
             return HeaderLine(line: h.line, nameRange: lead..<nameEnd, colon: colon, valueRange: valueStart..<valueEnd)
         }
 
+        // Commented-out parameters and headers in the header section.
+        let disabled = Self.disabledLines(source, from: lastURLLine + 1, through: min(request.range.endLine, source.lineCount))
+        disabledQuery = disabled.0
+        disabledHeaders = disabled.1
+
         // Body.
         if let b = request.body {
             let range = source.offset(line: b.range.startLine)..<source.offset(line: b.range.endLine, column: b.range.endColumn)
@@ -325,6 +373,57 @@ struct RequestLayout {
         }
         flush(range.upperBound)
         return out
+    }
+
+    /// Comment words that look like `Name: value` but are not headers (`# TODO: …`).
+    static let commentWords: Set<String> = ["todo", "fixme", "note", "nb", "xxx", "hack", "see", "example", "warning", "tip", "info"]
+
+    /// The comment lines of the header section (until the first blank line) that are a
+    /// disabled parameter (`# &name=value`, `# ?name=value`) or header (`# Name: value`).
+    static func disabledLines(_ source: SourceText, from first: Int, through last: Int) -> ([DisabledQuery], [DisabledHeader]) {
+        var query: [DisabledQuery] = []
+        var headers: [DisabledHeader] = []
+        var l = first
+        while l <= last {
+            let units = source.lineUnits(l)
+            guard let lead = units.firstIndex(where: { !$0.isLineSpace }) else { break }
+            defer { l += 1 }
+            var bodyStart: Int
+            if units[lead] == 0x23 /* # */ {
+                bodyStart = lead + 1
+            } else if units[lead] == 0x2F, lead + 1 < units.endIndex, units[lead + 1] == 0x2F {
+                bodyStart = lead + 2
+            } else {
+                continue
+            }
+            while bodyStart < units.endIndex, units[bodyStart].isLineSpace { bodyStart += 1 }
+            var end = units.endIndex
+            while end > bodyStart, units[end - 1].isLineSpace { end -= 1 }
+            guard bodyStart < end else { continue }
+            if units[bodyStart] == 0x3F || units[bodyStart] == 0x26 {
+                let params = Self.params(source, in: (bodyStart + 1)..<end, line: l, leading: bodyStart, ownsLine: false)
+                    .filter { !$0.nameRange.isEmpty }
+                for (i, p) in params.enumerated() {
+                    query.append(DisabledQuery(param: p, siblings: params.count, isFirstOnLine: i == 0))
+                }
+                continue
+            }
+            guard let colon = (bodyStart..<end).first(where: { source.unit(at: $0) == 0x3A }), colon > bodyStart else { continue }
+            let nameRange = bodyStart..<colon
+            let name = source.substring(nameRange)
+            guard Self.isToken(name), !commentWords.contains(name.lowercased()) else { continue }
+            var valueStart = colon + 1
+            while valueStart < end, source.unit(at: valueStart)?.isLineSpace == true { valueStart += 1 }
+            headers.append(DisabledHeader(line: l, marker: lead..<bodyStart, nameRange: nameRange, valueRange: valueStart..<end))
+        }
+        return (query, headers)
+    }
+
+    /// An RFC 9110 field name (`tchar`s only).
+    static func isToken(_ s: String) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy { c in
+            (c.value < 128 && (CharacterSet.alphanumerics.contains(c) || "!#$%&'*+-.^_`|~".unicodeScalars.contains(c)))
+        }
     }
 
     static func bodyLayout(request: HTTPRequestDefinition, source: SourceText, range: Range<Int>) -> BodyLayout {
@@ -395,7 +494,11 @@ struct RequestLayout {
             url: s(urlRange.lowerBound..<baseEnd),
             query: query.map { .init(name: s($0.nameRange), value: $0.valueRange.map(s) ?? "") },
             headers: headers.map { .init(name: s($0.nameRange), value: s($0.valueRange)) },
-            body: formBody
+            body: formBody,
+            disabledQuery: disabledQuery.map { .init(name: s($0.param.nameRange), value: $0.param.valueRange.map(s) ?? "") },
+            disabledHeaders: disabledHeaders.map { .init(name: s($0.nameRange), value: s($0.valueRange)) },
+            headerLines: headers.map(\.line),
+            disabledHeaderLines: disabledHeaders.map(\.line)
         )
     }
 
@@ -422,14 +525,36 @@ struct RequestLayout {
             return [.insert("=" + value, at: q.nameRange.upperBound)]
 
         case .addQuery(let name, let value):
-            let param = name + "=" + value
-            guard let last = query.last else {
-                return [.insert((hasEmptyQueryMark ? "" : "?") + param, at: queryInsert)]
+            return [addQueryPatch(name + "=" + value)]
+
+        case .disableQuery(let i):
+            guard let q = query[safeIndex: i] else { throw RequestFormError.noSuchField("query parameter", i) }
+            let line = "# &" + source.substring(q.range)
+            let after = disabledQuery.last?.param.line ?? lastURLLine
+            if q.ownsLine, q.line == after {
+                return [TextPatch(range: source.offset(line: q.line)..<source.contentEnd(line: q.line), replacement: line)]
             }
-            if last.line != request.requestLineRange.startLine {
-                return [.insert(nl + source.indentation(ofLine: last.line) + "&" + param, at: source.contentEnd(line: last.line))]
-            }
-            return [.insert("&" + param, at: last.range.upperBound)]
+            return try patches(for: .removeQuery(i)) + [.insert(nl + line, at: source.contentEnd(line: after))]
+
+        case .enableQuery(let i):
+            guard let d = disabledQuery[safeIndex: i] else { throw RequestFormError.noSuchField("disabled query parameter", i) }
+            return [removeDisabled(d), addQueryPatch(source.substring(d.param.range))]
+
+        case .removeDisabledQuery(let i):
+            guard let d = disabledQuery[safeIndex: i] else { throw RequestFormError.noSuchField("disabled query parameter", i) }
+            return [removeDisabled(d)]
+
+        case .disableHeader(let i):
+            guard let h = headers[safeIndex: i] else { throw RequestFormError.noSuchField("header", i) }
+            return [.insert("# ", at: h.nameRange.lowerBound)]
+
+        case .enableHeader(let i):
+            guard let h = disabledHeaders[safeIndex: i] else { throw RequestFormError.noSuchField("disabled header", i) }
+            return [.delete(h.marker)]
+
+        case .removeDisabledHeader(let i):
+            guard let h = disabledHeaders[safeIndex: i] else { throw RequestFormError.noSuchField("disabled header", i) }
+            return [.delete(source.wholeLineRange(h.line))]
 
         case .removeQuery(let i):
             guard let q = query[safeIndex: i] else { throw RequestFormError.noSuchField("query parameter", i) }
@@ -533,6 +658,28 @@ struct RequestLayout {
         case .removeTag(let name):
             return tagLines(name).map { .delete(source.wholeLineRange($0)) }
         }
+    }
+
+    /// A new last query parameter (`name=value` as written): after the `?` of the URL, on the
+    /// request line, or as a new `&` continuation line when the query already uses them.
+    private func addQueryPatch(_ param: String) -> TextPatch {
+        guard let last = query.last else {
+            return .insert((hasEmptyQueryMark ? "" : "?") + param, at: queryInsert)
+        }
+        if last.line != request.requestLineRange.startLine {
+            return .insert(source.newline + source.indentation(ofLine: last.line) + "&" + param, at: source.contentEnd(line: last.line))
+        }
+        return .insert("&" + param, at: last.range.upperBound)
+    }
+
+    /// Removes a disabled parameter: its line when it is alone there, else its piece.
+    private func removeDisabled(_ d: DisabledQuery) -> TextPatch {
+        if d.siblings == 1 { return .delete(source.wholeLineRange(d.param.line)) }
+        if d.isFirstOnLine, let next = disabledQuery.first(where: { $0.param.line == d.param.line && $0.param.range.lowerBound > d.param.range.lowerBound }) {
+            // The line's leading `?` / `&` stays for the next parameter.
+            return .delete(d.param.range.lowerBound..<next.param.range.lowerBound)
+        }
+        return .delete((d.param.separator ?? d.param.range.lowerBound)..<d.param.range.upperBound)
     }
 
     /// Lines before the request line that are a `# @name` / `// @name` tag.

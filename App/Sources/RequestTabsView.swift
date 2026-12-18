@@ -153,29 +153,57 @@ private struct FormTab: View {
     private func params(_ form: RequestForm) -> some View {
         Section {
             ForEach(Array(form.query.enumerated()), id: \.offset) { i, q in
-                PairRow(name: q.name, value: q.value, setName: { apply(.queryName(i, $0)) },
-                        setValue: { apply(.queryValue(i, $0)) }, remove: { apply(.removeQuery(i)) })
+                PairRow(name: q.name, value: q.value, isOn: true, toggle: { apply(.disableQuery(i)) },
+                        setName: { apply(.queryName(i, $0)) }, setValue: { apply(.queryValue(i, $0)) }, remove: { apply(.removeQuery(i)) })
+            }
+            ForEach(Array(form.disabledQuery.enumerated()), id: \.offset) { i, q in
+                PairRow(name: q.name, value: q.value, isOn: false, toggle: { apply(.enableQuery(i)) },
+                        setName: { _ in }, setValue: { _ in }, remove: { apply(.removeDisabledQuery(i)) })
             }
             AddPairRow(title: "Add Parameter") { apply(.addQuery(name: $0, value: $1)) }
         } header: {
-            Text(form.query.isEmpty ? "Query parameters" : form.query.count == 1 ? "1 parameter" : "\(form.query.count) parameters")
+            Text(Self.title(form.query.count, form.disabledQuery.count, one: "parameter", many: "parameters", empty: "Query parameters"))
         } footer: {
-            Text("Kept in the URL as typed (no URL encoding), so {{variables}} stay as they are.")
+            Text("Kept in the URL as typed (no URL encoding), so {{variables}} stay as they are. A parameter turned off becomes a # &name=value comment line under the URL.")
         }
+    }
+
+    /// Enabled and disabled headers in file order.
+    private enum HeaderRow: Hashable { case on(Int), off(Int) }
+
+    private func headerRows(_ form: RequestForm) -> [HeaderRow] {
+        let on = form.headerLines.enumerated().map { (line: $0.element, row: HeaderRow.on($0.offset)) }
+        let off = form.disabledHeaderLines.enumerated().map { (line: $0.element, row: HeaderRow.off($0.offset)) }
+        return (on + off).sorted { $0.line < $1.line }.map(\.row)
     }
 
     private func headers(_ form: RequestForm) -> some View {
         Section {
-            ForEach(Array(form.headers.enumerated()), id: \.offset) { i, h in
-                PairRow(name: h.name, value: h.value, setName: { apply(.headerName(i, $0)) },
-                        setValue: { apply(.headerValue(i, $0)) }, remove: { apply(.removeHeader(i)) })
+            ForEach(headerRows(form), id: \.self) { row in
+                switch row {
+                case .on(let i):
+                    let h = form.headers[i]
+                    PairRow(name: h.name, value: h.value, isOn: true, toggle: { apply(.disableHeader(i)) },
+                            setName: { apply(.headerName(i, $0)) }, setValue: { apply(.headerValue(i, $0)) }, remove: { apply(.removeHeader(i)) })
+                case .off(let i):
+                    let h = form.disabledHeaders[i]
+                    PairRow(name: h.name, value: h.value, isOn: false, toggle: { apply(.enableHeader(i)) },
+                            setName: { _ in }, setValue: { _ in }, remove: { apply(.removeDisabledHeader(i)) })
+                }
             }
             AddPairRow(title: "Add Header", names: Self.commonHeaders) { apply(.addHeader(name: $0, value: $1)) }
         } header: {
-            Text(form.headers.isEmpty ? "Headers" : form.headers.count == 1 ? "1 header" : "\(form.headers.count) headers")
+            Text(Self.title(form.headers.count, form.disabledHeaders.count, one: "header", many: "headers", empty: "Headers"))
         } footer: {
-            Text("Added when sent, unless set here: User-Agent, Content-Length, Host and cookies from the jar.")
+            Text("A header turned off is commented out in place (# Name: value): JetBrains skips it too.")
         }
+    }
+
+    /// "3 headers · 1 off".
+    static func title(_ on: Int, _ off: Int, one: String, many: String, empty: String) -> String {
+        guard on + off > 0 else { return empty }
+        let main = on == 1 ? "1 \(one)" : "\(on) \(many)"
+        return off == 0 ? main : main + " · \(off) off"
     }
 
     @ViewBuilder
@@ -234,20 +262,33 @@ private struct FormTab: View {
     }
 }
 
-/// Name and value, each written back when editing ends; a remove button.
+/// Name and value, each written back when editing ends; a remove button. With `isOn`, a
+/// checkbox turns the row off (commented out in the `.http` text); an off row is read-only.
 private struct PairRow: View {
     let name: String
     let value: String
     var valueIsJSON = false
+    var isOn: Bool?
+    var toggle: () -> Void = {}
     let setName: (String) -> Void
     let setValue: (String) -> Void
     let remove: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            CommitTextField(title: "Name", value: name, onCommit: setName)
-                .frame(maxWidth: 200)
-            CommitTextField(title: "Value", value: value, onCommit: setValue)
+            if let isOn {
+                EnableToggle(isOn: isOn, name: name, toggle: toggle)
+            }
+            if isOn == false {
+                Text(name).frame(maxWidth: 200, alignment: .leading)
+                    .padding(.leading, 4)
+                Text(value).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 4)
+            } else {
+                CommitTextField(title: "Name", value: name, onCommit: setName)
+                    .frame(maxWidth: 200)
+                CommitTextField(title: "Value", value: value, onCommit: setValue)
+            }
             if valueIsJSON {
                 Text("{ }").font(.caption2.monospaced().weight(.bold)).foregroundStyle(.secondary)
                     .help("Written as typed (JSON)")
@@ -256,6 +297,29 @@ private struct PairRow: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Remove \(name)")
         }
+        .font(.system(.callout, design: .monospaced))
+        .lineLimit(1)
+        .foregroundStyle(isOn == false ? .secondary : .primary)
+    }
+}
+
+/// The checkbox of a parameter / header: off comments its line out in the `.http` text.
+struct EnableToggle: View {
+    let isOn: Bool
+    let name: String
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .imageScale(.medium)
+        }
+        .buttonStyle(.borderless)
+        .help(isOn ? "Turn off (comment the line out)" : "Turn on")
+        .accessibilityLabel(name)
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
     }
 }
 

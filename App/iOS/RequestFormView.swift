@@ -45,9 +45,14 @@ struct RequestFormView: View {
 
             Section {
                 ForEach(Array(form.query.enumerated()), id: \.offset) { i, q in
-                    pairRow(name: q.name, value: q.value, setName: { apply(.queryName(i, $0)) }, setValue: { apply(.queryValue(i, $0)) })
+                    pairRow(name: q.name, value: q.value, toggle: { apply(.disableQuery(i)) },
+                            setName: { apply(.queryName(i, $0)) }, setValue: { apply(.queryValue(i, $0)) })
                 }
                 .onDelete { $0.sorted(by: >).forEach { apply(.removeQuery($0)) } }
+                ForEach(Array(form.disabledQuery.enumerated()), id: \.offset) { i, q in
+                    offRow(name: q.name, value: q.value) { apply(.enableQuery(i)) }
+                }
+                .onDelete { $0.sorted(by: >).forEach { apply(.removeDisabledQuery($0)) } }
                 addButton(.query)
             } header: {
                 Text("Query")
@@ -57,9 +62,14 @@ struct RequestFormView: View {
 
             Section("Headers") {
                 ForEach(Array(form.headers.enumerated()), id: \.offset) { i, h in
-                    pairRow(name: h.name, value: h.value, setName: { apply(.headerName(i, $0)) }, setValue: { apply(.headerValue(i, $0)) })
+                    pairRow(name: h.name, value: h.value, toggle: { apply(.disableHeader(i)) },
+                            setName: { apply(.headerName(i, $0)) }, setValue: { apply(.headerValue(i, $0)) })
                 }
                 .onDelete { $0.sorted(by: >).forEach { apply(.removeHeader($0)) } }
+                ForEach(Array(form.disabledHeaders.enumerated()), id: \.offset) { i, h in
+                    offRow(name: h.name, value: h.value) { apply(.enableHeader(i)) }
+                }
+                .onDelete { $0.sorted(by: >).forEach { apply(.removeDisabledHeader($0)) } }
                 addButton(.header)
             }
 
@@ -116,7 +126,7 @@ struct RequestFormView: View {
         case .form(let fields):
             Section("Body · form") {
                 ForEach(Array(fields.enumerated()), id: \.offset) { i, f in
-                    pairRow(name: f.name, value: f.value, setName: { apply(.bodyFieldName(i, $0)) },
+                    pairRow(name: f.name, value: f.value, toggle: nil, setName: { apply(.bodyFieldName(i, $0)) },
                             setValue: { apply(.bodyFieldValue(i, .raw($0))) })
                 }
                 .onDelete { $0.sorted(by: >).forEach { apply(.removeBodyField($0)) } }
@@ -137,10 +147,26 @@ struct RequestFormView: View {
         }
     }
 
-    private func pairRow(name: String, value: String, setName: @escaping (String) -> Void, setValue: @escaping (String) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            CommitField(title: "Name", value: name, font: .caption.monospaced().weight(.semibold), onCommit: setName)
-            CommitField(title: "Value", value: value, onCommit: setValue)
+    private func pairRow(name: String, value: String, toggle: (() -> Void)?, setName: @escaping (String) -> Void,
+                         setValue: @escaping (String) -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if let toggle { EnableToggle(isOn: true, name: name, toggle: toggle) }
+            VStack(alignment: .leading, spacing: 4) {
+                CommitField(title: "Name", value: name, font: .caption.monospaced().weight(.semibold), onCommit: setName)
+                CommitField(title: "Value", value: value, onCommit: setValue)
+            }
+        }
+    }
+
+    /// A parameter / header that is turned off (a comment line in the `.http` text): read-only.
+    private func offRow(name: String, value: String, enable: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            EnableToggle(isOn: false, name: name, toggle: enable)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.caption.monospaced().weight(.semibold))
+                Text(value).font(.system(.callout, design: .monospaced)).lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
         }
     }
 

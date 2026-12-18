@@ -107,6 +107,19 @@ enum DebugHooks {
     /// expands / collapses everything, selects every operation and request, sends operations to
     /// the mock server, resizes the window and opens the tool windows. Results are logged as
     /// `TPREG` lines.
+    /// M13 screenshots: edits made as the request tabs make them.
+    static func m13Demo(_ demo: String, workspace: Workspace, file: HTTPFileDocument, request: HTTPRequestDefinition) {
+        let ref = RequestReference(fileURL: file.url, request: request)
+        switch demo {
+        case "toggles":
+            workspace.applyForm([.addQuery(name: "limit", value: "10"), .addQuery(name: "origin", value: "Uji"), .disableQuery(1),
+                                 .addHeader(name: "X-Trace", value: "{{$uuid}}"), .addHeader(name: "Prefer", value: "code=404"),
+                                 .disableHeader(2)], to: ref)
+        default:
+            break
+        }
+    }
+
     static func regressionIfRequested(_ workspace: Workspace, openWindow: @escaping (String) -> Void) async {
         guard let mode = UserDefaults.standard.string(forKey: "TeapotRegression"),
               await openFreshSamples(workspace, name: "regression", keep: mode == "keep") else { return }
@@ -133,6 +146,11 @@ enum DebugHooks {
                 }
                 if UserDefaults.standard.bool(forKey: "TeapotWholeFile") { workspace.showWholeFile = true }
                 var r = r
+                // `-TeapotM13Demo toggles`: the request edited the way the Form does it, for screenshots.
+                if let demo = UserDefaults.standard.string(forKey: "TeapotM13Demo") {
+                    m13Demo(demo, workspace: workspace, file: f, request: r)
+                    r = f.parsed.requests[safeIndex: r.index] ?? r
+                }
                 if UserDefaults.standard.bool(forKey: "TeapotAddTestDemo") {
                     // The Tests tab screenshot: one template added the way "Add Test" does, failing on purpose.
                     workspace.addTest(TestAuthoring.snippet(.jsonPathType([.index(0), .key("id")], .string)), to: r, in: f)
