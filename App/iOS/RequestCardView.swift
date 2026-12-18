@@ -43,6 +43,7 @@ struct RequestCardView: View {
                     workspace.send(ref)
                     workspace.cardTab = .response
                 }
+                ExpiredTokenChip(file: file, request: request)
                 HStack(spacing: 10) {
                     EnvironmentPicker()
                         .buttonStyle(.bordered)

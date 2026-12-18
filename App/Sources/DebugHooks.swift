@@ -120,6 +120,14 @@ enum DebugHooks {
                 let target = demo == "oauth1" ? RequestAuth.oauth1Template : RequestAuth.sigV4Template
                 workspace.applyForm(target.edits(from: form.headers, tags: request.tags), to: ref)
             }
+        case "expired":
+            // A token set by the login request's handler, expired 15 minutes ago.
+            func b64(_ s: String) -> String {
+                Data(s.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+                    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            }
+            let exp = Int(Date().timeIntervalSince1970) - 900
+            workspace.globals.set("token", .string(b64(#"{"alg":"HS256","typ":"JWT"}"#) + "." + b64(#"{"sub":"earl.grey","exp":\#(exp)}"#) + ".c2ln"))
         case "bodyform":
             if let edits = try? RequestBodyType.form.edits(text: file.text, requestIndex: request.index) {
                 workspace.applyForm(edits, to: ref)
