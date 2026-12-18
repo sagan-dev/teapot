@@ -14,10 +14,27 @@ public enum ExpiredToken {
     }
 
     public enum Fix: Hashable, Sendable {
-        /// Run `requestIndex` (its handler sets `variable`), then the request again.
-        case rerun(requestIndex: Int, name: String, variable: String)
+        /// Run `requestIndex` (its handler sets `variable`), then the request again. `method` and
+        /// `url` (as written) are shown on the chip, so it is clear what runs.
+        case rerun(requestIndex: Int, name: String, variable: String, method: String, url: String)
         /// Refresh (or sign in to) the auth profile, then send.
         case refreshProfile(String)
+
+        /// Running the producer needs a confirmation: anything but a GET or a POST that looks
+        /// like signing in (login, token, auth, session …) may change data.
+        public var needsConfirmation: Bool {
+            guard case .rerun(_, let name, _, let method, let url) = self else { return false }
+            switch method.uppercased() {
+            case "GET": return false
+            case "POST": return !Fix.looksLikeSignIn(name + " " + url)
+            default: return true
+            }
+        }
+
+        static func looksLikeSignIn(_ text: String) -> Bool {
+            let t = text.lowercased()
+            return ["login", "log-in", "log in", "signin", "sign-in", "sign in", "token", "oauth", "auth", "session"].contains { t.contains($0) }
+        }
     }
 
     public struct Finding: Hashable, Sendable {
@@ -44,29 +61,48 @@ public enum ExpiredToken {
     /// - Parameters:
     ///   - tokens: the JWTs of the resolved request (`OutgoingJWT.find`).
     ///   - lastStatus: the status of the last response to this request.
+    ///   - resolve: the current value of a variable; an expired JWT is traced to the variable that
+    ///     holds it, and only that variable's producer is offered.
     public static func check(request: HTTPRequestDefinition, in file: HTTPFile, tokens: [OutgoingJWT], lastStatus: Int?,
-                             now: Date = Date()) -> Finding? {
+                             now: Date = Date(), resolve: (String) -> String? = { _ in nil }) -> Finding? {
         let reason: Reason
+        let candidates: [String]
         if let expired = tokens.lazy.compactMap({ t -> (OutgoingJWT, Date)? in
             guard let jwt = try? JWT(t.token), case .expired = jwt.timeValidity(now: now), let at = jwt.expiresAt else { return nil }
             return (t, at)
         }).first {
             reason = .expired(location: expired.0.locationText, at: expired.1)
+            // Only the variable whose value is (or contains) the expired token.
+            candidates = tokenVariables(in: request).filter { name in
+                guard let value = resolve(name), !value.isEmpty else { return false }
+                return value.contains(expired.0.token)
+            }
         } else if lastStatus == 401, carriesCredentials(request) || !tokens.isEmpty {
             reason = .unauthorized
+            // Only what the credential headers carry.
+            candidates = credentialVariables(in: request)
         } else {
             return nil
         }
         if let profile = profileID(in: request) {
             return Finding(reason: reason, fix: .refreshProfile(profile), variable: nil)
         }
-        let names = tokenVariables(in: request)
-        for name in names {
+        for name in candidates {
             if let p = producer(of: name, in: file, for: request) {
-                return Finding(reason: reason, fix: .rerun(requestIndex: p.index, name: p.displayName, variable: name), variable: name)
+                return Finding(reason: reason, fix: .rerun(requestIndex: p.index, name: p.displayName, variable: name, method: p.method, url: p.url),
+                               variable: name)
             }
         }
-        return Finding(reason: reason, fix: nil, variable: names.first)
+        return Finding(reason: reason, fix: nil, variable: candidates.first)
+    }
+
+    /// `{{names}}` of the credential headers (Authorization, Cookie, API keys).
+    static func credentialVariables(in request: HTTPRequestDefinition) -> [String] {
+        var out: [String] = []
+        for h in request.headers where credentialHeaders.contains(h.name.lowercased()) {
+            for n in VariableResolver.variableNames(in: h.value) where !n.hasPrefix("$") && !out.contains(n) { out.append(n) }
+        }
+        return out
     }
 
     /// Header names that carry credentials.

@@ -243,6 +243,11 @@ final class Workspace {
     var rowResults: [RowKey: [Int: ExchangeResult]] = [:]
     /// The latest result of every request run in this session (the Tests tab's last run).
     var lastRuns: [RowKey: ExchangeResult] = [:]
+    /// The environment each of `lastRuns` was sent in ("" = none), so a token or a 401 from
+    /// one environment is not acted on in another (e.g. a dev login re-run against prod).
+    var lastRunEnvironments: [RowKey: String] = [:]
+    /// The last "Re-run with a fresh token" that failed (sign-in error …), shown on the chip.
+    var tokenRerunError: String?
     /// Bumped when a data file changes (bind / unbind / refresh) so previews recompute.
     var dataRevision = 0
     #if os(macOS)
@@ -884,7 +889,10 @@ final class Workspace {
         if case .request(let url, let index) = item {
             let key = RowKey(url: url, index: index)
             // A loop keeps its first failing iteration, else the latest one.
-            if result.iteration ?? 0 == 0 || lastRuns[key]?.tests.allSatisfy({ $0.passed }) != false { lastRuns[key] = result }
+            if result.iteration ?? 0 == 0 || lastRuns[key]?.tests.allSatisfy({ $0.passed }) != false {
+                lastRuns[key] = result
+                lastRunEnvironments[key] = selectedEnvironment ?? ""
+            }
         }
         if case .request(let url, let index) = item, let iteration = result.iteration {
             rowResults[RowKey(url: url, index: index), default: [:]][iteration] = result
