@@ -323,6 +323,13 @@ The principle: **left = what we send, right = what comes back**, with the two pa
     `# @aws-sigv4` (M9's signers): one `key=value` line rewritten in place (its `#` / `//` kept),
     optional keys removed when emptied, signature method and placement as menus. A directive with
     keys the tab does not know stays read-only. JetBrains sends such requests unsigned.
+    Secret keys (consumer secret, token, token secret; secret key, session token) never take a
+    literal silently: a value typed or pasted there opens *Move to secrets* (the default action):
+    the value goes to the selected environment's Keychain (or iCloud Keychain, or the private env
+    file) under an editable name and the directive gets `{{name}}`. Writing it into the `.http`
+    file is a separate, explicit button; a literal already in the file gets a warning with the same
+    move. Bearer, Basic / Digest and API key fields do not have this yet (no such mechanism
+    there before M13): candidates for the next stage.
 12. **Added when sent**, greyed under the headers: Host, User-Agent, Accept, Accept-Encoding,
     Connection, Content-Type / Content-Length for a body, the jar's cookies (values masked) and what
     `# @oauth1` / `# @aws-sigv4` / Digest add (credentials masked). Read-only; *Override* writes the

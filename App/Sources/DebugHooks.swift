@@ -115,6 +115,13 @@ enum DebugHooks {
             workspace.applyForm([.addQuery(name: "limit", value: "10"), .addQuery(name: "origin", value: "Uji"), .disableQuery(1),
                                  .addHeader(name: "X-Trace", value: "{{$uuid}}"), .addHeader(name: "Prefer", value: "code=404"),
                                  .disableHeader(2)], to: ref)
+        case "secret":
+            // SigV4 with a literal secret key in the file: the tab offers "Move to secrets".
+            if let form = RequestForm(text: file.text, requestIndex: request.index) {
+                let target = RequestAuth.awsSigV4([.init("accessKey", "AKIAIOSFODNN7EXAMPLE"), .init("secretKey", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+                                                   .init("region", "eu-central-1"), .init("service", "execute-api")])
+                workspace.applyForm(target.edits(from: form.headers, tags: request.tags), to: ref)
+            }
         case "oauth1", "sigv4":
             if let form = RequestForm(text: file.text, requestIndex: request.index) {
                 let target = demo == "oauth1" ? RequestAuth.oauth1Template : RequestAuth.sigV4Template

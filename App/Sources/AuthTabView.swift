@@ -62,6 +62,10 @@ struct AuthTab: View {
     let request: HTTPRequestDefinition
     let ref: RequestReference
     @State private var error: String?
+    /// A literal typed into a secret field, waiting for "Move to secrets" (not yet in the file).
+    @State private var secretDraft: AuthSecretDraft?
+    /// Bumped on Cancel so the field shows the file's value again.
+    @State private var fieldReset = 0
 
     var body: some View {
         let headers = RequestForm(text: file.text, requestIndex: request.index)?.headers ?? []
@@ -225,9 +229,47 @@ struct AuthTab: View {
     }
 
     /// A `key=value` of a signing directive; an optional key goes away when emptied.
+    /// A secret key never takes a literal silently: it opens the "Move to secrets" proposal.
+    @ViewBuilder
     private func tagField(_ title: String, _ key: String, _ pairs: [AuthTagPair], _ make: @escaping ([AuthTagPair]) -> RequestAuth,
                           _ headers: [RequestForm.Field], optional: Bool = false) -> some View {
-        field(title, pairs.value(key) ?? "") { set(make(pairs.setting(key, $0, removeWhenEmpty: optional)), headers) }
+        let auth = make(pairs)
+        let write = { (v: String) in set(make(pairs.setting(key, v, removeWhenEmpty: optional)), headers) }
+        if let secret = AuthSecrets.field(key, of: auth) {
+            let current = pairs.value(key) ?? ""
+            field(title, current) { v in
+                if AuthSecrets.isLiteral(v), v != current {
+                    secretDraft = workspace.authSecretDraft(secret, value: v)
+                } else {
+                    write(v)
+                }
+            }
+            .id("\(key)-\(fieldReset)")
+            if let draft = secretDraft, draft.key == key {
+                AuthSecretProposal(draft: Binding(get: { secretDraft ?? draft }, set: { secretDraft = $0 }),
+                                   move: {
+                                       error = workspace.moveAuthSecret(secretDraft ?? draft, auth: auth, headers: headers,
+                                                                        request: request, ref: ref)
+                                       if error == nil { secretDraft = nil }
+                                   },
+                                   keepInFile: { secretDraft = nil; write(draft.value) },
+                                   cancel: { secretDraft = nil; fieldReset += 1 })
+                .padding(.leading, 118)
+            } else if AuthSecrets.isLiteral(current) {
+                AuthSecretInFileNote(label: title) { secretDraft = workspace.authSecretDraft(secret, value: current) }
+                    .padding(.leading, 118)
+                #if DEBUG
+                    .task {
+                        // `-TeapotM13Demo secret`: the proposal open (screenshots).
+                        if UserDefaults.standard.string(forKey: "TeapotM13Demo") == "secret" {
+                            secretDraft = workspace.authSecretDraft(secret, value: current)
+                        }
+                    }
+                #endif
+            }
+        } else {
+            field(title, pairs.value(key) ?? "") { write($0) }
+        }
     }
 
     private func tagPicker(_ title: String, _ key: String, _ options: [String], default fallback: String, _ pairs: [AuthTagPair],
