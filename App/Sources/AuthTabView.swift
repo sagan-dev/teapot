@@ -237,7 +237,7 @@ struct AuthTab: View {
         let write = { (v: String) in set(make(pairs.setting(key, v, removeWhenEmpty: optional)), headers) }
         if let secret = AuthSecrets.field(key, of: auth) {
             let current = pairs.value(key) ?? ""
-            field(title, current) { v in
+            secretField(title, current) { v in
                 if AuthSecrets.isLiteral(v), v != current {
                     secretDraft = workspace.authSecretDraft(secret, value: v)
                 } else {
@@ -248,8 +248,7 @@ struct AuthTab: View {
             if let draft = secretDraft, draft.key == key {
                 AuthSecretProposal(draft: Binding(get: { secretDraft ?? draft }, set: { secretDraft = $0 }),
                                    move: {
-                                       error = workspace.moveAuthSecret(secretDraft ?? draft, auth: auth, headers: headers,
-                                                                        request: request, ref: ref)
+                                       error = workspace.moveAuthSecret(secretDraft ?? draft, ref: ref)
                                        if error == nil { secretDraft = nil }
                                    },
                                    keepInFile: { secretDraft = nil; write(draft.value) },
@@ -287,6 +286,13 @@ struct AuthTab: View {
             .pickerStyle(.menu)
             .fixedSize()
             Spacer()
+        }
+    }
+
+    private func secretField(_ title: String, _ value: String, commit: @escaping (String) -> Void) -> some View {
+        HStack(spacing: 10) {
+            Text(title).font(.callout).foregroundStyle(.secondary).frame(width: 108, alignment: .leading)
+            SecretCommitField(title: title, value: value, onCommit: commit)
         }
     }
 

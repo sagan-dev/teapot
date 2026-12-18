@@ -95,6 +95,22 @@ public enum GitSafety {
 public enum GitIgnore {
     public static let header = "# Secrets — never commit (added by 418 Teapot)"
 
+    /// Whether a line of `text` ignores a file called `fileName` (in any folder): the name itself,
+    /// `/name`, `**/name` or a `*` pattern matching it. A later `!` line re-including it wins.
+    public static func covers(fileName: String, in text: String) -> Bool {
+        var ignored = false
+        for raw in text.components(separatedBy: .newlines) {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            let negated = line.hasPrefix("!")
+            if negated { line.removeFirst() }
+            for prefix in ["**/", "/"] where line.hasPrefix(prefix) { line.removeFirst(prefix.count) }
+            guard !line.contains("/") else { continue }
+            if line == fileName || fnmatch(line, fileName, 0) == 0 { ignored = !negated }
+        }
+        return ignored
+    }
+
     /// The text with every pattern not already present appended (under a header comment).
     public static func appending(_ patterns: [String], to existing: String) -> String {
         let present = Set(existing.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) })

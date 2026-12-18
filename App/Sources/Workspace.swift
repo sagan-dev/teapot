@@ -47,13 +47,19 @@ final class HTTPFileDocument: Identifiable {
     func saveNow() {
         guard isDirty else { return }
         do {
-            try text.write(to: url, atomically: true, encoding: .utf8)
-            isDirty = false
-            // Other windows (iPad / iPhone Duo scenes) showing the same file pick the text up.
-            NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["url": url, "text": text])
+            try save()
         } catch {
             NSLog("Teapot: save failed for \(url.path): \(error)")
         }
+    }
+
+    /// Writes the text now; throws when the file cannot be written.
+    func save() throws {
+        saveTask?.cancel()
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        isDirty = false
+        // Other windows (iPad / iPhone Duo scenes) showing the same file pick the text up.
+        NotificationCenter.default.post(name: Self.didSave, object: self, userInfo: ["url": url, "text": text])
     }
 
     /// Posted after a document was written; `userInfo` has the `url` and the saved `text`.

@@ -12,6 +12,9 @@ struct AuthSecretDraft: Identifiable, Hashable {
     var value: String
     var name: String
     var location: EnvironmentStore.Location
+    /// With the private env file in a git folder that does not ignore it: add it to .gitignore
+    /// first (as the New API wizard does).
+    var addToGitignore = true
     var id: String { key }
 }
 
@@ -27,18 +30,54 @@ extension Workspace {
                                location: .keychain(synchronizable: false))
     }
 
-    /// Stores the value, then points the field at `{{name}}`. Returns an error message; on an
-    /// error nothing is written into the .http file.
-    func moveAuthSecret(_ draft: AuthSecretDraft, auth: RequestAuth, headers: [RequestForm.Field],
-                        request: HTTPRequestDefinition, ref: RequestReference) -> String? {
+    /// The folder is a git repository whose .gitignore does not list the private env file.
+    var privateEnvFileNotIgnored: Bool {
+        guard let folder = folderURL, FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path) else { return false }
+        let text = (try? String(contentsOf: folder.appendingPathComponent(".gitignore"), encoding: .utf8)) ?? ""
+        return !GitIgnore.covers(fileName: EnvironmentSet.privateFileName, in: text)
+    }
+
+    func ignorePrivateEnvFile() throws {
+        guard let folder = folderURL else { return }
+        let url = folder.appendingPathComponent(".gitignore")
+        let current = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let updated = GitIgnore.appending([EnvironmentSet.privateFileName], to: current)
+        if updated != current { try updated.write(to: url, atomically: true, encoding: .utf8) }
+    }
+
+    /// Moves the value into the secrets and points the field at `{{name}}`, as one transaction
+    /// (`AuthSecrets.move`): the new text is made in memory, the secret stored, the env files
+    /// and then the .http file saved. A failure anywhere puts everything back and is returned
+    /// as the error message, so success is reported only once the file is written.
+    func moveAuthSecret(_ draft: AuthSecretDraft, ref: RequestReference) -> String? {
+        guard !isTemplates else { return "Templates are read-only. Use in This Folder or Copy to Folder to change them." }
+        guard let (file, request) = card(ref) else { return "The request is no longer in the file." }
         let name = draft.name.trimmingCharacters(in: .whitespaces)
-        guard AuthSecrets.isValidName(name) else { return "“\(name)” is not a variable name" }
-        guard draft.location != .publicFile else { return "Secrets do not go into the shared env file" }
         let env = secretEnvironment
-        mutateEnvironments(env: env) { try $0.set(draft.value, name: name, env: env, location: draft.location, secrets: secrets) }
-        if let variablesError { return variablesError }
-        let target = AuthSecrets.referencing(auth, key: draft.key, name: name)
-        return applyForm(target.edits(from: headers, tags: request.tags), to: ref)
+        if draft.location == .privateFile, draft.addToGitignore, privateEnvFileNotIgnored {
+            do { try ignorePrivateEnvFile() } catch { return "Could not add \(EnvironmentSet.privateFileName) to .gitignore: \(error.localizedDescription)" }
+        }
+        var store = envStore(for: env)
+        let oldText = file.text
+        do {
+            _ = try AuthSecrets.move(value: draft.value, key: draft.key, name: name, env: env, location: draft.location,
+                                     requestIndex: request.index, in: oldText, alsoDefined: file.parsed.variables,
+                                     store: &store, secrets: secrets,
+                                     saveStore: { try envScopes.save($0) },
+                                     writeFile: { newText in
+                                         file.text = newText
+                                         do { try file.save() } catch { file.text = oldText; throw error }
+                                     })
+        } catch {
+            rebuildEnvChain()
+            refreshEnvironmentValues()
+            return String(describing: error)
+        }
+        rebuildEnvChain()
+        variablesError = nil
+        refreshEnvironmentValues()
+        configureAuth()
+        return nil
     }
 }
 
@@ -62,6 +101,18 @@ struct AuthSecretProposal: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { nameField; locationPicker; Spacer(minLength: 0) }
                 VStack(alignment: .leading, spacing: 8) { nameField; locationPicker }
+            }
+            if draft.location == .privateFile, workspace.privateEnvFileNotIgnored {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle("Add \(EnvironmentSet.privateFileName) to .gitignore", isOn: $draft.addToGitignore)
+                        .font(.callout)
+                    if !draft.addToGitignore {
+                        Label("This folder is a git repository and the private env file is not ignored: the secret could be committed.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
             HStack(spacing: 10) {
                 Button("Move to secrets", action: move)
@@ -121,5 +172,48 @@ struct AuthSecretInFileNote: View {
             Spacer(minLength: 0)
             Button("Move to secrets…", action: move).buttonStyle(.borderless).font(.caption)
         }
+    }
+}
+
+/// A secret field: dots while typing, the value shown only while the eye is held. It commits on
+/// Return or when it loses focus, never when it goes away (so Cancel does not bring the
+/// proposal back, and a half-typed secret is not written when the tab closes).
+struct SecretCommitField: View {
+    let title: String
+    let value: String
+    let onCommit: (String) -> Void
+    @State private var draft = ""
+    @State private var revealing = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Group {
+                if revealing {
+                    TextField(title, text: $draft)
+                } else {
+                    SecureField(title, text: $draft)
+                }
+            }
+            .focused($focused)
+            .onSubmit(commit)
+            .font(.system(.callout, design: .monospaced))
+            .codeInput(ascii: true)
+            .labelsHidden()
+            Image(systemName: revealing ? "eye" : "eye.slash")
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: 0, maximumDistance: 40, perform: {}, onPressingChanged: { revealing = $0 })
+                .accessibilityLabel("Show \(title) while pressed")
+                .help("Hold to show the value")
+        }
+        .onAppear { draft = value }
+        .onChange(of: value) { _, v in if !focused { draft = v } }
+        .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+    }
+
+    private func commit() {
+        guard draft != value else { return }
+        onCommit(draft)
     }
 }

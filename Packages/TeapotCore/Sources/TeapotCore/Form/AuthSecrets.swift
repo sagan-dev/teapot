@@ -68,30 +68,79 @@ public enum AuthSecrets {
         }
     }
 
-    /// Stores `value` as `name` in `env` (Keychain or private file) and returns the request's
-    /// text with `{{name}}` in its place. The value is written to the store first, so a failure
-    /// leaves the file untouched.
+    /// Stores `value` as `name` in `env` (Keychain or private file), saves the env files and the
+    /// `.http` file, and returns the request's new text with `{{name}}` in place of the value.
+    ///
+    /// One transaction: the new text is made in memory first, then the secret is stored, then
+    /// `saveStore` and `writeFile` run. If any step throws, `store` and the secret store are put
+    /// back (the item's previous value, or none) and the error is rethrown, so a failed move
+    /// never reports success and never leaves a stray secret behind.
+    /// A `name` that already holds a different value (in `env`, the shared values or `alsoDefined`,
+    /// e.g. the file's `@variables`) is refused instead of overwritten.
     public static func move(value: String, key: String, name: String, env: String, location: EnvironmentStore.Location,
-                            requestIndex: Int, in text: String, store: inout EnvironmentStore, secrets: SecretStore) throws -> String {
-        precondition(location != .publicFile, "secrets never go to the committed env file")
+                            requestIndex: Int, in text: String, alsoDefined: [String: String] = [:],
+                            store: inout EnvironmentStore, secrets: SecretStore,
+                            saveStore: (EnvironmentStore) throws -> Void = { _ in },
+                            writeFile: (String) throws -> Void = { _ in }) throws -> String {
+        guard location != .publicFile else { throw MoveError.publicFile }
         guard isValidName(name) else { throw MoveError.invalidName(name) }
         guard let form = RequestForm(text: text, requestIndex: requestIndex) else { throw MoveError.noRequest }
         let tags = HTTPFileParser().parse(text).requests[safeIndex: requestIndex]?.tags ?? [:]
         let auth = RequestAuth(headers: form.headers, tags: tags)
         guard field(key, of: auth) != nil else { throw MoveError.notASecretField(key) }
-        try store.set(value, name: name, env: env, location: location, secrets: secrets)
-        let target = referencing(auth, key: key, name: name)
-        return try RequestFormEditor.apply(target.edits(from: form.headers, tags: tags), toRequest: requestIndex, in: text)
+        let newText = try RequestFormEditor.apply(referencing(auth, key: key, name: name).edits(from: form.headers, tags: tags),
+                                                  toRequest: requestIndex, in: text)
+
+        let defined = store.variables(for: env == EnvironmentSet.sharedKey ? nil : env, secrets: secrets)
+            .merging(alsoDefined) { a, _ in a }
+        if let current = defined[name], current != value { throw MoveError.nameTaken(name) }
+        // The same value under that name already: only the reference is written.
+        let storeValue = defined[name] == nil
+
+        let before = store
+        let account = store.account(env: env, name: name)
+        let previousSecret: String?? = storeValue && location != .privateFile ? .some(try secrets.read(account: account)) : .none
+        func rollBack(savedStore: Bool) {
+            store = before
+            if savedStore { try? saveStore(before) }
+            if case .some(let previous) = previousSecret {
+                if let previous {
+                    if case .keychain(let sync) = location { try? secrets.write(previous, account: account, synchronizable: sync) }
+                } else {
+                    try? secrets.delete(account: account)
+                }
+            }
+        }
+        if storeValue {
+            do {
+                try store.set(value, name: name, env: env, location: location, secrets: secrets)
+                try saveStore(store)
+            } catch {
+                rollBack(savedStore: false)
+                throw error
+            }
+        }
+        do {
+            try writeFile(newText)
+        } catch {
+            if storeValue { rollBack(savedStore: true) }
+            throw error
+        }
+        return newText
     }
 
     public enum MoveError: Error, Equatable, CustomStringConvertible {
         case invalidName(String)
+        case nameTaken(String)
+        case publicFile
         case noRequest
         case notASecretField(String)
 
         public var description: String {
             switch self {
             case .invalidName(let n): "“\(n)” is not a variable name"
+            case .nameTaken(let n): "“\(n)” already holds another value. Pick another name (or change that variable in Variables)."
+            case .publicFile: "Secrets do not go into the shared env file"
             case .noRequest: "The request is no longer in the file"
             case .notASecretField(let k): "\(k) is not a secret field"
             }
