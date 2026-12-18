@@ -303,13 +303,39 @@ The principle: **left = what we send, right = what comes back**, with the two pa
 6. **Cookies**: what the jar of the selected environment sends to the resolved URL.
 7. iPad uses the same component. The iPhone compact layout keeps its Form.
 
-Next in M13:
-- enable / disable parameters and headers by commenting them out;
-- `{{variable}}` completion in values;
-- a body type picker (none / JSON / form / multipart / raw / GraphQL / file);
-- Auth for OAuth 1 and SigV4 directives;
-- headers that are added automatically, shown greyed;
-- an "expired token" chip before sending, with "Re-run" for tokens set by a handler.
+8. **On / off** for parameters and headers (checkbox in Params, Headers and the iPhone Form). A
+   header turned off is commented out in place (`# Name: value`). A parameter leaves the URL and
+   becomes a `# &name=value` line under it, after the `?` / `&` continuation lines, so JetBrains
+   reads a plain comment and the continuation lines stay intact; turned on again it is appended to
+   the query. Commenting a line out in the `.http` text shows it as off in the form. Comments such
+   as `# TODO: …` or `# Note: …` are not taken for headers. Off rows are read-only (turn them on to edit).
+9. **`{{variable}}` completion** in value fields (Params, Headers, Body fields, Auth, the iPhone
+   Form): after `{{` a list of the request's `request.variables` (pre-request script), file
+   `@variables`, the environment (secrets masked), `client.global` values and names a response
+   handler of the file sets, `$auth.token("profile")` and the dynamic variables. Click / tap,
+   Return or Tab inserts (closing braces already there are reused); ↑ ↓ move; Esc hides.
+10. **Body type picker**: None, JSON, Form URL-encoded, Multipart, Raw text, GraphQL, Binary file.
+    A change writes the `Content-Type` (in place, added or removed), the method (`GRAPHQL`; a GET
+    that gets a body becomes POST) and the body: JSON ↔ form fields are converted, other changes
+    start from a small template. A file body has an editable path. Multipart parts and GraphQL
+    documents are still edited in the `.http` text.
+11. **OAuth 1.0a and AWS Signature V4** in the Auth tab, as the Teapot directives `# @oauth1` and
+    `# @aws-sigv4` (M9's signers): one `key=value` line rewritten in place (its `#` / `//` kept),
+    optional keys removed when emptied, signature method and placement as menus. A directive with
+    keys the tab does not know stays read-only. JetBrains sends such requests unsigned.
+12. **Added when sent**, greyed under the headers: Host, User-Agent, Accept, Accept-Encoding,
+    Connection, Content-Type / Content-Length for a body, the jar's cookies (values masked) and what
+    `# @oauth1` / `# @aws-sigv4` / Digest add (credentials masked). Read-only; *Override* writes the
+    header into the request (not for Content-Length, Cookie and signatures). Accept-Language is not
+    listed: the system decides it.
+13. **Expired token chip** above the request tabs (and on the iPhone card): a JWT of the resolved
+    request is past its `exp`, or the last answer to the request was 401 while it carries
+    credentials. *Re-run «request»* runs the request whose response handler sets the variable
+    (`client.global.set("token", …)`, nearest above, else below) and then this one; for
+    `{{$auth.token("id")}}` it is *Refresh & Re-run* (refresh, else sign in). A token from the
+    environment only gets the hint to update it there.
+
+Screenshots of 8–13 (light and dark): [docs/screenshots/m13/](screenshots/m13/).
 
 ## Later / ideas
 
