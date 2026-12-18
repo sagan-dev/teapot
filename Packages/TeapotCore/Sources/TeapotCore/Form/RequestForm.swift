@@ -151,6 +151,8 @@ public enum RequestFormEdit: Hashable, Sendable {
     case addTag(String)
     /// The request's `# @tag` lines of that name.
     case removeTag(String)
+    /// `# @tag value`: the first line of that tag rewritten, or a new one above the request line.
+    case setTag(String, String)
 }
 
 public enum RequestFormError: Error, Equatable, CustomStringConvertible {
@@ -669,6 +671,16 @@ struct RequestLayout {
 
         case .removeTag(let name):
             return tagLines(name).map { .delete(source.wholeLineRange($0)) }
+
+        case .setTag(let name, let value):
+            let text = "@" + name + (value.isEmpty ? "" : " " + value)
+            guard let line = tagLines(name).first else {
+                return [.insert("# " + text + nl, at: source.offset(line: request.requestLineRange.startLine))]
+            }
+            let content = source.substring(source.offset(line: line)..<source.contentEnd(line: line))
+            let trimmed = content.drop(while: { $0 == " " || $0 == "\t" })
+            let marker = trimmed.hasPrefix("//") ? "// " : "# "
+            return [TextPatch(range: (source.contentEnd(line: line) - trimmed.utf16.count)..<source.contentEnd(line: line), replacement: marker + text)]
         }
     }
 

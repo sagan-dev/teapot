@@ -189,14 +189,23 @@ public enum RequestAuth: Sendable, Hashable {
     case apiKey(header: String, value: String)
     /// `Bearer {{$auth.token("id")}}` (or `$auth.idToken`): an auth profile.
     case profile(id: String)
-    /// Set up in a way the tab does not edit (encoded Basic, `# @oauth1`, `# @aws-sigv4`, …).
+    /// `# @oauth1 consumerKey=… …` (Teapot): the request is signed when sent.
+    case oauth1([AuthTagPair])
+    /// `# @aws-sigv4 accessKey=… …` (Teapot): the request is signed when sent.
+    case awsSigV4([AuthTagPair])
+    /// Set up in a way the tab does not edit (encoded Basic, several Authorization headers, …).
     case readOnly(String)
 
     public enum Kind: String, CaseIterable, Sendable, Identifiable {
         case none = "Inherit", disabled = "No auth", bearer = "Bearer", apiKey = "API key", basic = "Basic", digest = "Digest"
         case profile = "OAuth 2.0 / OpenID Connect"
+        case oauth1 = "OAuth 1.0a", awsSigV4 = "AWS Signature V4"
         public var id: String { rawValue }
     }
+
+    /// The tags of `.oauth1` and `.awsSigV4`.
+    public static let oauth1Tag = "oauth1"
+    public static let sigV4Tag = "aws-sigv4"
 
     /// The tag of `.disabled`.
     public static let noAuthTag = "no-auth"
@@ -210,6 +219,8 @@ public enum RequestAuth: Sendable, Hashable {
         case .digest: .digest
         case .apiKey: .apiKey
         case .profile: .profile
+        case .oauth1: .oauth1
+        case .awsSigV4: .awsSigV4
         case .readOnly: nil
         }
     }
@@ -219,8 +230,24 @@ public enum RequestAuth: Sendable, Hashable {
 
     /// From the form's headers and the request's `# @tags`.
     public init(headers: [RequestForm.Field], tags: [String: String] = [:]) {
-        if tags["oauth1"] != nil { self = .readOnly("OAuth 1.0a (# @oauth1)"); return }
-        if tags["aws-sigv4"] != nil { self = .readOnly("AWS Signature V4 (# @aws-sigv4)"); return }
+        if tags[Self.oauth1Tag] != nil, tags[Self.sigV4Tag] != nil {
+            self = .readOnly("both # @oauth1 and # @aws-sigv4")
+            return
+        }
+        if let tag = tags[Self.oauth1Tag] {
+            let pairs = AuthTagPair.parse(tag)
+            var unknown: [String] = []
+            _ = OAuth1Parameters(pairs: pairs.map { ($0.key, $0.value) }, unknown: &unknown)
+            self = unknown.isEmpty ? .oauth1(pairs) : .readOnly("# @oauth1 with \(unknown.joined(separator: ", "))")
+            return
+        }
+        if let tag = tags[Self.sigV4Tag] {
+            let pairs = AuthTagPair.parse(tag)
+            var unknown: [String] = []
+            _ = AWSSigV4Parameters(pairs: pairs.map { ($0.key, $0.value) }, unknown: &unknown)
+            self = unknown.isEmpty ? .awsSigV4(pairs) : .readOnly("# @aws-sigv4 with \(unknown.joined(separator: ", "))")
+            return
+        }
         let auths = headers.filter { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }
         if auths.count > 1 { self = .readOnly("more than one Authorization header"); return }
         if let a = auths.first {
@@ -264,7 +291,7 @@ public enum RequestAuth: Sendable, Hashable {
     /// The header this auth writes (nil: none).
     public var header: (name: String, value: String)? {
         switch self {
-        case .none, .disabled, .readOnly: nil
+        case .none, .disabled, .readOnly, .oauth1, .awsSigV4: nil
         case .bearer(let t): ("Authorization", "Bearer \(t)")
         case .basic(let u, let p): ("Authorization", "Basic \(u) \(p)")
         case .digest(let u, let p): ("Authorization", "Digest \(u) \(p)")
@@ -282,17 +309,46 @@ public enum RequestAuth: Sendable, Hashable {
         let current = RequestAuth(headers: headers, tags: tags)
         if case .readOnly = current { return [] }
         let hasTag = tags[Self.noAuthTag] != nil
-        let tagEdits: [RequestFormEdit] = switch (self == .disabled, hasTag) {
+        var tagEdits: [RequestFormEdit] = switch (self == .disabled, hasTag) {
         case (true, false): [.addTag(Self.noAuthTag)]
         case (false, true): [.removeTag(Self.noAuthTag)]
         default: []
         }
+        // Signing directives: written as one `# @tag key=value …` line, removed otherwise.
+        for (tag, pairs) in [(Self.oauth1Tag, signingPairs(oauth: true)), (Self.sigV4Tag, signingPairs(oauth: false))] {
+            if let pairs {
+                let value = AuthTagParser.format(pairs.map { ($0.key, $0.value) })
+                if tags[tag] != value { tagEdits.append(.setTag(tag, value)) }
+            } else if tags[tag] != nil {
+                tagEdits.append(.removeTag(tag))
+            }
+        }
         return headerEdits(from: headers, current: current) + tagEdits
     }
 
+    private func signingPairs(oauth: Bool) -> [AuthTagPair]? {
+        switch self {
+        case .oauth1(let p) where oauth: p
+        case .awsSigV4(let p) where !oauth: p
+        default: nil
+        }
+    }
+
+    /// A new OAuth 1.0a setup with `{{variables}}` to fill in.
+    public static let oauth1Template = RequestAuth.oauth1([
+        .init("consumerKey", "{{consumerKey}}"), .init("consumerSecret", "{{consumerSecret}}"),
+        .init("token", "{{oauthToken}}"), .init("tokenSecret", "{{oauthTokenSecret}}"),
+    ])
+
+    /// A new AWS Signature V4 setup with `{{variables}}` to fill in.
+    public static let sigV4Template = RequestAuth.awsSigV4([
+        .init("accessKey", "{{awsAccessKey}}"), .init("secretKey", "{{awsSecretKey}}"),
+        .init("region", "us-east-1"), .init("service", "execute-api"),
+    ])
+
     private func headerEdits(from headers: [RequestForm.Field], current: RequestAuth) -> [RequestFormEdit] {
         let currentIndex: Int? = switch current {
-        case .none, .disabled, .readOnly: nil
+        case .none, .disabled, .readOnly, .oauth1, .awsSigV4: nil
         case .apiKey(let name, _): headers.firstIndex { $0.name == name }
         default: headers.firstIndex { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }
         }
@@ -309,6 +365,51 @@ public enum RequestAuth: Sendable, Hashable {
             }
             return [.removeHeader(i), .addHeader(name: new.name, value: new.value)]
         }
+    }
+}
+
+/// One `key=value` of a `# @oauth1` / `# @aws-sigv4` line, as written (keys keep their spelling).
+public struct AuthTagPair: Hashable, Sendable {
+    public var key: String
+    public var value: String
+
+    public init(_ key: String, _ value: String) {
+        self.key = key
+        self.value = value
+    }
+
+    public static func parse(_ tag: String) -> [AuthTagPair] {
+        AuthTagParser.pairs(tag).map { AuthTagPair($0.key, $0.value) }
+    }
+
+    /// Spellings of the same parameter (`consumerKey`, `consumer_key`).
+    static let aliases: [[String]] = [
+        ["consumerkey", "consumer_key"], ["consumersecret", "consumer_secret"], ["token", "accesstoken"],
+        ["tokensecret", "token_secret"], ["signaturemethod", "signature_method", "method"], ["in", "placement"],
+        ["accesskey", "access_key", "accesskeyid"], ["secretkey", "secret_key", "secretaccesskey"],
+        ["sessiontoken", "session_token"],
+    ]
+
+    static func same(_ a: String, _ b: String) -> Bool {
+        let a = a.lowercased(), b = b.lowercased()
+        if a == b { return true }
+        return aliases.contains { $0.contains(a) && $0.contains(b) }
+    }
+}
+
+extension Array where Element == AuthTagPair {
+    /// The value of `key` (or one of its spellings).
+    public func value(_ key: String) -> String? { first { AuthTagPair.same($0.key, key) }?.value }
+
+    /// `key` set to `value` in place (or appended); an empty value removes optional keys.
+    public func setting(_ key: String, _ value: String, removeWhenEmpty: Bool = false) -> [AuthTagPair] {
+        var out = self
+        if let i = out.firstIndex(where: { AuthTagPair.same($0.key, key) }) {
+            if value.isEmpty, removeWhenEmpty { out.remove(at: i) } else { out[i].value = value }
+        } else if !(value.isEmpty && removeWhenEmpty) {
+            out.append(AuthTagPair(key, value))
+        }
+        return out
     }
 }
 

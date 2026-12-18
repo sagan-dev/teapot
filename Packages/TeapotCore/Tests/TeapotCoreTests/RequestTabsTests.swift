@@ -82,7 +82,8 @@ struct RequestTabsTests {
         #expect(RequestAuth(headers: fields([("Authorization", "Digest a b")])) == .digest(username: "a", password: "b"))
         #expect(RequestAuth(headers: fields([("X-API-Key", "{{key}}")])) == .apiKey(header: "X-API-Key", value: "{{key}}"))
         #expect(RequestAuth(headers: fields([("Authorization", #"Bearer {{$auth.token("kettle")}}"#)])) == .profile(id: "kettle"))
-        #expect(RequestAuth(headers: [], tags: ["oauth1": ""]) == .readOnly("OAuth 1.0a (# @oauth1)"))
+        #expect(RequestAuth(headers: [], tags: ["oauth1": ""]) == .oauth1([]))
+        #expect(RequestAuth(headers: [], tags: ["oauth1": "", "aws-sigv4": ""]) == .readOnly("both # @oauth1 and # @aws-sigv4"))
         #expect(RequestAuth(headers: fields([("Accept", "*/*")])) == RequestAuth.none)
     }
 
