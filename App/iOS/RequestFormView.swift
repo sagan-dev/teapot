@@ -72,6 +72,9 @@ struct RequestFormView: View {
                 .onDelete { $0.sorted(by: >).forEach { apply(.removeDisabledHeader($0)) } }
                 addButton(.header)
             }
+            if let found = workspace.card(ref) {
+                AutomaticHeadersSection(file: found.file, request: found.request) { apply(.addHeader(name: $0, value: $1)) }
+            }
 
             if let found = workspace.card(ref) {
                 BodyTypeSection(file: found.file, request: found.request) { error = workspace.applyForm($0, to: ref) }

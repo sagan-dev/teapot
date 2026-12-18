@@ -180,6 +180,7 @@ private struct FormTab: View {
         return (on + off).sorted { $0.line < $1.line }.map(\.row)
     }
 
+    @ViewBuilder
     private func headers(_ form: RequestForm) -> some View {
         Section {
             ForEach(headerRows(form), id: \.self) { row in
@@ -200,6 +201,7 @@ private struct FormTab: View {
         } footer: {
             Text("A header turned off is commented out in place (# Name: value): JetBrains skips it too.")
         }
+        AutomaticHeadersSection(file: file, request: request) { apply(.addHeader(name: $0, value: $1)) }
     }
 
     /// "3 headers · 1 off".
