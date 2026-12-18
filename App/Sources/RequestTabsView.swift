@@ -102,6 +102,7 @@ struct RequestTabContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.variableSuggestions, workspace.variableSuggestions(for: request, in: file))
     }
 }
 
@@ -287,7 +288,7 @@ private struct PairRow: View {
             } else {
                 CommitTextField(title: "Name", value: name, onCommit: setName)
                     .frame(maxWidth: 200)
-                CommitTextField(title: "Value", value: value, onCommit: setValue)
+                CommitTextField(title: "Value", value: value, completes: true, onCommit: setValue)
             }
             if valueIsJSON {
                 Text("{ }").font(.caption2.monospaced().weight(.bold)).foregroundStyle(.secondary)
@@ -330,17 +331,17 @@ private struct AddPairRow: View {
     let add: (String, String) -> Void
     @State private var name = ""
     @State private var value = ""
+    @FocusState private var valueFocused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             TextField("Name", text: $name, prompt: Text(title))
                 .font(.system(.callout, design: .monospaced))
                 .codeInput(ascii: true)
                 .frame(maxWidth: 200)
-            TextField("Value", text: $value)
+            VariableTextField(title: "Value", text: $value, focused: $valueFocused, onSubmit: commit)
                 .font(.system(.callout, design: .monospaced))
                 .codeInput(ascii: true)
-                .onSubmit(commit)
             if !names.isEmpty {
                 Menu {
                     ForEach(names, id: \.self) { n in Button(n) { name = n } }
@@ -368,25 +369,36 @@ private struct AddPairRow: View {
     }
 }
 
-/// A text field that writes its value when editing ends (Return or focus moves away).
+/// A text field that writes its value when editing ends (Return or focus moves away). With
+/// `completes`, an open `{{` lists the request's variables (`variableSuggestions`).
 struct CommitTextField: View {
     let title: String
     let value: String
+    var completes = false
     let onCommit: (String) -> Void
     @State private var draft = ""
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(title, text: $draft)
+        field
             .font(.system(.callout, design: .monospaced))
             .codeInput(ascii: true)
             .labelsHidden()
-            .focused($focused)
             .onAppear { draft = value }
             .onChange(of: value) { _, v in if !focused { draft = v } }
             .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
-            .onSubmit(commit)
             .onDisappear { commit() }
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        if completes {
+            VariableTextField(title: title, text: $draft, focused: $focused, onSubmit: commit)
+        } else {
+            TextField(title, text: $draft)
+                .focused($focused)
+                .onSubmit(commit)
+        }
     }
 
     private func commit() {

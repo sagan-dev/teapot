@@ -21,13 +21,13 @@ struct RequestFormView: View {
 
     var body: some View {
         if let found = workspace.card(ref), let form = RequestForm(text: found.file.text, requestIndex: found.request.index) {
-            content(form)
+            content(form, suggestions: workspace.variableSuggestions(for: found.request, in: found.file))
         } else {
             ContentUnavailableView("No form", systemImage: "list.bullet.rectangle")
         }
     }
 
-    private func content(_ form: RequestForm) -> some View {
+    private func content(_ form: RequestForm, suggestions: [VariableCompletion.Item]) -> some View {
         Form {
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
@@ -40,7 +40,7 @@ struct RequestFormView: View {
                 } else {
                     LabeledContent("Method", value: form.method)
                 }
-                CommitField(title: "URL", value: form.url) { apply(.url($0)) }
+                CommitField(title: "URL", value: form.url, completes: true) { apply(.url($0)) }
             }
 
             Section {
@@ -76,6 +76,7 @@ struct RequestFormView: View {
             bodySection(form.body)
         }
         .restoresScroll(key: "form-\(ref.fileURL.path)-\(ref.index)")
+        .environment(\.variableSuggestions, suggestions)
         .alert("Add \(adding?.rawValue ?? "")", isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
             TextField("Name", text: $newName)
                 .textInputAutocapitalization(.never)
@@ -111,7 +112,7 @@ struct RequestFormView: View {
                                     .background(.quaternary, in: .capsule)
                             }
                         }
-                        CommitField(title: "Value", value: f.stringValue ?? f.rawValue) { text in
+                        CommitField(title: "Value", value: f.stringValue ?? f.rawValue, completes: true) { text in
                             apply(.bodyFieldValue(i, f.stringValue != nil ? .string(text) : .raw(text.isEmpty ? "null" : text)))
                         }
                     }
@@ -153,7 +154,7 @@ struct RequestFormView: View {
             if let toggle { EnableToggle(isOn: true, name: name, toggle: toggle) }
             VStack(alignment: .leading, spacing: 4) {
                 CommitField(title: "Name", value: name, font: .caption.monospaced().weight(.semibold), onCommit: setName)
-                CommitField(title: "Value", value: value, onCommit: setValue)
+                CommitField(title: "Value", value: value, completes: true, onCommit: setValue)
             }
         }
     }
@@ -205,21 +206,32 @@ struct CommitField: View {
     let title: String
     let value: String
     var font: Font = .system(.callout, design: .monospaced)
+    /// `{{variable}}` completion (value fields).
+    var completes = false
     let onCommit: (String) -> Void
     @State private var draft = ""
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(title, text: $draft)
+        field
             .font(font)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .focused($focused)
             .onAppear { draft = value }
             .onChange(of: value) { _, v in if !focused { draft = v } }
             .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
-            .onSubmit(commit)
             .onDisappear { commit() }
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        if completes {
+            VariableTextField(title: title, text: $draft, focused: $focused, onSubmit: commit)
+        } else {
+            TextField(title, text: $draft)
+                .focused($focused)
+                .onSubmit(commit)
+        }
     }
 
     private func commit() {

@@ -198,7 +198,7 @@ struct AuthTab: View {
     private func field(_ title: String, _ value: String, commit: @escaping (String) -> Void) -> some View {
         HStack(spacing: 10) {
             Text(title).font(.callout).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
-            CommitTextField(title: title, value: value, onCommit: commit)
+            CommitTextField(title: title, value: value, completes: title != "Header", onCommit: commit)
         }
     }
 
