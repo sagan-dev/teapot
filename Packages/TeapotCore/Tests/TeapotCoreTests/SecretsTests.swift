@@ -286,4 +286,25 @@ struct RealKeychainTests {
         #expect(try store.read(account: account) == nil)
         try store.delete(account: account) // deleting twice is fine
     }
+
+    /// Local → iCloud → local under a test service. Without iCloud Keychain (an unsigned build,
+    /// no keychain access group) the switch is refused and the local value must survive.
+    @Test func switchingLocalAndICloudKeepsAValue() throws {
+        let store = KeychainSecretStore(service: "dev.sagan.teapot.tests")
+        let account = "unit-\(UUID().uuidString)/dev/switch"
+        defer { try? store.delete(account: account) }
+        do {
+            try store.write("v1", account: account, synchronizable: false)
+        } catch let SecretStoreError.keychain(status, _) where status == errSecInteractionNotAllowed || status == errSecNotAvailable {
+            return
+        }
+        do {
+            try store.write("v2", account: account, synchronizable: true)
+            #expect(try store.read(account: account) == "v2")
+            try store.write("v3", account: account, synchronizable: false)
+            #expect(try store.read(account: account) == "v3")
+        } catch {
+            #expect(try store.read(account: account) == "v1")
+        }
+    }
 }

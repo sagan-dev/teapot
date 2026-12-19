@@ -79,17 +79,40 @@ public struct KeychainSecretStore: SecretStore {
         }
     }
 
+    /// Updates the item in place when one of the same kind (local / iCloud) exists, so a failure
+    /// keeps the old value. Otherwise the new item is added first and the other kind's item is
+    /// deleted only after that succeeded.
     public func write(_ value: String, account: String, synchronizable: Bool) throws {
-        try delete(account: account)
-        var query = baseQuery(account: account)
-        query[kSecValueData as String] = Data(value.utf8)
-        query[kSecAttrLabel as String] = "418 Teapot — \(account)"
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        var match = baseQuery(account: account)
+        match[kSecAttrSynchronizable as String] = synchronizable ? kCFBooleanTrue : kCFBooleanFalse
+        if synchronizable { match[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue }
+        let updated = SecItemUpdate(match as CFDictionary, [kSecValueData as String: Data(value.utf8)] as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw SecretStoreError.keychain(updated, "write") }
+
+        var add = baseQuery(account: account)
+        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecAttrLabel as String] = "418 Teapot — \(account)"
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         if synchronizable {
-            query[kSecAttrSynchronizable as String] = kCFBooleanTrue
-            query[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue
+            add[kSecAttrSynchronizable as String] = kCFBooleanTrue
+            add[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue
         }
-        let status = SecItemAdd(query as CFDictionary, nil)
+        var status = SecItemAdd(add as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            // The other kind's item clashes: replace it, and put it back if the add still fails.
+            let previous = try read(account: account)
+            try delete(account: account)
+            status = SecItemAdd(add as CFDictionary, nil)
+            if status != errSecSuccess, let previous {
+                try? write(previous, account: account, synchronizable: !synchronizable)
+            }
+        } else if status == errSecSuccess {
+            var other = baseQuery(account: account)
+            other[kSecAttrSynchronizable as String] = synchronizable ? kCFBooleanFalse : kCFBooleanTrue
+            if !synchronizable { other[kSecUseDataProtectionKeychain as String] = kCFBooleanTrue }
+            _ = SecItemDelete(other as CFDictionary)
+        }
         guard status == errSecSuccess else { throw SecretStoreError.keychain(status, "write") }
     }
 

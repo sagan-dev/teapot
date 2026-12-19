@@ -62,6 +62,10 @@ struct AuthTab: View {
     let request: HTTPRequestDefinition
     let ref: RequestReference
     @State private var error: String?
+    /// A literal typed into a secret field, waiting for "Move to secrets" (not yet in the file).
+    @State private var secretDraft: AuthSecretDraft?
+    /// Bumped on Cancel so the field shows the file's value again.
+    @State private var fieldReset = 0
 
     var body: some View {
         let headers = RequestForm(text: file.text, requestIndex: request.index)?.headers ?? []
@@ -73,6 +77,9 @@ struct AuthTab: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
                 }
                 typeRow(auth, headers, match: match)
+                #if DEBUG
+                    .onChange(of: secretDraft, initial: true) { _, d in DebugProbe.secretProposal = d?.key }
+                #endif
                 schemeCard(auth, headers, match: match)
                 if let match {
                     OperationSecuritySection(match: match, auth: auth,
@@ -106,6 +113,7 @@ struct AuthTab: View {
             }
             Spacer(minLength: 12)
             ViewThatFits(in: .horizontal) {
+                Text("No auth · Bearer · API key · Basic · Digest · OAuth 1.0a · OAuth 2.0 · OpenID Connect · AWS SigV4")
                 Text("No auth · Bearer · API key · Basic · OAuth 2.0 · OpenID Connect")
                 Text("")
             }
@@ -134,6 +142,12 @@ struct AuthTab: View {
         case .profile:
             if case .profile = current { return current }
             return .profile(id: workspace.authStatuses.first?.id ?? "default")
+        case .oauth1:
+            if case .oauth1 = current { return current }
+            return RequestAuth.oauth1Template
+        case .awsSigV4:
+            if case .awsSigV4 = current { return current }
+            return RequestAuth.sigV4Template
         }
     }
 
@@ -192,13 +206,104 @@ struct AuthTab: View {
                 field("Value", v) { set(.apiKey(header: h, value: $0), headers) }
                 SentAs(auth: auth)
             }
+        case .oauth1(let p):
+            AuthCard(title: "OAuth 1.0a", subtitle: "# @oauth1 (Teapot): signed when sent. JetBrains sends the request unsigned.") {
+                let make = { (q: [AuthTagPair]) in RequestAuth.oauth1(q) }
+                tagField("Consumer key", "consumerKey", p, make, headers)
+                tagField("Consumer secret", "consumerSecret", p, make, headers)
+                tagField("Token", "token", p, make, headers, optional: true)
+                tagField("Token secret", "tokenSecret", p, make, headers, optional: true)
+                tagPicker("Signature", "signatureMethod", OAuth1Signer.supportedMethods, default: "HMAC-SHA1", p, make, headers)
+                tagPicker("Add to", "in", ["header", "query", "body"], default: "header", p, make, headers)
+                tagField("Realm", "realm", p, make, headers, optional: true)
+                SentAs(auth: auth)
+            }
+        case .awsSigV4(let p):
+            AuthCard(title: "AWS Signature V4", subtitle: "# @aws-sigv4 (Teapot): signed when sent. JetBrains sends the request unsigned.") {
+                let make = { (q: [AuthTagPair]) in RequestAuth.awsSigV4(q) }
+                tagField("Access key", "accessKey", p, make, headers)
+                tagField("Secret key", "secretKey", p, make, headers)
+                tagField("Region", "region", p, make, headers)
+                tagField("Service", "service", p, make, headers)
+                tagField("Session token", "sessionToken", p, make, headers, optional: true)
+                SentAs(auth: auth)
+            }
+        }
+    }
+
+    /// A `key=value` of a signing directive; an optional key goes away when emptied.
+    /// A secret key never takes a literal silently: it opens the "Move to secrets" proposal.
+    @ViewBuilder
+    private func tagField(_ title: String, _ key: String, _ pairs: [AuthTagPair], _ make: @escaping ([AuthTagPair]) -> RequestAuth,
+                          _ headers: [RequestForm.Field], optional: Bool = false) -> some View {
+        let auth = make(pairs)
+        let write = { (v: String) in set(make(pairs.setting(key, v, removeWhenEmpty: optional)), headers) }
+        if let secret = AuthSecrets.field(key, of: auth) {
+            let current = pairs.value(key) ?? ""
+            secretField(title, current) { v in
+                if AuthSecrets.isLiteral(v), v != current {
+                    secretDraft = workspace.authSecretDraft(secret, value: v)
+                } else {
+                    write(v)
+                }
+            }
+            .id("\(key)-\(fieldReset)")
+            if let draft = secretDraft, draft.key == key {
+                AuthSecretProposal(draft: Binding(get: { secretDraft ?? draft }, set: { secretDraft = $0 }),
+                                   move: {
+                                       let outcome = workspace.moveAuthSecret(secretDraft ?? draft, ref: ref)
+                                       error = outcome.error ?? outcome.warning
+                                       if outcome.error == nil { secretDraft = nil }
+                                   },
+                                   keepInFile: { secretDraft = nil; write(draft.value) },
+                                   cancel: { secretDraft = nil; fieldReset += 1 })
+                .padding(.leading, 118)
+            } else if AuthSecrets.isLiteral(current) {
+                AuthSecretInFileNote(label: title) { secretDraft = workspace.authSecretDraft(secret, value: current) }
+                    .padding(.leading, 118)
+                #if DEBUG
+                    .task {
+                        // `-TeapotM13Demo secret`: the proposal open (screenshots).
+                        if UserDefaults.standard.string(forKey: "TeapotM13Demo") == "secret" {
+                            secretDraft = workspace.authSecretDraft(secret, value: current)
+                        }
+                    }
+                #endif
+            }
+        } else {
+            field(title, pairs.value(key) ?? "") { write($0) }
+        }
+    }
+
+    private func tagPicker(_ title: String, _ key: String, _ options: [String], default fallback: String, _ pairs: [AuthTagPair],
+                           _ make: @escaping ([AuthTagPair]) -> RequestAuth, _ headers: [RequestForm.Field]) -> some View {
+        let current = pairs.value(key) ?? fallback
+        return HStack(spacing: 10) {
+            Text(title).font(.callout).foregroundStyle(.secondary).frame(width: 108, alignment: .leading)
+            Picker(title, selection: Binding(get: { options.first { $0.caseInsensitiveCompare(current) == .orderedSame } ?? current },
+                                             set: { set(make(pairs.setting(key, $0 == fallback && pairs.value(key) == nil ? "" : $0,
+                                                                           removeWhenEmpty: true)), headers) })) {
+                ForEach(Array(Set(options + [current])).sorted { (options.firstIndex(of: $0) ?? 99) < (options.firstIndex(of: $1) ?? 99) },
+                        id: \.self) { Text($0).tag($0) }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            Spacer()
+        }
+    }
+
+    private func secretField(_ title: String, _ value: String, commit: @escaping (String) -> Void) -> some View {
+        HStack(spacing: 10) {
+            Text(title).font(.callout).foregroundStyle(.secondary).frame(width: 108, alignment: .leading)
+            SecretCommitField(title: title, value: value, onCommit: commit)
         }
     }
 
     private func field(_ title: String, _ value: String, commit: @escaping (String) -> Void) -> some View {
         HStack(spacing: 10) {
-            Text(title).font(.callout).foregroundStyle(.secondary).frame(width: 74, alignment: .leading)
-            CommitTextField(title: title, value: value, onCommit: commit)
+            Text(title).font(.callout).foregroundStyle(.secondary).frame(width: 108, alignment: .leading)
+            CommitTextField(title: title, value: value, completes: title != "Header", onCommit: commit)
         }
     }
 

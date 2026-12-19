@@ -21,13 +21,13 @@ struct RequestFormView: View {
 
     var body: some View {
         if let found = workspace.card(ref), let form = RequestForm(text: found.file.text, requestIndex: found.request.index) {
-            content(form)
+            content(form, suggestions: workspace.variableSuggestions(for: found.request, in: found.file))
         } else {
             ContentUnavailableView("No form", systemImage: "list.bullet.rectangle")
         }
     }
 
-    private func content(_ form: RequestForm) -> some View {
+    private func content(_ form: RequestForm, suggestions: [VariableCompletion.Item]) -> some View {
         Form {
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
@@ -40,14 +40,19 @@ struct RequestFormView: View {
                 } else {
                     LabeledContent("Method", value: form.method)
                 }
-                CommitField(title: "URL", value: form.url) { apply(.url($0)) }
+                CommitField(title: "URL", value: form.url, completes: true) { apply(.url($0)) }
             }
 
             Section {
                 ForEach(Array(form.query.enumerated()), id: \.offset) { i, q in
-                    pairRow(name: q.name, value: q.value, setName: { apply(.queryName(i, $0)) }, setValue: { apply(.queryValue(i, $0)) })
+                    pairRow(name: q.name, value: q.value, toggle: { apply(.disableQuery(i)) },
+                            setName: { apply(.queryName(i, $0)) }, setValue: { apply(.queryValue(i, $0)) })
                 }
                 .onDelete { $0.sorted(by: >).forEach { apply(.removeQuery($0)) } }
+                ForEach(Array(form.disabledQuery.enumerated()), id: \.offset) { i, q in
+                    offRow(name: q.name, value: q.value) { apply(.enableQuery(i)) }
+                }
+                .onDelete { $0.sorted(by: >).forEach { apply(.removeDisabledQuery($0)) } }
                 addButton(.query)
             } header: {
                 Text("Query")
@@ -57,15 +62,27 @@ struct RequestFormView: View {
 
             Section("Headers") {
                 ForEach(Array(form.headers.enumerated()), id: \.offset) { i, h in
-                    pairRow(name: h.name, value: h.value, setName: { apply(.headerName(i, $0)) }, setValue: { apply(.headerValue(i, $0)) })
+                    pairRow(name: h.name, value: h.value, toggle: { apply(.disableHeader(i)) },
+                            setName: { apply(.headerName(i, $0)) }, setValue: { apply(.headerValue(i, $0)) })
                 }
                 .onDelete { $0.sorted(by: >).forEach { apply(.removeHeader($0)) } }
+                ForEach(Array(form.disabledHeaders.enumerated()), id: \.offset) { i, h in
+                    offRow(name: h.name, value: h.value) { apply(.enableHeader(i)) }
+                }
+                .onDelete { $0.sorted(by: >).forEach { apply(.removeDisabledHeader($0)) } }
                 addButton(.header)
             }
+            if let found = workspace.card(ref) {
+                AutomaticHeadersSection(file: found.file, request: found.request) { apply(.addHeader(name: $0, value: $1)) }
+            }
 
+            if let found = workspace.card(ref) {
+                BodyTypeSection(file: found.file, request: found.request) { error = workspace.applyForm($0, to: ref) }
+            }
             bodySection(form.body)
         }
         .restoresScroll(key: "form-\(ref.fileURL.path)-\(ref.index)")
+        .environment(\.variableSuggestions, suggestions)
         .alert("Add \(adding?.rawValue ?? "")", isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
             TextField("Name", text: $newName)
                 .textInputAutocapitalization(.never)
@@ -101,7 +118,7 @@ struct RequestFormView: View {
                                     .background(.quaternary, in: .capsule)
                             }
                         }
-                        CommitField(title: "Value", value: f.stringValue ?? f.rawValue) { text in
+                        CommitField(title: "Value", value: f.stringValue ?? f.rawValue, completes: true) { text in
                             apply(.bodyFieldValue(i, f.stringValue != nil ? .string(text) : .raw(text.isEmpty ? "null" : text)))
                         }
                     }
@@ -116,7 +133,7 @@ struct RequestFormView: View {
         case .form(let fields):
             Section("Body · form") {
                 ForEach(Array(fields.enumerated()), id: \.offset) { i, f in
-                    pairRow(name: f.name, value: f.value, setName: { apply(.bodyFieldName(i, $0)) },
+                    pairRow(name: f.name, value: f.value, toggle: nil, setName: { apply(.bodyFieldName(i, $0)) },
                             setValue: { apply(.bodyFieldValue(i, .raw($0))) })
                 }
                 .onDelete { $0.sorted(by: >).forEach { apply(.removeBodyField($0)) } }
@@ -137,10 +154,26 @@ struct RequestFormView: View {
         }
     }
 
-    private func pairRow(name: String, value: String, setName: @escaping (String) -> Void, setValue: @escaping (String) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            CommitField(title: "Name", value: name, font: .caption.monospaced().weight(.semibold), onCommit: setName)
-            CommitField(title: "Value", value: value, onCommit: setValue)
+    private func pairRow(name: String, value: String, toggle: (() -> Void)?, setName: @escaping (String) -> Void,
+                         setValue: @escaping (String) -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if let toggle { EnableToggle(isOn: true, name: name, toggle: toggle) }
+            VStack(alignment: .leading, spacing: 4) {
+                CommitField(title: "Name", value: name, font: .caption.monospaced().weight(.semibold), onCommit: setName)
+                CommitField(title: "Value", value: value, completes: true, onCommit: setValue)
+            }
+        }
+    }
+
+    /// A parameter / header that is turned off (a comment line in the `.http` text): read-only.
+    private func offRow(name: String, value: String, enable: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            EnableToggle(isOn: false, name: name, toggle: enable)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.caption.monospaced().weight(.semibold))
+                Text(value).font(.system(.callout, design: .monospaced)).lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -179,21 +212,32 @@ struct CommitField: View {
     let title: String
     let value: String
     var font: Font = .system(.callout, design: .monospaced)
+    /// `{{variable}}` completion (value fields).
+    var completes = false
     let onCommit: (String) -> Void
     @State private var draft = ""
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(title, text: $draft)
+        field
             .font(font)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .focused($focused)
             .onAppear { draft = value }
             .onChange(of: value) { _, v in if !focused { draft = v } }
             .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
-            .onSubmit(commit)
             .onDisappear { commit() }
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        if completes {
+            VariableTextField(title: title, text: $draft, focused: $focused, onSubmit: commit)
+        } else {
+            TextField(title, text: $draft)
+                .focused($focused)
+                .onSubmit(commit)
+        }
     }
 
     private func commit() {

@@ -303,13 +303,93 @@ The principle: **left = what we send, right = what comes back**, with the two pa
 6. **Cookies**: what the jar of the selected environment sends to the resolved URL.
 7. iPad uses the same component. The iPhone compact layout keeps its Form.
 
-Next in M13:
-- enable / disable parameters and headers by commenting them out;
-- `{{variable}}` completion in values;
-- a body type picker (none / JSON / form / multipart / raw / GraphQL / file);
-- Auth for OAuth 1 and SigV4 directives;
-- headers that are added automatically, shown greyed;
-- an "expired token" chip before sending, with "Re-run" for tokens set by a handler.
+8. **On / off** for parameters and headers (checkbox in Params, Headers and the iPhone Form). A
+   header turned off is commented out in place (`# Name: value`). A parameter leaves the URL and
+   becomes a `# &name=value` line under it, after the `?` / `&` continuation lines, so JetBrains
+   reads a plain comment and the continuation lines stay intact; turned on again it is appended to
+   the query. Commenting a line out in the `.http` text shows it as off in the form. Comments such
+   as `# TODO: …` or `# Note: …` are not taken for headers. Off rows are read-only (turn them on to edit).
+9. **`{{variable}}` completion** in value fields (Params, Headers, Body fields, Auth, the iPhone
+   Form): after `{{` a list of the request's `request.variables` (pre-request script), file
+   `@variables`, the environment (secrets masked), `client.global` values and names a response
+   handler of the file sets, `$auth.token("profile")` and the dynamic variables. Click / tap,
+   Return or Tab inserts (closing braces already there are reused); ↑ ↓ move; Esc hides.
+10. **Body type picker**: None, JSON, Form URL-encoded, Multipart, Raw text, GraphQL, Binary file.
+    A change writes the `Content-Type` (in place, added or removed), the method (`GRAPHQL`; a GET
+    that gets a body becomes POST, with a note) and the body. JSON ↔ form is converted only when
+    it comes back the same: percent-encoding both ways (`+` is a space, `{{variables}}` as
+    written), numbers only as JSON writes them (`00123`, `+48`, `nan` stay strings), strings stay
+    strings and variables stay quoted. Nested values, a top-level array, duplicate keys, a string
+    that would come back as a number or `true`, or an unquoted `{{var}}` refuse the conversion
+    with the reason. Other changes start from a small template; dropping a body asks first.
+    A file body has an editable path. Multipart parts and GraphQL documents are still edited in
+    the `.http` text.
+11. **OAuth 1.0a and AWS Signature V4** in the Auth tab, as the Teapot directives `# @oauth1` and
+    `# @aws-sigv4` (M9's signers): one `key=value` line rewritten in place (its `#` / `//` kept),
+    optional keys removed when emptied, signature method and placement as menus. A directive with
+    keys the tab does not know stays read-only. JetBrains sends such requests unsigned.
+    Secret keys (consumer secret, token, token secret; secret key, session token) are secure
+    fields (hold the eye to see the value) and never take a literal silently: a value typed or
+    pasted there opens *Move to secrets* (the default action): the value goes to the selected
+    environment's Keychain (or iCloud Keychain, or the private env file) under an editable name
+    and the directive gets `{{name}}`. One transaction (`AuthSecrets.move`): text made in memory,
+    secret stored, env files saved, `.http` saved; any failure puts the secret store, the env
+    files and the text back. A name that already holds another value (environment, shared
+    values, the file's `@variables`) is refused, never overwritten. The Keychain item is updated
+    in place, so a failed write keeps the old value. The private env file in a git folder that
+    does not ignore it is added to `.gitignore` (as the New API wizard does), or a warning says
+    the secret could be committed. Writing it into the `.http` file is a separate, explicit
+    button; a literal already in the file gets a warning with the same move.
+12. **Added when sent**, greyed under the headers: Host, User-Agent, Accept, Accept-Encoding,
+    Connection, Content-Type / Content-Length for a body, the jar's cookies (values masked) and what
+    `# @oauth1` / `# @aws-sigv4` / Digest add (credentials masked). Read-only; *Override* writes the
+    header into the request (not for Content-Length, Cookie and signatures). Accept-Language is not
+    listed: the system decides it.
+13. **Expired token chip** above the request tabs (and on the iPhone card): a JWT of the resolved
+    request is past its `exp`, or the last answer to the request was 401 while it carries
+    credentials. *Re-run POST /login* runs the request whose response handler sets the variable
+    (`client.global.set("token", …)`, nearest above, else below) and then this one; only the
+    variable that holds the expired JWT counts (for a 401, those in the credential headers).
+    Anything but a GET or a POST that looks like signing in asks first. A 401 or a token from a
+    run in another environment shows no chip (no dev login re-run against prod). For
+    `{{$auth.token("id")}}` it is *Refresh & Re-run* (refresh, else sign in; a failure is shown).
+    A token from the environment only gets the hint to update it there.
+
+Open after M13 (from the reviews):
+- **Signing directives (U4).** Each edit of an OAuth 1.0a / SigV4 field rewrites the whole
+  `# @oauth1 …` / `# @aws-sigv4 …` line through `AuthTagParser.format` (spacing and quoting
+  normalised, e.g. `{{$random.integer(1, 9)}}` gets quotes): keep the line's own spelling for
+  the pairs that did not change. Done in M13: same pairs written differently are not rewritten;
+  OAuth 1.0a → Bearer takes the existing Authorization header over (no second header); Bearer →
+  OAuth 1.0a comments the header out instead of deleting it (switching back adds a new header
+  above the comment: re-enabling it would be nicer).
+- **`AuthSecrets.move`.** A failed rollback (`try?`) is silent: report it as an error. When
+  `envScopes.save` writes one of two env files and then fails, the rollback does not save the
+  first one again.
+- **`.gitignore`.** The entry added before the move is not removed when the move fails
+  (harmless). Detection needs `.git` in the opened folder: look for it up the tree, so a
+  sub-folder of a repository is warned about too. Patterns with a `/` in the middle are skipped.
+- **`KeychainSecretStore`.** The `errSecDuplicateItem` path deletes both kinds
+  (`SynchronizableAny`) but restores only one when both existed. Local items use
+  `AfterFirstUnlock`; `synchronizable: false` should be `…AfterFirstUnlockThisDeviceOnly`.
+  iCloud Keychain needs the signed app (data protection keychain); the unsigned Debug build
+  refuses it, so local ↔ iCloud was checked only as "a refused switch keeps the local value".
+- **form → JSON.** A form value `5` comes back as the number 5 (form values have no types;
+  JSON → form refuses the string "5" so a round trip never changes it).
+- **Expired token chip.** `tokenRerunError` belongs to the workspace, so an old error can show
+  on another request's chip: tie it to the request. `RowKey` is the request's position in the
+  file, so after reordering a 401 can move to another request: key by name or content.
+- **Added when sent.** Builds and signs the request on every redraw (Keychain reads, `< ./big.bin`):
+  cache per text + environment, or debounce. Of the signing headers only `Authorization` and
+  `X-Amz-Security-Token` are masked.
+- **`{{` completion.** Masks Keychain values, the private env file and names that look secret;
+  globals set by handlers (e.g. `sessionCookie`) and `@variables` show up to 40 characters.
+- **Disabled headers.** `# https://x` or `# Remember: …` in the header section can read as an
+  off header: limit to known header names, or require no `//` after the colon.
+- **Move to secrets** for Bearer tokens, Basic / Digest passwords and API keys (the same
+  `AuthSecrets` core).
+
+Screenshots of 8–13 (light and dark): [docs/screenshots/m13/](screenshots/m13/).
 
 ## Later / ideas
 

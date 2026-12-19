@@ -102,6 +102,7 @@ struct RequestTabContent: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.variableSuggestions, workspace.variableSuggestions(for: request, in: file))
     }
 }
 
@@ -141,7 +142,9 @@ private struct FormTab: View {
                 switch tab {
                 case .params: params(form)
                 case .headers: headers(form)
-                default: bodySection(form.body)
+                default:
+                    BodyTypeSection(file: file, request: request, apply: applyAll)
+                    bodySection(form.body)
                 }
             }
             .formStyle(.grouped)
@@ -153,29 +156,59 @@ private struct FormTab: View {
     private func params(_ form: RequestForm) -> some View {
         Section {
             ForEach(Array(form.query.enumerated()), id: \.offset) { i, q in
-                PairRow(name: q.name, value: q.value, setName: { apply(.queryName(i, $0)) },
-                        setValue: { apply(.queryValue(i, $0)) }, remove: { apply(.removeQuery(i)) })
+                PairRow(name: q.name, value: q.value, isOn: true, toggle: { apply(.disableQuery(i)) },
+                        setName: { apply(.queryName(i, $0)) }, setValue: { apply(.queryValue(i, $0)) }, remove: { apply(.removeQuery(i)) })
+            }
+            ForEach(Array(form.disabledQuery.enumerated()), id: \.offset) { i, q in
+                PairRow(name: q.name, value: q.value, isOn: false, toggle: { apply(.enableQuery(i)) },
+                        setName: { _ in }, setValue: { _ in }, remove: { apply(.removeDisabledQuery(i)) })
             }
             AddPairRow(title: "Add Parameter") { apply(.addQuery(name: $0, value: $1)) }
         } header: {
-            Text(form.query.isEmpty ? "Query parameters" : form.query.count == 1 ? "1 parameter" : "\(form.query.count) parameters")
+            Text(Self.title(form.query.count, form.disabledQuery.count, one: "parameter", many: "parameters", empty: "Query parameters"))
         } footer: {
-            Text("Kept in the URL as typed (no URL encoding), so {{variables}} stay as they are.")
+            Text("Kept in the URL as typed (no URL encoding), so {{variables}} stay as they are. A parameter turned off becomes a # &name=value comment line under the URL.")
         }
     }
 
+    /// Enabled and disabled headers in file order.
+    private enum HeaderRow: Hashable { case on(Int), off(Int) }
+
+    private func headerRows(_ form: RequestForm) -> [HeaderRow] {
+        let on = form.headerLines.enumerated().map { (line: $0.element, row: HeaderRow.on($0.offset)) }
+        let off = form.disabledHeaderLines.enumerated().map { (line: $0.element, row: HeaderRow.off($0.offset)) }
+        return (on + off).sorted { $0.line < $1.line }.map(\.row)
+    }
+
+    @ViewBuilder
     private func headers(_ form: RequestForm) -> some View {
         Section {
-            ForEach(Array(form.headers.enumerated()), id: \.offset) { i, h in
-                PairRow(name: h.name, value: h.value, setName: { apply(.headerName(i, $0)) },
-                        setValue: { apply(.headerValue(i, $0)) }, remove: { apply(.removeHeader(i)) })
+            ForEach(headerRows(form), id: \.self) { row in
+                switch row {
+                case .on(let i):
+                    let h = form.headers[i]
+                    PairRow(name: h.name, value: h.value, isOn: true, toggle: { apply(.disableHeader(i)) },
+                            setName: { apply(.headerName(i, $0)) }, setValue: { apply(.headerValue(i, $0)) }, remove: { apply(.removeHeader(i)) })
+                case .off(let i):
+                    let h = form.disabledHeaders[i]
+                    PairRow(name: h.name, value: h.value, isOn: false, toggle: { apply(.enableHeader(i)) },
+                            setName: { _ in }, setValue: { _ in }, remove: { apply(.removeDisabledHeader(i)) })
+                }
             }
             AddPairRow(title: "Add Header", names: Self.commonHeaders) { apply(.addHeader(name: $0, value: $1)) }
         } header: {
-            Text(form.headers.isEmpty ? "Headers" : form.headers.count == 1 ? "1 header" : "\(form.headers.count) headers")
+            Text(Self.title(form.headers.count, form.disabledHeaders.count, one: "header", many: "headers", empty: "Headers"))
         } footer: {
-            Text("Added when sent, unless set here: User-Agent, Content-Length, Host and cookies from the jar.")
+            Text("A header turned off is commented out in place (# Name: value): JetBrains skips it too.")
         }
+        AutomaticHeadersSection(file: file, request: request) { apply(.addHeader(name: $0, value: $1)) }
+    }
+
+    /// "3 headers · 1 off".
+    static func title(_ on: Int, _ off: Int, one: String, many: String, empty: String) -> String {
+        guard on + off > 0 else { return empty }
+        let main = on == 1 ? "1 \(one)" : "\(on) \(many)"
+        return off == 0 ? main : main + " · \(off) off"
     }
 
     @ViewBuilder
@@ -232,22 +265,136 @@ private struct FormTab: View {
     private func apply(_ edit: RequestFormEdit) {
         error = workspace.applyForm([edit], to: ref)
     }
+
+    private func applyAll(_ edits: [RequestFormEdit]) {
+        error = workspace.applyForm(edits, to: ref)
+    }
 }
 
-/// Name and value, each written back when editing ends; a remove button.
+/// The body type picker (none / JSON / form / multipart / raw / GraphQL / file) and, for a file
+/// body, its path. A change writes the Content-Type header, the method (GraphQL, or POST for a
+/// GET that gets a body) and a converted body or a small template.
+struct BodyTypeSection: View {
+    @Environment(Workspace.self) private var workspace
+    let file: HTTPFileDocument
+    let request: HTTPRequestDefinition
+    let apply: ([RequestFormEdit]) -> Void
+    @State private var error: String?
+    @State private var note: String?
+    /// A change that drops the current body, waiting for confirmation.
+    @State private var pending: (type: RequestBodyType, change: RequestBodyType.Change)?
+
+    var body: some View {
+        let current = RequestBodyType(text: file.text, requestIndex: request.index) ?? .none
+        Section {
+            Picker("Type", selection: Binding(get: { current }, set: { change(to: $0) })) {
+                ForEach(RequestBodyType.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.menu)
+            if current == .file, let path = Self.filePath(request) {
+                LabeledContent("File") {
+                    CommitTextField(title: "File", value: path, completes: true) { newPath in
+                        let p = newPath.trimmingCharacters(in: .whitespaces)
+                        guard !p.isEmpty else { return }
+                        apply([.replaceBody("< " + p)])
+                    }
+                }
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            }
+            if let note {
+                Label(note, systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text(Self.footer(current))
+        }
+        .confirmationDialog(pending.map { "Replace the body with \($0.type == .none ? "nothing" : $0.type.rawValue)?" } ?? "",
+                            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                            titleVisibility: .visible) {
+            Button(pending?.type == RequestBodyType.none ? "Remove Body" : "Replace Body", role: .destructive) {
+                if let p = pending { commit(p.type, p.change) }
+                pending = nil
+            }
+            Button("Cancel", role: .cancel) { pending = nil }
+        } message: {
+            Text("The current body is not converted. Edit ▸ Undo (⌘Z) brings it back.")
+        }
+    }
+
+    private func change(to type: RequestBodyType) {
+        do {
+            let change = try type.change(text: file.text, requestIndex: request.index)
+            error = nil
+            if change.discardsBody {
+                pending = (type, change)
+            } else {
+                commit(type, change)
+            }
+        } catch {
+            self.error = String(describing: error)
+            note = nil
+        }
+    }
+
+    private func commit(_ type: RequestBodyType, _ change: RequestBodyType.Change) {
+        guard !change.edits.isEmpty else { return }
+        let old = request.method
+        apply(change.edits)
+        if change.discardsBody {
+            workspace.showUndo("Body replaced") { [weak workspace] in workspace?.undoManager?.undo() }
+        }
+        note = change.newMethod.map { m in
+            m == "POST" && ["GET", "HEAD"].contains(old) ? "\(old) became POST: a \(old) request does not send a body." : "The method is now \(m)."
+        }
+    }
+
+    /// The path of a body that is one `< ./file` line.
+    static func filePath(_ request: HTTPRequestDefinition) -> String? {
+        guard let parts = request.body?.parts, parts.count == 1, case .file(let path) = parts[0] else { return nil }
+        return path
+    }
+
+    static func footer(_ type: RequestBodyType) -> String {
+        switch type {
+        case .none: "No body is sent."
+        case .json: "Content-Type: application/json. Fields below; nested values are written as JSON."
+        case .form: "Content-Type: application/x-www-form-urlencoded: name=value&… fields."
+        case .multipart: "Content-Type: multipart/form-data. Parts (fields and < ./file) are edited in the .http text."
+        case .text: "Sent as written, with the Content-Type of the request (text/plain by default)."
+        case .graphQL: "A JetBrains GRAPHQL request: the document is edited in the .http text, with completion."
+        case .file: "The file's bytes are sent (< ./path, relative to the .http file)."
+        }
+    }
+}
+
+/// Name and value, each written back when editing ends; a remove button. With `isOn`, a
+/// checkbox turns the row off (commented out in the `.http` text); an off row is read-only.
 private struct PairRow: View {
     let name: String
     let value: String
     var valueIsJSON = false
+    var isOn: Bool?
+    var toggle: () -> Void = {}
     let setName: (String) -> Void
     let setValue: (String) -> Void
     let remove: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            CommitTextField(title: "Name", value: name, onCommit: setName)
-                .frame(maxWidth: 200)
-            CommitTextField(title: "Value", value: value, onCommit: setValue)
+            if let isOn {
+                EnableToggle(isOn: isOn, name: name, toggle: toggle)
+            }
+            if isOn == false {
+                Text(name).frame(maxWidth: 200, alignment: .leading)
+                    .padding(.leading, 4)
+                Text(value).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 4)
+            } else {
+                CommitTextField(title: "Name", value: name, onCommit: setName)
+                    .frame(maxWidth: 200)
+                CommitTextField(title: "Value", value: value, completes: true, onCommit: setValue)
+            }
             if valueIsJSON {
                 Text("{ }").font(.caption2.monospaced().weight(.bold)).foregroundStyle(.secondary)
                     .help("Written as typed (JSON)")
@@ -256,6 +403,29 @@ private struct PairRow: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Remove \(name)")
         }
+        .font(.system(.callout, design: .monospaced))
+        .lineLimit(1)
+        .foregroundStyle(isOn == false ? .secondary : .primary)
+    }
+}
+
+/// The checkbox of a parameter / header: off comments its line out in the `.http` text.
+struct EnableToggle: View {
+    let isOn: Bool
+    let name: String
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                .foregroundStyle(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .imageScale(.medium)
+        }
+        .buttonStyle(.borderless)
+        .help(isOn ? "Turn off (comment the line out)" : "Turn on")
+        .accessibilityLabel(name)
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -266,17 +436,27 @@ private struct AddPairRow: View {
     let add: (String, String) -> Void
     @State private var name = ""
     @State private var value = ""
+    @FocusState private var valueFocused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             TextField("Name", text: $name, prompt: Text(title))
                 .font(.system(.callout, design: .monospaced))
                 .codeInput(ascii: true)
                 .frame(maxWidth: 200)
-            TextField("Value", text: $value)
+            VariableTextField(title: "Value", text: $value, focused: $valueFocused, onSubmit: commit)
                 .font(.system(.callout, design: .monospaced))
                 .codeInput(ascii: true)
-                .onSubmit(commit)
+                #if DEBUG
+                .task {
+                    // `-TeapotM13Demo completion`: the list open under the new header's value (screenshots).
+                    guard UserDefaults.standard.string(forKey: "TeapotM13Demo") == "completion", names.isEmpty == false else { return }
+                    name = "X-Order"
+                    value = "{{"
+                    try? await Task.sleep(for: .milliseconds(400))
+                    valueFocused = true
+                }
+                #endif
             if !names.isEmpty {
                 Menu {
                     ForEach(names, id: \.self) { n in Button(n) { name = n } }
@@ -304,25 +484,36 @@ private struct AddPairRow: View {
     }
 }
 
-/// A text field that writes its value when editing ends (Return or focus moves away).
+/// A text field that writes its value when editing ends (Return or focus moves away). With
+/// `completes`, an open `{{` lists the request's variables (`variableSuggestions`).
 struct CommitTextField: View {
     let title: String
     let value: String
+    var completes = false
     let onCommit: (String) -> Void
     @State private var draft = ""
     @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(title, text: $draft)
+        field
             .font(.system(.callout, design: .monospaced))
             .codeInput(ascii: true)
             .labelsHidden()
-            .focused($focused)
             .onAppear { draft = value }
             .onChange(of: value) { _, v in if !focused { draft = v } }
             .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
-            .onSubmit(commit)
             .onDisappear { commit() }
+    }
+
+    @ViewBuilder
+    private var field: some View {
+        if completes {
+            VariableTextField(title: title, text: $draft, focused: $focused, onSubmit: commit)
+        } else {
+            TextField(title, text: $draft)
+                .focused($focused)
+                .onSubmit(commit)
+        }
     }
 
     private func commit() {

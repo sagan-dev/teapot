@@ -5,6 +5,12 @@ import TeapotCore
 import AppKit
 #endif
 
+/// State the in-process checks (`-TeapotM13Check`) read: the key of the open "Move to secrets" proposal.
+@MainActor
+enum DebugProbe {
+    static var secretProposal: String?
+}
+
 /// Debug builds only: launch arguments for screenshots and demos that are not in Release.
 @MainActor
 enum DebugHooks {
@@ -101,6 +107,43 @@ enum DebugHooks {
         if let file = workspace.files.first { workspace.select(.request(file.url, max(0, file.parsed.requests.count - 1))) }
     }
 
+    /// M13 screenshots: edits made as the request tabs make them.
+    static func m13Demo(_ demo: String, workspace: Workspace, file: HTTPFileDocument, request: HTTPRequestDefinition) {
+        let ref = RequestReference(fileURL: file.url, request: request)
+        switch demo {
+        case "toggles":
+            workspace.applyForm([.addQuery(name: "limit", value: "10"), .addQuery(name: "origin", value: "Uji"), .disableQuery(1),
+                                 .addHeader(name: "X-Trace", value: "{{$uuid}}"), .addHeader(name: "Prefer", value: "code=404"),
+                                 .disableHeader(2)], to: ref)
+        case "secret":
+            // SigV4 with a literal secret key in the file: the tab offers "Move to secrets".
+            if let form = RequestForm(text: file.text, requestIndex: request.index) {
+                let target = RequestAuth.awsSigV4([.init("accessKey", "AKIAIOSFODNN7EXAMPLE"), .init("secretKey", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+                                                   .init("region", "eu-central-1"), .init("service", "execute-api")])
+                workspace.applyForm(target.edits(from: form.headers, tags: request.tags), to: ref)
+            }
+        case "oauth1", "sigv4":
+            if let form = RequestForm(text: file.text, requestIndex: request.index) {
+                let target = demo == "oauth1" ? RequestAuth.oauth1Template : RequestAuth.sigV4Template
+                workspace.applyForm(target.edits(from: form.headers, tags: request.tags), to: ref)
+            }
+        case "expired":
+            // A token set by the login request's handler, expired 15 minutes ago.
+            func b64(_ s: String) -> String {
+                Data(s.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+                    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            }
+            let exp = Int(Date().timeIntervalSince1970) - 900
+            workspace.globals.set("token", .string(b64(#"{"alg":"HS256","typ":"JWT"}"#) + "." + b64(#"{"sub":"earl.grey","exp":\#(exp)}"#) + ".c2ln"))
+        case "bodyform":
+            if let edits = try? RequestBodyType.form.edits(text: file.text, requestIndex: request.index) {
+                workspace.applyForm(edits, to: ref)
+            }
+        default:
+            break
+        }
+    }
+
     /// `-TeapotRegression fresh|keep`: the release checklist's regression pass, driven from
     /// inside the app (no accessibility access needed). Opens a copy of the samples in the
     /// container's tmp folder (`keep` reuses the copy of an earlier launch: the relaunch check),
@@ -133,6 +176,24 @@ enum DebugHooks {
                 }
                 if UserDefaults.standard.bool(forKey: "TeapotWholeFile") { workspace.showWholeFile = true }
                 var r = r
+                // `-TeapotM13Demo toggles`: the request edited the way the Form does it, for screenshots.
+                // `-TeapotCRLF YES`: the file as a Windows (CRLF) file first, to check the Form keeps it.
+                if UserDefaults.standard.bool(forKey: "TeapotCRLF") {
+                    f.text = f.text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+                    f.saveNow()
+                    r = f.parsed.requests[safeIndex: r.index] ?? r
+                }
+                if let demo = UserDefaults.standard.string(forKey: "TeapotM13Demo") {
+                    m13Demo(demo, workspace: workspace, file: f, request: r)
+                    r = f.parsed.requests[safeIndex: r.index] ?? r
+                }
+                #if os(macOS)
+                // `-TeapotM13Check secret|undo|keychain`: in-process checks of the running app, then quit.
+                if let check = UserDefaults.standard.string(forKey: "TeapotM13Check") {
+                    await DebugM13Checks.run(check, workspace: workspace, file: f, request: r)
+                    return
+                }
+                #endif
                 if UserDefaults.standard.bool(forKey: "TeapotAddTestDemo") {
                     // The Tests tab screenshot: one template added the way "Add Test" does, failing on purpose.
                     workspace.addTest(TestAuthoring.snippet(.jsonPathType([.index(0), .key("id")], .string)), to: r, in: f)

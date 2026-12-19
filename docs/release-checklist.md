@@ -12,7 +12,7 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
 - [ ] Release binaries contain no debug hooks. `strings` finds none of these:
   - `TeapotSnapshot`, `DebugSnapshot`, `TeapotImportBase64`, `JSContextGroupSetExecutionTimeLimit`;
   - `DebugDemoRepo`, `TeapotStartMock`, `TeapotRunAll`, `TeapotDemoSchedules`;
-  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`, `TeapotDataTab`, `TeapotWholeFile`, `TeapotTestsTab`, `TeapotAddTestDemo`, `TeapotVariablePopover`, `TeapotOpenRequest`, `TeapotMarkupPreview`, `TeapotOIDCIssuer`, `TeapotSoakCount`, `footprintMB`, `TeapotShowRequestTab`, `TeapotStartSheet`;
+  - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`, `TeapotDataTab`, `TeapotWholeFile`, `TeapotTestsTab`, `TeapotAddTestDemo`, `TeapotVariablePopover`, `TeapotOpenRequest`, `TeapotMarkupPreview`, `TeapotOIDCIssuer`, `TeapotSoakCount`, `footprintMB`, `TeapotShowRequestTab`, `TeapotStartSheet`, `TeapotM13Demo`, `TeapotCRLF`, `TeapotM13Check`, `M13CHECK`;
   - `DebugMirror`, `TeapotSidebarDemo`, `TeapotRegression`.
 - [ ] `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` are the ones you mean to ship.
 

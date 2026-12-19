@@ -18,6 +18,14 @@ extension RequestAuth {
         case .basic: "Authorization: Basic \(Self.mask)"
         case .digest(let user, _): "Authorization: Digest \(user) \(Self.mask)"
         case .apiKey(let header, _): "\(header): \(Self.mask)"
+        case .oauth1(let p):
+            switch (p.value("in") ?? "header").lowercased() {
+            case "query": "oauth_* query parameters, signed (\(p.value("signatureMethod") ?? "HMAC-SHA1"))"
+            case "body": "oauth_* form fields, signed (\(p.value("signatureMethod") ?? "HMAC-SHA1"))"
+            default: "Authorization: OAuth oauth_signature=\"\(Self.mask)\" (\(p.value("signatureMethod") ?? "HMAC-SHA1"))"
+            }
+        case .awsSigV4(let p):
+            "Authorization: AWS4-HMAC-SHA256 Credential=\(Self.mask)/\(p.value("region") ?? "us-east-1")/\(p.value("service") ?? "?")/aws4_request, X-Amz-Date"
         }
     }
 }
@@ -252,6 +260,7 @@ public struct SecurityCredential: Hashable, Sendable {
         case .basic: .basic
         case .digest: .digest
         case .apiKey(let header, _): .apiKey(header: header)
+        case .oauth1, .awsSigV4: .none
         }
         self.init(kind: kind, oauthSchemes: oauthSchemes, grantedScopes: grantedScopes)
     }

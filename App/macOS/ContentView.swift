@@ -4,6 +4,7 @@ import TeapotCore
 struct ContentView: View {
     @Environment(Workspace.self) private var workspace
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.undoManager) private var undoManager
     #if DEBUG
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -27,6 +28,8 @@ struct ContentView: View {
         .overlay(alignment: .bottom) { UndoToastView().animation(.snappy, value: workspace.undoToast?.id) }
         .overlay(alignment: .bottom) { SamplesMigrationBanner() }
         .overlay(alignment: .top) { SessionExpiredBanner().animation(.snappy, value: workspace.expiredSession) }
+        .onAppear { workspace.undoManager = undoManager }
+        .onChange(of: undoManager) { _, u in workspace.undoManager = u }
         .task {
             // Screenshot / demo hooks: `-TeapotInspectJWT <token>`, `-TeapotOpenWindow variables|auth|jwt`.
             let d = UserDefaults.standard

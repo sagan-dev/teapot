@@ -19,6 +19,9 @@ struct EditorPane: View {
                 UnresolvedVariablesBar(file: file, request: request) { workspace.runAtCursor() }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 6)
+                ExpiredTokenChip(file: file, request: request)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 6)
             }
             EditorTabBar(request: request, file: file)
             Divider()
