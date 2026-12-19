@@ -10,7 +10,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "11"
+    CURRENT_PROJECT_VERSION: "12"
     DEVELOPMENT_TEAM: 7B8BP7RMGN
     CODE_SIGN_STYLE: Automatic
     # "Sign to Run Locally" — no provisioning profile needed for local runs.
