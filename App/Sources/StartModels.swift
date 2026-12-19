@@ -325,6 +325,9 @@ final class FindOpenAPIModel {
         result = nil
         isRunning = true
         var options = DiscoveryOptions()
+        options.catalogs = SpecCatalog.defaultSources
+        options.catalogCacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("SpecCatalogs", isDirectory: true)
         if sendAuth, !authHeaderName.isEmpty {
             let value = workspace.resolver.resolve(authHeaderValue).text
             options.authHeader = (authHeaderName, value)

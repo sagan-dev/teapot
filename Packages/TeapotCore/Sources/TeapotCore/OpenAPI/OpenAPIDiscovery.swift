@@ -93,6 +93,10 @@ public struct DiscoveryOptions: Sendable {
     public var authHeader: (name: String, value: String)?
     /// Probe well-known paths even when the page named a spec.
     public var alwaysProbeWellKnown = false
+    /// Directories the host is also looked up in (the app passes `SpecCatalog.defaultSources`).
+    public var catalogs: [SpecCatalog] = []
+    /// Where their lists are cached (nil: fetched every time).
+    public var catalogCacheDirectory: URL?
 
     public init(maxRequests: Int = 25, concurrency: Int = 4, timeout: TimeInterval = 10, authHeader: (name: String, value: String)? = nil) {
         self.maxRequests = maxRequests
@@ -108,6 +112,9 @@ public struct DiscoveryResult: Sendable {
     public var requestCount: Int
     public var budgetExhausted: Bool
     public var cancelled: Bool
+    /// Why nothing (or not everything) was found: an OpenID Connect configuration (always
+    /// reported), a docs page that builds its specs in the browser (only when no spec was found).
+    public var hints: [DiscoveryHint] = []
 }
 
 /// Find OpenAPI: from any URL (a docs page, the API's base URL, the spec itself) to the API
@@ -207,6 +214,8 @@ public struct OpenAPIDiscovery: Sendable {
         var wellKnownQueued = false
         var entryWasSpec = false
         var wellKnownBases: [URL] = [start]
+        var pageHints: [DiscoveryHint] = []
+        var oidcHints: [DiscoveryHint] = []
 
         func key(_ url: URL) -> String {
             guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
@@ -234,10 +243,26 @@ public struct OpenAPIDiscovery: Sendable {
         let fetcher = self.fetcher
         let timeout = options.timeout
         let auth = options.authHeader
+        var nextStepID = 0
+        // Queued once the page's own references are done (not when the URL itself is a spec).
+        var catalogJobs: [Job] = []
+
+        // Directories: the host (or a parent domain) listed → its specs are candidates.
+        for catalog in options.catalogs where !Task.isCancelled {
+            let id = nextStepID
+            nextStepID += 1
+            let url = catalog.listURL
+            record(DiscoveryStep(id: id, url: url, purpose: "\(catalog.name) directory", outcome: .running, label: url.absoluteString))
+            let (entries, fetched, error) = await catalog.load(cacheDirectory: options.catalogCacheDirectory, fetcher: fetcher, timeout: max(timeout, 30))
+            if fetched { requestCount += 1 }
+            let found = SpecCatalog.matches(entries, host: userHost)
+            record(DiscoveryStep(id: id, url: url, purpose: "\(catalog.name) directory" + (fetched ? "" : " (cached)"),
+                                 outcome: error.map { .failed($0) } ?? .links(found.count), label: url.absoluteString))
+            catalogJobs += found.map { Job(url: $0.specURL, kind: .spec, via: catalog.name, priority: 1) }
+        }
 
         await withTaskGroup(of: (Job, Int, JobResult).self) { group in
             var running = 0
-            var nextStepID = 0
             while true {
                 if Task.isCancelled { group.cancelAll(); break }
                 // Launch.
@@ -270,13 +295,20 @@ public struct OpenAPIDiscovery: Sendable {
                     }
                 }
                 guard running > 0 else {
-                    // Nothing running and nothing queued: probe well-known paths once, if the
-                    // explicit references found nothing.
-                    if !wellKnownQueued, !entryWasSpec, specs.isEmpty || options.alwaysProbeWellKnown, !Task.isCancelled {
-                        wellKnownQueued = true
-                        for base in wellKnownBases {
-                            for u in Self.wellKnownURLs(for: base) {
-                                enqueue(Job(url: u, kind: .wellKnown, via: "well-known " + u.path, priority: 5))
+                    // Nothing running and nothing queued: the directories' specs, and well-known
+                    // paths once, if the explicit references found nothing.
+                    if !entryWasSpec, !Task.isCancelled {
+                        for job in catalogJobs {
+                            if let host = job.url.host()?.lowercased() { allowedHosts.insert(host) }
+                            enqueue(job)
+                        }
+                        catalogJobs = []
+                        if !wellKnownQueued, specs.isEmpty || options.alwaysProbeWellKnown {
+                            wellKnownQueued = true
+                            for base in wellKnownBases {
+                                for u in Self.wellKnownURLs(for: base) {
+                                    enqueue(Job(url: u, kind: .wellKnown, via: "well-known " + u.path, priority: 5))
+                                }
                             }
                         }
                         if !queue.isEmpty { continue }
@@ -334,6 +366,7 @@ public struct OpenAPIDiscovery: Sendable {
                     if isHTML {
                         if job.kind == .entry {
                             refs += DocsPageScanner.scanHTML(text, pageURL: job.url)
+                            if let docs = DiscoveryHints.browserBuiltDocs(html: text, pageURL: job.url) { pageHints.append(.browserBuiltDocs(docs)) }
                             wellKnownBases.append(job.url)
                             outcome = .page(refs.count)
                         } else {
@@ -342,6 +375,9 @@ public struct OpenAPIDiscovery: Sendable {
                     } else if job.kind == .script || contentType.contains("javascript") {
                         refs += DocsPageScanner.scanScriptReferences(text, pageURL: job.pageURL ?? job.url)
                         outcome = .links(refs.count)
+                    } else if trimmed.hasPrefix("{"), let oidc = DiscoveryHints.openIDConfiguration(json: text, url: job.url) {
+                        if !oidcHints.contains(.openIDConfiguration(oidc)) { oidcHints.append(.openIDConfiguration(oidc)) }
+                        outcome = .notSpec("OpenID Connect configuration, not a spec")
                     } else if trimmed.hasPrefix("{") || trimmed.hasPrefix("["), let json = try? SpecValue.parseJSON(text) {
                         refs += DocsPageScanner.scanJSON(json, documentURL: job.url, allowPlainURL: job.kind == .config || job.url.path.contains("swagger-config"))
                         outcome = refs.isEmpty ? .notSpec("JSON, not a spec") : .links(refs.count)
@@ -362,8 +398,9 @@ public struct OpenAPIDiscovery: Sendable {
             }
         }
         let ordered = zip(specOrder, specs).sorted { $0.0 < $1.0 }.map(\.1)
+        let cancelled = Task.isCancelled
         return DiscoveryResult(specs: ordered, steps: steps, requestCount: requestCount, budgetExhausted: budgetExhausted,
-                               cancelled: Task.isCancelled)
+                               cancelled: cancelled, hints: oidcHints + (ordered.isEmpty && !cancelled ? pageHints : []))
     }
 
     // MARK: Helpers

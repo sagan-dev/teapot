@@ -169,8 +169,12 @@ struct NewAPISheet: View {
 
 struct FindOpenAPISheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @Environment(Workspace.self) private var workspace
     @Bindable var model: FindOpenAPIModel
     @FocusState private var inputFocused: Bool
+    /// The issuer handed to Add OpenID Connect Sign-In.
+    @State private var oidcIssuer: String?
 
     var body: some View {
         Form {
@@ -193,12 +197,15 @@ struct FindOpenAPISheet: View {
                     SecureField("Value", text: $model.authHeaderValue, prompt: Text("Bearer {{token}}"))
                 }
             } footer: {
-                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …). Only GET requests, at most 25, nothing outside this host except links the pages point to.")
+                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …), and looks the host up in \(SpecCatalog.defaultSources.map(\.name).joined(separator: ", ")) (its list is kept for a day). Only GET requests, at most 25, nothing outside this host except links the pages point to and the directory's specs.")
             }
             if let error = model.error {
                 Text(error).foregroundStyle(.red)
             }
             if let result = model.result {
+                ForEach(result.hints, id: \.self) { hint in
+                    if case .openIDConfiguration(let oidc) = hint { oidcSection(oidc) }
+                }
                 resultsSection(result)
             }
             if !model.steps.isEmpty {
@@ -218,14 +225,69 @@ struct FindOpenAPISheet: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
         }
+        .dialog(isPresented: Binding(get: { oidcIssuer != nil }, set: { if !$0 { oidcIssuer = nil } })) {
+            if let issuer = oidcIssuer { OIDCSetupSheet(issuer: issuer).environment(workspace) }
+        }
+    }
+
+    private func oidcSection(_ oidc: OpenIDConfigurationHint) -> some View {
+        Section("OpenID Connect configuration") {
+            VStack(alignment: .leading, spacing: 8) {
+                Label(oidc.message, systemImage: "person.badge.key")
+                    .fixedSize(horizontal: false, vertical: true)
+                LabeledContent("Issuer") {
+                    HStack(spacing: 6) {
+                        Text(oidc.issuer).font(.caption.monospaced()).textSelection(.enabled).lineLimit(2)
+                        Button("Copy", systemImage: "doc.on.doc") { Platform.copy(oidc.issuer) }
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                            .help("Copy the issuer")
+                    }
+                }
+                Button("Create OAuth profile with this issuer") { oidcIssuer = oidc.issuer }
+                    .controlSize(.small)
+                    .disabled(workspace.selectedEnvironment == nil)
+                    .help(workspace.selectedEnvironment == nil
+                          ? "Select an environment first: the profile is written into it"
+                          : "Opens Add OpenID Connect Sign-In with this issuer")
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func browserBuiltDocsView(_ docs: BrowserBuiltDocs) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(docs.message, systemImage: "globe")
+                .fixedSize(horizontal: false, vertical: true)
+            let names = docs.specNames
+            if !names.isEmpty {
+                let shown = names.prefix(5).joined(separator: ", ")
+                Text(names.count > 5 ? "Specs on the page: \(shown) and \(names.count - 5) more" : "Specs on the page: \(shown)")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            let target = docs.downloadPageURL ?? docs.pageURL
+            HStack {
+                Button(docs.downloadPageURL == nil ? "Open Page" : "Open Download Page") { openURL(target) }
+                    .controlSize(.small)
+                Text(target.absoluteString)
+                    .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
+            }
+            Text("Built with \(docs.generator).").font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
     private func resultsSection(_ result: DiscoveryResult) -> some View {
         Section {
             if result.specs.isEmpty {
-                Text(result.cancelled ? "Stopped before a spec was found." : "No spec found.")
-                    .foregroundStyle(.secondary)
+                let docs = result.hints.lazy.compactMap { if case .browserBuiltDocs(let d) = $0 { d } else { nil } }.first
+                if let docs {
+                    browserBuiltDocsView(docs)
+                } else {
+                    Text(result.cancelled ? "Stopped before a spec was found." : "No spec found.")
+                        .foregroundStyle(.secondary)
+                }
             }
             ForEach(result.specs) { spec in
                 VStack(alignment: .leading, spacing: 4) {
