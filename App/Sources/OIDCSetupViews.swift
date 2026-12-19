@@ -80,6 +80,14 @@ struct OIDCSetupSheet: View {
     @State private var error: String?
     @FocusState private var focus: Field?
 
+    init() {}
+
+    /// Opened from Find OpenAPI on an OpenID Connect configuration: "Other (issuer URL)" filled in.
+    init(issuer: String) {
+        _provider = State(initialValue: .issuer)
+        _issuer = State(initialValue: issuer)
+    }
+
     private var resolvedIssuer: String? {
         switch provider {
         case .keycloak: KeycloakPreset.issuer(baseURL: baseURL, realm: realm)
