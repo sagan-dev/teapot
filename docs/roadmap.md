@@ -391,6 +391,50 @@ Open after M13 (from the reviews):
 
 Screenshots of 8–13 (light and dark): [docs/screenshots/m13/](screenshots/m13/).
 
+## M14 — One tree (done)
+
+One sidebar tree, **Requests**: folders → `.http` files → requests. The Collections and HTTP
+Files sections are gone; History and Templates stay, collapsible.
+
+1. **A spec belongs to a folder** and is optional: a spec file in the folder, a URL (with
+   Refresh) or Find OpenAPI. The folder shows a spec badge (OpenAPI version, name, age of the
+   download, Refresh).
+2. **Requests link to operations automatically**, by method + path template (`{{id}}` matches
+   `{id}`, the server's base path may come first). No new syntax in `.http` files.
+   - a linked request gets completion (paths, query, headers, `Content-Type`, JSON body keys),
+     a spec check before sending ("Missing required field `name`"), a check of the response
+     ("Status 418 is not described in the spec"), a Docs panel next to the editor, and the
+     spec's auth profiles and mock;
+   - **drift**: a request whose operation was removed from the spec gets ⚠ (Stop Flagging);
+     a request to the spec's API with no operation gets *undocumented* (Add to Spec…).
+     A base such as `{{baseUrl}}` counts as the spec's API when it is a server's host or when
+     at least half of the folder's requests to it are linked, so a shared `{{baseUrl}}` to
+     other APIs is not flagged.
+3. **Unused operations** are greyed in the tree, grouped by tag. Clicking one opens its preview;
+   *Add to File…* turns it into a request in a chosen `.http` file, with a preview first.
+   The filter menu has *Show Unused Operations* (off by default; the folder shows "12 unused")
+   and *Show Only Drift*.
+4. **Migration**: collections become specs attached to the folder whose requests use them (the
+   nearest common folder inside the spec file's folder), else to the spec file's folder or the
+   root. Nothing is written into `.teapot/collections.json` until the user adds a request from a
+   spec or attaches a spec themselves. Removed operations are remembered outside the folder
+   (Application Support), never in the user's repo.
+5. New API, Find OpenAPI and Add Operation attach to a folder; "Inherit from collection" is
+   "Inherit from folder spec".
+
+Core: `SpecLinker`, `SpecAttachment`, `SpecSnapshotStore`, `RequestTree`, `SpecCheck`,
+`SpecCompletion` in TeapotCore (`OpenAPI/SpecTree.swift`, `OpenAPI/SpecCheck.swift`).
+
+Open after M14:
+- Linking is by method + path only: two specs with the same path in one folder go to the one
+  with more literal segments, then the nearer folder.
+- The Docs panel is hidden in compact width (iPhone); there the spec check is in the bar above
+  the editor.
+- Only JSON bodies are checked against the schema; form and multipart bodies only for being
+  there and for their Content-Type.
+
+Screenshots (light and dark): [docs/screenshots/m14/](screenshots/m14/).
+
 ## Later / ideas
 
 - Own CLI runner (until then, JetBrains' `ijhttp` runs the same files in CI, without

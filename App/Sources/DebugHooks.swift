@@ -332,13 +332,14 @@ enum DebugHooks {
             for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
             workspace.selectedEnvironment = "mock"
             workspace.showSpecDocs = true
+            workspace.editorTab = .request
             let demo = UserDefaults.standard.string(forKey: "TeapotTreeDemo") ?? ""
             if let fleet = workspace.files.first(where: { $0.relativePath == "Kettle Fleet/fleet.http" }) {
                 workspace.expandedFiles.insert(fleet.url)
             }
             if let mock = workspace.files.first(where: { $0.relativePath == "mock.http" }) {
                 workspace.expandedFiles.insert(mock.url)
-                let index = demo == "drift" ? (mock.parsed.requests.firstIndex { $0.url.hasSuffix("/kombucha") } ?? 0) : 1
+                let index = demo == "drift" ? (mock.parsed.requests.firstIndex { $0.url.hasSuffix("/kombucha") } ?? 0) : 0
                 if let r = mock.parsed.requests[safeIndex: index] {
                     workspace.select(.request(mock.url, r.index))
                     workspace.run(r, in: mock)

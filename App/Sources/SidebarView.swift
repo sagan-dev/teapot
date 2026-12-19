@@ -487,7 +487,7 @@ private struct UnusedCountButton: View {
     }
 }
 
-/// "OpenAPI 3.1 · Kettle Fleet API 2m ↻" (Figma "Spec badge": fresh, refreshing, failed).
+/// "Kettle Fleet API 3.1 2m ↻" (Figma "Spec badge": fresh, refreshing, failed).
 struct SpecBadge: View {
     @Environment(Workspace.self) private var workspace
     let spec: APICollection
@@ -500,7 +500,12 @@ struct SpecBadge: View {
                 .font(.system(size: 10))
             Text(title)
                 .lineLimit(1)
-                .truncationMode(.middle)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            if let v = spec.document?.openAPIVersion {
+                // The version is the first thing to go in a narrow sidebar; it is in the help too.
+                ViewThatFits { Text(v.split(separator: ".").prefix(2).joined(separator: ".")).foregroundStyle(tint.opacity(0.65)); EmptyView() }
+            }
             if let date = spec.loadedAt {
                 Text(Self.age(date)).foregroundStyle(tint.opacity(0.65)).monospacedDigit()
             }
@@ -527,8 +532,8 @@ struct SpecBadge: View {
 
     private var title: String {
         if spec.error != nil { return "\(spec.fileName) · failed to load" }
-        guard let doc = spec.document else { return "\(spec.fileName) · loading…" }
-        return "OpenAPI \(doc.openAPIVersion.split(separator: ".").prefix(2).joined(separator: ".")) · \(spec.name)"
+        guard spec.document != nil else { return "\(spec.fileName) · loading…" }
+        return spec.name
     }
 
     static func age(_ date: Date, now: Date = Date()) -> String {
