@@ -318,7 +318,8 @@ public enum RequestAuth: Sendable, Hashable {
         for (tag, pairs) in [(Self.oauth1Tag, signingPairs(oauth: true)), (Self.sigV4Tag, signingPairs(oauth: false))] {
             if let pairs {
                 let value = AuthTagParser.format(pairs.map { ($0.key, $0.value) })
-                if tags[tag] != value { tagEdits.append(.setTag(tag, value)) }
+                // Compared as parsed pairs: a line written differently but meaning the same stays as it is.
+                if tags[tag].map(AuthTagPair.parse) != pairs { tagEdits.append(.setTag(tag, value)) }
             } else if tags[tag] != nil {
                 tagEdits.append(.removeTag(tag))
             }
@@ -347,8 +348,12 @@ public enum RequestAuth: Sendable, Hashable {
     ])
 
     private func headerEdits(from headers: [RequestForm.Field], current: RequestAuth) -> [RequestFormEdit] {
+        let authorization = headers.firstIndex { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }
         let currentIndex: Int? = switch current {
-        case .none, .disabled, .readOnly, .oauth1, .awsSigV4: nil
+        case .none, .disabled, .readOnly: nil
+        // A signing directive with an Authorization header left in the request (the signer
+        // replaces it when sent): a new header scheme takes that header over, not a second one.
+        case .oauth1, .awsSigV4: authorization
         case .apiKey(let name, _): headers.firstIndex { $0.name == name }
         default: headers.firstIndex { $0.name.caseInsensitiveCompare("Authorization") == .orderedSame }
         }
@@ -358,7 +363,12 @@ public enum RequestAuth: Sendable, Hashable {
         case (nil, let new?):
             return [.addHeader(name: new.name, value: new.value)]
         case (let i?, nil):
-            return [.removeHeader(i)]
+            // To a signing directive: the old header is commented out (kept, not sent), so the
+            // switch leaves a trace and is easy to undo; otherwise removed.
+            switch self {
+            case .oauth1, .awsSigV4: return [.disableHeader(i)]
+            default: return [.removeHeader(i)]
+            }
         case (let i?, let new?):
             if headers[i].name.caseInsensitiveCompare(new.name) == .orderedSame {
                 return headers[i].value == new.value ? [] : [.headerValue(i, new.value)]

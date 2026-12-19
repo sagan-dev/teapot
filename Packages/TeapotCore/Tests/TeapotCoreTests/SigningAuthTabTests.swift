@@ -44,11 +44,11 @@ struct SigningAuthTabTests {
     @Test func switchingTypes() throws {
         let text = "GET /a\nAuthorization: Bearer {{token}}\n"
         let o = try set(RequestAuth.oauth1Template, in: text)
-        #expect(o == "# @oauth1 consumerKey={{consumerKey}} consumerSecret={{consumerSecret}} token={{oauthToken}} tokenSecret={{oauthTokenSecret}}\nGET /a\n")
-        // The built request is signed with the template's values.
+        // The Bearer header stays as a comment (not sent).
+        #expect(o == "# @oauth1 consumerKey={{consumerKey}} consumerSecret={{consumerSecret}} token={{oauthToken}} tokenSecret={{oauthTokenSecret}}\nGET /a\n# Authorization: Bearer {{token}}\n")
         let s = try set(RequestAuth.sigV4Template, in: o)
-        #expect(s == "# @aws-sigv4 accessKey={{awsAccessKey}} secretKey={{awsSecretKey}} region=us-east-1 service=execute-api\nGET /a\n")
-        #expect(try set(.bearer(token: "{{token}}"), in: s) == text)
+        #expect(s == "# @aws-sigv4 accessKey={{awsAccessKey}} secretKey={{awsSecretKey}} region=us-east-1 service=execute-api\nGET /a\n# Authorization: Bearer {{token}}\n")
+        #expect(try set(.bearer(token: "{{token}}"), in: s) == "GET /a\nAuthorization: Bearer {{token}}\n# Authorization: Bearer {{token}}\n")
     }
 
     @Test func signsWhatTheTabWrites() throws {
@@ -59,5 +59,28 @@ struct SigningAuthTabTests {
         let header = try #require(built.headers.first { $0.name == "Authorization" }?.value)
         #expect(header.hasPrefix("OAuth ") && header.contains("oauth_consumer_key=\"ck\""))
         #expect(RequestAuth.oauth1([.init("in", "query")]).maskedHeader?.hasPrefix("oauth_* query") == true)
+    }
+
+    @Test func switchingKeepsOneAuthorizationHeader() throws {
+        // A directive with an Authorization header still in the request: Bearer takes that header over.
+        let both = "# @oauth1 consumerKey=ck consumerSecret={{cs}}\nGET /a\nAuthorization: Bearer old\nAccept: */*\n"
+        let bearer = try set(.bearer(token: "{{token}}"), in: both)
+        #expect(bearer == "GET /a\nAuthorization: Bearer {{token}}\nAccept: */*\n")
+        // Bearer → OAuth 1.0a: the header is commented out, not lost.
+        let signed = try set(RequestAuth.oauth1Template, in: "GET /a\nAuthorization: Bearer {{token}}\nAccept: */*\n")
+        #expect(signed == "# @oauth1 consumerKey={{consumerKey}} consumerSecret={{consumerSecret}} token={{oauthToken}} tokenSecret={{oauthTokenSecret}}\nGET /a\n# Authorization: Bearer {{token}}\nAccept: */*\n")
+        #expect(HTTPFileParser().parse(signed).requests[0].headers.map(\.name) == ["Accept"])
+        // And back: one Authorization header (the commented one stays a comment).
+        let back = try set(.bearer(token: "{{token}}"), in: signed)
+        let form = try #require(RequestForm(text: back, requestIndex: 0))
+        #expect(form.headers.filter { $0.name == "Authorization" }.count == 1)
+    }
+
+    @Test func sameValuesWrittenDifferentlyAreNotRewritten() throws {
+        let text = "#   @aws-sigv4   accessKey=AK  secretKey={{sk}} region=\"eu-west-1\" service=s3 sessionToken={{$random.integer(1, 9)}}\nGET /a\n"
+        guard case .awsSigV4(let p) = try auth(text) else { Issue.record("not sigv4"); return }
+        #expect(try set(.awsSigV4(p), in: text) == text)
+        // A real change still rewrites the line.
+        #expect(try set(.awsSigV4(p.setting("region", "us-east-1")), in: text) != text)
     }
 }
