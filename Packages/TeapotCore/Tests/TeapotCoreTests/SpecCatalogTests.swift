@@ -74,7 +74,69 @@ struct SpecCatalogTests {
         let dir = URL(fileURLWithPath: "/tmp/c")
         let other = SpecCatalog(name: "Other", listURL: URL(string: "https://specs.kettle.example/list.json")!)
         #expect(Self.source.cacheFile(in: dir) != other.cacheFile(in: dir))
-        #expect(SpecCatalog.defaultSources.map(\.name) == ["APIs.guru"])
+    }
+
+    @Test func theTeapotCatalogComesAfterAPIsGuru() {
+        #expect(SpecCatalog.defaultSources.map(\.name) == ["APIs.guru", "Teapot Catalog"])
+        #expect(SpecCatalog.defaultSources.map(\.listURL.absoluteString) == [
+            "https://api.apis.guru/v2/list.json",
+            "https://raw.githubusercontent.com/sagan-dev/teapot-catalog/main/v2/list.json",
+        ])
+        let dir = URL(fileURLWithPath: "/tmp/c")
+        #expect(Set(SpecCatalog.defaultSources.map { $0.cacheFile(in: dir) }).count == 2)
+    }
+
+    /// The Teapot catalog's shape: one spec under the provider's key and under more keys for
+    /// the domains its tenants are served from, with absolute spec URLs.
+    static let teapotList = DiscoveryTests.json("""
+        {
+          "cidaas.com": {"added": "2026-12-19T15:03:15.809Z", "preferred": "latest", "versions": {"latest": {
+            "swaggerUrl": "https://raw.githubusercontent.com/sagan-dev/teapot-catalog/main/v2/specs/cidaas.com/latest/openapi.json",
+            "swaggerYamlUrl": "https://raw.githubusercontent.com/sagan-dev/teapot-catalog/main/v2/specs/cidaas.com/latest/openapi.yaml",
+            "openapiVer": "3.2.0", "info": {"title": "cidaas API", "x-providerName": "cidaas.com",
+              "x-origin": [{"format": "openapi", "version": "3.2.0", "url": "https://docs.cidaas.com/reference/users.yaml"}]}}}},
+          "cidaas.de": {"preferred": "latest", "versions": {"latest": {
+            "swaggerUrl": "https://raw.githubusercontent.com/sagan-dev/teapot-catalog/main/v2/specs/cidaas.com/latest/openapi.json", "info": {"title": "cidaas API"}}}},
+          "cidaas.eu": {"preferred": "latest", "versions": {"latest": {
+            "swaggerUrl": "https://raw.githubusercontent.com/sagan-dev/teapot-catalog/main/v2/specs/cidaas.com/latest/openapi.json", "info": {"title": "cidaas API"}}}}
+        }
+        """)
+
+    @Test func aTenantDomainFindsTheSpecThroughAnAliasKey() throws {
+        let entries = SpecCatalog.entries(in: Self.teapotList.body)
+        let spec = "https://raw.githubusercontent.com/sagan-dev/teapot-catalog/main/v2/specs/cidaas.com/latest/openapi.json"
+        for (host, key) in [("docs.cidaas.com", "cidaas.com"), ("www.cidaas.com", "cidaas.com"),
+                            ("acme.cidaas.de", "cidaas.de"), ("demo.cidaas.eu", "cidaas.eu")] {
+            let found = SpecCatalog.matches(entries, host: host)
+            #expect(found.map(\.key) == [key], "\(host)")
+            #expect(found.first?.specURL.absoluteString == spec)
+        }
+        #expect(SpecCatalog.matches(entries, host: "cidaas.example").isEmpty)
+    }
+
+    /// Against the published list and spec: `TEAPOT_LIVE_CATALOG=1 swift test --filter SpecCatalog`.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TEAPOT_LIVE_CATALOG"] != nil))
+    func liveTeapotCatalogFindsCidaas() async throws {
+        let fetcher: DiscoveryFetcher = { request in
+            var r = URLRequest(url: request.url, timeoutInterval: request.timeout)
+            for (k, v) in request.headers { r.setValue(v, forHTTPHeaderField: k) }
+            let (data, response) = try await URLSession.shared.data(for: r)
+            let http = response as? HTTPURLResponse
+            return DiscoveryResponse(status: http?.statusCode ?? 0, headers: (http?.allHeaderFields as? [String: String]) ?? [:], body: data)
+        }
+        let catalog = try #require(SpecCatalog.defaultSources.last)
+        let (entries, _, error) = await catalog.load(cacheDirectory: nil, fetcher: fetcher, timeout: 30)
+        #expect(error == nil)
+        for host in ["docs.cidaas.com", "acme.cidaas.de", "demo.cidaas.eu"] {
+            #expect(SpecCatalog.matches(entries, host: host).first?.specURL.path().hasSuffix("/cidaas.com/latest/openapi.json") == true, "\(host)")
+        }
+        var options = DiscoveryOptions()
+        options.catalogs = [catalog]
+        options.timeout = 60
+        let r = await OpenAPIDiscovery(options: options, fetcher: fetcher).run("https://demo.cidaas.de/")
+        let spec = try #require(r.specs.first { $0.source == "Teapot Catalog" })
+        #expect(spec.title == "cidaas API")
+        #expect(spec.operationCount > 500)
     }
 
     @Test func noHitForAnUnknownHost() async {

@@ -5,8 +5,12 @@ import Foundation
 /// (`key → {preferred, versions: {v: {swaggerUrl, swaggerYamlUrl, info: {x-origin: [{url}]}}}}`),
 /// matched by host. Only the list (cached on disk per source) and the chosen specs are fetched.
 public struct SpecCatalog: Sendable, Hashable {
-    /// The directories Find OpenAPI consults, in order.
-    public static let defaultSources = [SpecCatalog(name: "APIs.guru", listURL: URL(string: "https://api.apis.guru/v2/list.json")!)]
+    /// The directories Find OpenAPI consults, in order: APIs.guru, then the Teapot catalog
+    /// (github.com/sagan-dev/teapot-catalog: APIs that APIs.guru lacks, in the same format).
+    public static let defaultSources = [
+        SpecCatalog(name: "APIs.guru", listURL: URL(string: "https://api.apis.guru/v2/list.json")!),
+        SpecCatalog(name: "Teapot Catalog", listURL: URL(string: "https://raw.githubusercontent.com/sagan-dev/teapot-catalog/main/v2/list.json")!),
+    ]
 
     /// Shown as the source of the specs it finds.
     public var name: String
