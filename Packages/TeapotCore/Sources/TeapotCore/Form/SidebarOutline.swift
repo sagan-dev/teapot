@@ -13,6 +13,8 @@ public struct SidebarRowID: Hashable, Sendable, CustomStringConvertible {
 
     public static func file(_ path: String) -> Self { .init("file:" + path) }
     public static func request(_ path: String, index: Int) -> Self { .init("request:" + path + sep + String(index)) }
+    /// A folder of the opened folder (M14 one tree), by its folder-relative path.
+    public static func folder(_ path: String) -> Self { .init("folder:" + path) }
     public static func collection(_ id: String) -> Self { .init("collection:" + id) }
     public static func tag(_ collectionID: String, _ tag: String) -> Self { .init("tag:" + collectionID + sep + tag) }
     public static func operation(_ collectionID: String, _ operationID: String) -> Self { .init("operation:" + collectionID + sep + operationID) }

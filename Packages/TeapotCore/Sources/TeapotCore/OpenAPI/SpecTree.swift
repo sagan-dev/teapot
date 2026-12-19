@@ -1,0 +1,487 @@
+import Foundation
+
+// M14 "One tree": an OpenAPI spec is optional and attached to a folder. It describes how to send
+// the requests of that folder (and its subfolders); a `.http` request IS the request. Requests
+// link to operations by method and path template only, so `.http` files stay plain JetBrains
+// files with no new syntax.
+
+// MARK: - Folder paths
+
+/// Folder-relative directory paths: `""` is the opened folder, `"api/v2"` a subfolder.
+public enum TreeFolder {
+    /// The directory of a folder-relative file path (`api/teas.http` → `api`, `teas.http` → `""`).
+    public static func of(file relativePath: String) -> String {
+        guard let slash = relativePath.lastIndex(of: "/") else { return "" }
+        return String(relativePath[..<slash])
+    }
+
+    /// The parent directory; nil for the opened folder.
+    public static func parent(of folder: String) -> String? {
+        guard !folder.isEmpty else { return nil }
+        return of(file: folder)
+    }
+
+    /// `folder`, its parent, …, `""`.
+    public static func chain(_ folder: String) -> [String] {
+        var out = [folder]
+        var current = folder
+        while let p = parent(of: current) { out.append(p); current = p }
+        return out
+    }
+
+    /// Whether `folder` is `ancestor` or inside it.
+    public static func isInside(_ folder: String, _ ancestor: String) -> Bool {
+        ancestor.isEmpty || folder == ancestor || folder.hasPrefix(ancestor + "/")
+    }
+
+    /// The deepest folder that contains all of `folders`.
+    public static func commonAncestor(_ folders: [String]) -> String {
+        guard var common = folders.first else { return "" }
+        for f in folders.dropFirst() {
+            while !isInside(f, common) { common = parent(of: common) ?? "" }
+        }
+        return common
+    }
+
+    /// The last path component (`api/v2` → `v2`).
+    public static func name(_ folder: String) -> String {
+        folder.split(separator: "/").last.map(String.init) ?? folder
+    }
+}
+
+// MARK: - Specs and requests
+
+/// A spec attached to a folder, as far as linking cares.
+public struct FolderSpec: Sendable {
+    /// The spec's key (its folder-relative path or URL, as in `.teapot/collections.json`).
+    public var id: String
+    /// The folder it is attached to (`""` = the opened folder).
+    public var folder: String
+    /// nil while it loads or when it failed: such a spec links nothing and flags nothing.
+    public var operations: [OpenAPIOperation]?
+    /// `METHOD /path` of operations that were in an earlier copy of the spec and are gone now.
+    public var removed: Set<String>
+    /// Absolute server URLs of the spec (their `scheme://host` counts as the API's base).
+    public var servers: [String]
+
+    public init(id: String, folder: String, operations: [OpenAPIOperation]?, removed: Set<String> = [], servers: [String] = []) {
+        self.id = id
+        self.folder = folder
+        self.operations = operations
+        self.removed = removed
+        self.servers = servers
+    }
+}
+
+/// One request of a `.http` file, as far as linking cares.
+public struct TreeRequest: Hashable, Sendable {
+    /// Folder-relative path of the file.
+    public var file: String
+    public var index: Int
+    public var method: String
+    public var url: String
+    public var name: String
+
+    public init(file: String, index: Int, method: String, url: String, name: String = "") {
+        self.file = file
+        self.index = index
+        self.method = method
+        self.url = url
+        self.name = name
+    }
+
+    public var key: TreeRequestKey { TreeRequestKey(file: file, index: index) }
+    public var folder: String { TreeFolder.of(file: file) }
+}
+
+public struct TreeRequestKey: Hashable, Sendable {
+    public var file: String
+    public var index: Int
+    public init(file: String, index: Int) { self.file = file; self.index = index }
+}
+
+/// How a request relates to the spec of its folder.
+public enum SpecLink: Hashable, Sendable {
+    /// No spec applies (no spec for the folder, the spec is loading, or the request goes to
+    /// another API than the spec describes).
+    case none
+    /// The operation the request sends (method + path template).
+    case linked(specID: String, operationID: String)
+    /// The request sends an operation that was in the spec and was removed from it: a warning.
+    case removed(specID: String, operation: String)
+    /// The request goes to the API of the spec, but the spec has no such operation.
+    case undocumented(specID: String)
+
+    public var specID: String? {
+        switch self {
+        case .none: nil
+        case .linked(let id, _), .removed(let id, _), .undocumented(let id): id
+        }
+    }
+
+    public var isDrift: Bool {
+        switch self {
+        case .removed, .undocumented: true
+        case .none, .linked: false
+        }
+    }
+}
+
+// MARK: - Linking
+
+/// Links the requests of a folder tree to the operations of the specs attached to its folders.
+public struct SpecLinker: Sendable {
+    public var specs: [FolderSpec]
+
+    public init(specs: [FolderSpec]) { self.specs = specs }
+
+    /// The specs that apply to a folder: those attached to it, then to its parent, … (nearest first).
+    public func specs(for folder: String) -> [FolderSpec] {
+        TreeFolder.chain(folder).flatMap { f in specs.filter { $0.folder == f } }
+    }
+
+    static let methods: Set<String> = Set(HTTPMethodName.all.map { $0.uppercased() })
+
+    /// `scheme://host[:port]` or the leading `{{variable}}` of a URL: which API a request goes to.
+    public static func base(of url: String) -> String? {
+        let s = url.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("{{"), let close = s.range(of: "}}") {
+            return String(s[..<close.upperBound]).replacingOccurrences(of: " ", with: "")
+        }
+        guard let scheme = s.range(of: "://") else { return nil }
+        let rest = s[scheme.upperBound...]
+        let host = rest.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+        return (s[..<scheme.upperBound] + host).lowercased()
+    }
+
+    /// The best operation over the specs of the request's folder: the most literal segments,
+    /// then the nearest folder.
+    public func operation(for request: TreeRequest) -> (spec: FolderSpec, operation: OpenAPIOperation)? {
+        guard Self.methods.contains(request.method.uppercased()) else { return nil }
+        var best: (spec: FolderSpec, operation: OpenAPIOperation, score: Int)?
+        for spec in specs(for: request.folder) {
+            guard let ops = spec.operations,
+                  let m = OperationMatcher.match(method: request.method, url: request.url, in: ops) else { continue }
+            if best == nil || m.score > best!.score { best = (spec, m.operation, m.score) }
+        }
+        return best.map { ($0.spec, $0.operation) }
+    }
+
+    /// Links every request. A request that matches no operation is `removed` when it matches an
+    /// operation the spec lost, `undocumented` when it goes to the same API base as requests that
+    /// do link to the spec (or to one of its absolute servers), else `none` (another API).
+    public func links(for requests: [TreeRequest]) -> [TreeRequestKey: SpecLink] {
+        var out: [TreeRequestKey: SpecLink] = [:]
+        var bases: [String: Set<String>] = [:]
+        for spec in specs {
+            bases[spec.id] = Set(spec.servers.compactMap(Self.base(of:)))
+        }
+        var unlinked: [TreeRequest] = []
+        for r in requests {
+            if let m = operation(for: r) {
+                out[r.key] = .linked(specID: m.spec.id, operationID: m.operation.id)
+                if let b = Self.base(of: r.url) { bases[m.spec.id, default: []].insert(b) }
+            } else {
+                unlinked.append(r)
+            }
+        }
+        for r in unlinked {
+            out[r.key] = link(unlinked: r, bases: bases)
+        }
+        return out
+    }
+
+    private func link(unlinked r: TreeRequest, bases: [String: Set<String>]) -> SpecLink {
+        guard Self.methods.contains(r.method.uppercased()) else { return .none }
+        let applicable = specs(for: r.folder).filter { $0.operations != nil }
+        for spec in applicable where !spec.removed.isEmpty {
+            let gone = spec.removed.compactMap(SpecOperationKey.operation(from:))
+            if let m = OperationMatcher.match(method: r.method, url: r.url, in: gone) {
+                return .removed(specID: spec.id, operation: m.operation.id)
+            }
+        }
+        guard let base = Self.base(of: r.url) else { return .none }
+        if let spec = applicable.first(where: { bases[$0.id]?.contains(base) == true }) {
+            return .undocumented(specID: spec.id)
+        }
+        return .none
+    }
+
+    /// Operations of a spec that no request links to, in spec order.
+    public func unusedOperations(of specID: String, links: [TreeRequestKey: SpecLink]) -> [OpenAPIOperation] {
+        guard let spec = specs.first(where: { $0.id == specID }), let ops = spec.operations else { return [] }
+        var used = Set<String>()
+        for case .linked(let id, let op) in links.values where id == specID { used.insert(op) }
+        return ops.filter { !used.contains($0.id) }
+    }
+}
+
+/// `GET /teas/{teaId}`: the identity of an operation across reloads of its spec.
+public enum SpecOperationKey {
+    public static func key(_ op: OpenAPIOperation) -> String { op.method.uppercased() + " " + op.path }
+
+    /// A bare operation for a key (for matching removed operations).
+    public static func operation(from key: String) -> OpenAPIOperation? {
+        let parts = key.split(separator: " ", maxSplits: 1)
+        guard parts.count == 2 else { return nil }
+        return OpenAPIOperation(method: String(parts[0]), path: String(parts[1]))
+    }
+}
+
+// MARK: - Removed operations across launches
+
+/// What the app remembers of a spec between loads (in Application Support, never in the user's
+/// folder): the operations it had, and those it lost (until they come back).
+public struct SpecSnapshot: Codable, Hashable, Sendable {
+    public var known: [String]
+    public var removed: [String]
+
+    public init(known: [String] = [], removed: [String] = []) {
+        self.known = known
+        self.removed = removed
+    }
+
+    /// After a load with `current` operations: what was known and is gone joins `removed`;
+    /// what is back leaves it.
+    public mutating func update(current: [String]) {
+        let now = Set(current)
+        let lost = Set(known).subtracting(now)
+        removed = Array(Set(removed).union(lost).subtracting(now)).sorted()
+        known = Array(now).sorted()
+    }
+
+    /// A removed operation the user no longer wants flagged (the request was deleted or fixed).
+    public mutating func forget(_ key: String) {
+        removed.removeAll { $0 == key }
+    }
+}
+
+/// Snapshots of every spec of one opened folder, in one JSON file.
+public struct SpecSnapshotStore: Sendable {
+    public let fileURL: URL
+    public private(set) var snapshots: [String: SpecSnapshot]
+
+    public init(fileURL: URL) {
+        self.fileURL = fileURL
+        snapshots = (try? Data(contentsOf: fileURL)).flatMap { try? JSONDecoder().decode([String: SpecSnapshot].self, from: $0) } ?? [:]
+    }
+
+    /// Records a load; returns the removed operations of the spec.
+    @discardableResult
+    public mutating func record(specID: String, operations: [OpenAPIOperation]) -> Set<String> {
+        var s = snapshots[specID] ?? SpecSnapshot()
+        s.update(current: operations.map(SpecOperationKey.key))
+        if snapshots[specID] != s {
+            snapshots[specID] = s
+            save()
+        }
+        return Set(s.removed)
+    }
+
+    public func removed(specID: String) -> Set<String> { Set(snapshots[specID]?.removed ?? []) }
+
+    public mutating func forget(specID: String, operation: String) {
+        snapshots[specID]?.forget(operation)
+        save()
+    }
+
+    func save() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(snapshots) else { return }
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: fileURL, options: .atomic)
+    }
+}
+
+// MARK: - Attaching specs to folders (and migrating 1.x collections)
+
+public enum SpecAttachment {
+    /// A spec of the folder before M14 (a collection) or a discovered spec file.
+    public struct Candidate: Sendable {
+        public var id: String
+        /// The folder of the spec file when it lives in the opened folder (not in `.teapot/`);
+        /// nil for specs added by URL or copied into `.teapot/specs/`.
+        public var fileFolder: String?
+        /// The folder set by the user (`settings.folder` in `.teapot/collections.json`).
+        public var configured: String?
+        public var operations: [OpenAPIOperation]?
+
+        public init(id: String, fileFolder: String?, configured: String?, operations: [OpenAPIOperation]?) {
+            self.id = id
+            self.fileFolder = fileFolder
+            self.configured = configured
+            self.operations = operations
+        }
+    }
+
+    /// The folder of a spec file path relative to the opened folder; nil when the file is in
+    /// `.teapot/` (copied there) or outside the folder.
+    public static func fileFolder(of relativePath: String?) -> String? {
+        guard let p = relativePath, !p.hasPrefix("/"), !p.contains("://") else { return nil }
+        if p == CollectionsConfig.directoryName || p.hasPrefix(CollectionsConfig.directoryName + "/") { return nil }
+        return TreeFolder.of(file: p)
+    }
+
+    /// Where each spec is attached:
+    /// 1. the folder the user chose, when it still exists;
+    /// 2. else the deepest folder holding every request that sends one of its operations, within
+    ///    the spec file's own folder (a spec added by URL or copied into `.teapot/`: anywhere);
+    /// 3. else the spec file's folder, or the opened folder.
+    /// Nothing is written: the result is kept in memory until the user changes something.
+    public static func resolve(_ candidates: [Candidate], requests: [TreeRequest], folders: Set<String>) -> [String: String] {
+        var out: [String: String] = [:]
+        for c in candidates {
+            if let configured = c.configured, configured.isEmpty || folders.contains(configured) {
+                out[c.id] = configured
+                continue
+            }
+            let scope = c.fileFolder ?? ""
+            guard let ops = c.operations, !ops.isEmpty else { out[c.id] = scope; continue }
+            let matching = requests.filter { r in
+                TreeFolder.isInside(r.folder, scope)
+                    && SpecLinker.methods.contains(r.method.uppercased())
+                    && OperationMatcher.match(method: r.method, url: r.url, in: ops) != nil
+            }
+            out[c.id] = matching.isEmpty ? scope : TreeFolder.commonAncestor(matching.map(\.folder))
+        }
+        return out
+    }
+}
+
+// MARK: - The tree
+
+/// A row of the one sidebar tree.
+public enum RequestTreeItem: Hashable, Sendable {
+    case folder(String)
+    /// A spec attached to the opened folder (folders show theirs in their own row).
+    case spec(String)
+    case file(String)
+    case request(file: String, index: Int)
+    /// Unused operations of a spec under one tag.
+    case tag(specID: String, tag: String)
+    /// An unused operation (greyed).
+    case operation(specID: String, operationID: String)
+
+    public var rowID: SidebarRowID {
+        switch self {
+        case .folder(let f): .folder(f)
+        case .spec(let id): .collection(id)
+        case .file(let f): .file(f)
+        case .request(let f, let i): .request(f, index: i)
+        case .tag(let s, let t): .tag(s, t)
+        case .operation(let s, let o): .operation(s, o)
+        }
+    }
+}
+
+public struct RequestTreeOptions: Hashable, Sendable {
+    /// Unused operations of the specs, greyed, grouped by tag (default: hidden, counted).
+    public var showUnused = false
+    /// Only requests with drift (removed operation, undocumented), and their files and folders.
+    public var onlyDrift = false
+    /// Sidebar filter text (name, URL, method).
+    public var filter = ""
+
+    public init(showUnused: Bool = false, onlyDrift: Bool = false, filter: String = "") {
+        self.showUnused = showUnused
+        self.onlyDrift = onlyDrift
+        self.filter = filter
+    }
+}
+
+public enum RequestTree {
+    public struct File: Sendable {
+        public var path: String
+        public var name: String
+        public var requests: [TreeRequest]
+
+        public init(path: String, name: String? = nil, requests: [TreeRequest]) {
+            self.path = path
+            self.name = name ?? (path.split(separator: "/").last.map(String.init) ?? path)
+            self.requests = requests
+        }
+    }
+
+    /// Folders (sorted), then files (sorted), then the unused operations of the folder's specs by
+    /// tag. The opened folder's own specs come first as `.spec` rows. Folders without requests
+    /// and without a spec are left out; with a filter or "only drift", so are rows that do not match.
+    public static func build(files: [File], linker: SpecLinker, links: [TreeRequestKey: SpecLink],
+                             options: RequestTreeOptions = RequestTreeOptions()) -> [OutlineNode<RequestTreeItem>] {
+        let filter = options.filter.trimmingCharacters(in: .whitespaces)
+        func keep(_ r: TreeRequest, in file: File) -> Bool {
+            if options.onlyDrift, links[r.key]?.isDrift != true { return false }
+            guard !filter.isEmpty else { return true }
+            return r.name.localizedCaseInsensitiveContains(filter) || r.url.localizedCaseInsensitiveContains(filter)
+                || r.method.localizedCaseInsensitiveContains(filter) || file.name.localizedCaseInsensitiveContains(filter)
+        }
+        let narrowed = options.onlyDrift || !filter.isEmpty
+        var folderSet = Set<String>()
+        for f in files { folderSet.formUnion(TreeFolder.chain(TreeFolder.of(file: f.path))) }
+        for s in linker.specs { folderSet.formUnion(TreeFolder.chain(s.folder)) }
+
+        func fileNodes(in folder: String) -> [OutlineNode<RequestTreeItem>] {
+            files.filter { TreeFolder.of(file: $0.path) == folder }
+                .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+                .compactMap { f in
+                    let requests = f.requests.filter { keep($0, in: f) }
+                    if narrowed, requests.isEmpty { return nil }
+                    return OutlineNode(id: RequestTreeItem.file(f.path).rowID, payload: .file(f.path),
+                                       children: requests.map { OutlineNode(id: RequestTreeItem.request(file: f.path, index: $0.index).rowID,
+                                                                            payload: .request(file: f.path, index: $0.index)) },
+                                       isExpandable: !f.requests.isEmpty)
+                }
+        }
+
+        func unusedNodes(in folder: String) -> [OutlineNode<RequestTreeItem>] {
+            guard options.showUnused, !narrowed else { return [] }
+            return linker.specs.filter { $0.folder == folder }.flatMap { spec -> [OutlineNode<RequestTreeItem>] in
+                let unused = Set(linker.unusedOperations(of: spec.id, links: links).map(\.id))
+                guard !unused.isEmpty, let ops = spec.operations else { return [] }
+                let doc = OpenAPIDocument(openAPIVersion: "3", title: "", version: "", operations: ops.filter { unused.contains($0.id) })
+                return doc.operationsByTag.map { group in
+                    OutlineNode(id: RequestTreeItem.tag(specID: spec.id, tag: group.tag).rowID, payload: .tag(specID: spec.id, tag: group.tag),
+                                children: group.operations.map {
+                                    OutlineNode(id: RequestTreeItem.operation(specID: spec.id, operationID: $0.id).rowID,
+                                                payload: .operation(specID: spec.id, operationID: $0.id))
+                                })
+                }
+            }
+        }
+
+        func children(of folder: String) -> [OutlineNode<RequestTreeItem>] {
+            let subfolders = folderSet.filter { !$0.isEmpty && TreeFolder.parent(of: $0) == folder }
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                .compactMap { sub -> OutlineNode<RequestTreeItem>? in
+                    let kids = children(of: sub)
+                    let hasSpec = linker.specs.contains { $0.folder == sub }
+                    if kids.isEmpty, narrowed || !hasSpec { return nil }
+                    return OutlineNode(id: RequestTreeItem.folder(sub).rowID, payload: .folder(sub), children: kids, isExpandable: true)
+                }
+            return subfolders + fileNodes(in: folder) + unusedNodes(in: folder)
+        }
+
+        let rootSpecs: [OutlineNode<RequestTreeItem>] = narrowed ? [] : linker.specs.filter { $0.folder.isEmpty }.map {
+            OutlineNode(id: RequestTreeItem.spec($0.id).rowID, payload: .spec($0.id))
+        }
+        return rootSpecs + children(of: "")
+    }
+
+    /// Visible rows; with a filter or "only drift" everything is expanded.
+    public static func rows(_ nodes: [OutlineNode<RequestTreeItem>], options: RequestTreeOptions,
+                            isExpanded: (RequestTreeItem) -> Bool) -> [OutlineRow<RequestTreeItem>] {
+        let all = options.onlyDrift || !options.filter.trimmingCharacters(in: .whitespaces).isEmpty
+        var map: [SidebarRowID: RequestTreeItem] = [:]
+        func index(_ ns: [OutlineNode<RequestTreeItem>]) { for n in ns { map[n.id] = n.payload; index(n.children) } }
+        index(nodes)
+        return Outline.flatten(nodes) { id in all || map[id].map(isExpanded) == true }
+    }
+
+    /// Counts for a folder row: its requests (subtree) and the unused operations of its own specs.
+    public static func counts(folder: String, files: [File], linker: SpecLinker,
+                              links: [TreeRequestKey: SpecLink]) -> (requests: Int, unused: Int, drift: Int) {
+        let inside = files.filter { TreeFolder.isInside(TreeFolder.of(file: $0.path), folder) }.flatMap(\.requests)
+        let unused = linker.specs.filter { $0.folder == folder }.reduce(0) { $0 + linker.unusedOperations(of: $1.id, links: links).count }
+        return (inside.count, unused, inside.filter { links[$0.key]?.isDrift == true }.count)
+    }
+}
