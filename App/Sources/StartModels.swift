@@ -304,6 +304,8 @@ final class FindOpenAPIModel {
     /// Spec URL → what was done with it ("Added by URL", "Saved as kettle.openapi.json").
     var added: [String: String] = [:]
     var error: String?
+    /// Files dropped on the sheet and added as collections.
+    var dropped: [String] = []
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let autoStart: Bool
 
@@ -359,6 +361,23 @@ final class FindOpenAPIModel {
         guard let workspace else { return }
         workspace.addSpecURL(spec.url.absoluteString)
         added[spec.id] = "Added by URL"
+    }
+
+    /// A spec file dropped on the sheet (downloaded from a page that builds its specs in the
+    /// browser): added like a file dropped on the sidebar.
+    func addDroppedFile(_ url: URL) -> Bool {
+        guard let workspace, let folder = workspace.folderURL, url.isFileURL else { return false }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return false }
+        guard case .openAPI = ImportDetector.detect(data: data).kind else {
+            error = "\(url.lastPathComponent) is not an OpenAPI or Swagger file."
+            return true
+        }
+        error = nil
+        workspace.addSpecFile(url, folderURL: folder)
+        dropped.append(url.lastPathComponent)
+        return true
     }
 
     /// Saved into the opened folder (committed with the requests) and added.
