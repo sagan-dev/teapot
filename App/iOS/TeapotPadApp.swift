@@ -82,7 +82,7 @@ private struct TeapotCommands: Commands {
                 .disabled(workspace?.folderURL == nil)
             Button("Find OpenAPI…") { workspace?.presentFindOpenAPI() }
                 .disabled(workspace?.folderURL == nil)
-            Button("Refresh Collection") { if let c = workspace?.selectedCollection { workspace?.refreshCollection(c) } }
+            Button("Refresh Spec") { if let c = workspace?.selectedCollection { workspace?.refreshCollection(c) } }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(workspace?.selectedCollection == nil)
             Divider()

@@ -86,8 +86,11 @@ struct HistoryEntry: Identifiable {
 enum SidebarItem: Hashable {
     case file(URL)
     case request(URL, Int)
+    /// A spec (formerly a collection) attached to the opened folder: its badge row.
     case collection(String)
-    /// Collection id + operation id (`POST /orders`).
+    /// M14: a folder of the one tree, by its folder-relative path.
+    case folder(String)
+    /// Spec id + operation id (`POST /orders`): an unused operation, greyed in the tree.
     case operation(String, String)
     /// A History row: its own selection value (selecting it opens the entry's item).
     case history(UUID)
@@ -129,6 +132,30 @@ final class Workspace {
     @ObservationIgnored var filesExpansionSeeded = false
     /// `collectionID + " " + tag`.
     var expandedTags: Set<String> = []
+    // M14 one tree
+    /// Expanded folder rows (folder-relative paths).
+    var expandedFolders: Set<String> = []
+    @ObservationIgnored var foldersExpansionSeeded = false
+    /// The folder each spec is attached to (worked out, or chosen in `.teapot/collections.json`).
+    var specFolders: [String: String] = [:]
+    /// Operations each spec lost since an earlier load (from `specSnapshots`).
+    var specRemoved: [String: Set<String>] = [:]
+    @ObservationIgnored var specSnapshots: SpecSnapshotStore?
+    @ObservationIgnored var treeCache: (key: Int, state: TreeState)?
+    /// The tree's filter menu: unused operations of the specs (default hidden, counted on the folder).
+    var showUnusedOperations = UserDefaults.standard.bool(forKey: "TeapotShowUnusedOperations") {
+        didSet { UserDefaults.standard.set(showUnusedOperations, forKey: "TeapotShowUnusedOperations") }
+    }
+    /// The tree's filter menu: only requests whose operation was removed or that are undocumented.
+    var showOnlyDrift = false
+    /// The operation documentation panel next to the editor.
+    var showSpecDocs = UserDefaults.standard.object(forKey: "TeapotShowSpecDocs") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showSpecDocs, forKey: "TeapotShowSpecDocs") }
+    }
+    /// The operation preview opens on this tab (Auth & Server… of a spec).
+    var operationTabRequest: OperationTab?
+    /// The file of the last `.http` run (the response's spec check).
+    var lastRunFileURL: URL?
     @ObservationIgnored var sessions: [String: OperationSession] = [:]
     /// The operation whose request ran last (for the contract check in the response panel).
     var lastOperationKey: String?
@@ -480,6 +507,11 @@ final class Workspace {
             expandedCollections = []
             expandedFiles = []
             expandedTags = []
+            expandedFolders = []
+            foldersExpansionSeeded = false
+            specFolders = [:]
+            specRemoved = [:]
+            treeCache = nil
             collectionsExpansionSeeded = false
             filesExpansionSeeded = false
         }
@@ -490,6 +522,7 @@ final class Workspace {
         lastOperationKey = nil
         runner = RequestRunner(globals: GlobalVariableStore(fileURL: Self.globalsURL(for: url)), executor: executor)
         cookieStore = CookieJarStore(directory: Self.cookiesDirectory(for: url))
+        specSnapshots = SpecSnapshotStore(fileURL: Self.specSnapshotsURL(for: url))
         cookieRevision += 1
         graphQL.reset(folder: url)
         #if os(macOS)
@@ -530,6 +563,9 @@ final class Workspace {
         mock.refreshRoutes(self)
         if selectedFile == nil { selectedFileURL = files.first?.url }
         expandedFiles = SidebarExpansion.reloaded(expandedFiles, seeded: &filesExpansionSeeded, ids: files.map(\.url), defaultExpanded: 3)
+        // Folders start expanded (the tree's first level); later reloads keep the user's state.
+        let folders = Set(treeFiles.flatMap { TreeFolder.chain(TreeFolder.of(file: $0.path)) }).filter { !$0.isEmpty }
+        expandedFolders = SidebarExpansion.reloaded(expandedFolders, seeded: &foldersExpansionSeeded, ids: folders.sorted(), defaultExpanded: folders.count)
     }
 
     func loadEnvironments() {
@@ -676,6 +712,16 @@ final class Workspace {
             select(entry.item)
             return
         }
+        // One tree: an operation that a request already sends opens that request.
+        if case .operation(let cid, let oid)? = item,
+           let key = treeState.links.filter({ $0.value == .linked(specID: cid, operationID: oid) }).keys
+               .min(by: { ($0.file, $0.index) < ($1.file, $1.index) }),
+           let file = file(atTreePath: key.file) {
+            expandedFiles.insert(file.url)
+            expandedFolders.formUnion(TreeFolder.chain(treeFolder(of: file)).filter { !$0.isEmpty })
+            select(.request(file.url, key.index))
+            return
+        }
         sidebarSelection = item
         switch item {
         case .file(let url):
@@ -685,10 +731,13 @@ final class Workspace {
             if let req = selectedFile?.parsed.requests[safeIndex: index] {
                 reveal(line: req.requestLineRange.startLine)
             }
-        case .collection(let id):
-            if expandedCollections.contains(id) { expandedCollections.remove(id) } else { expandedCollections.insert(id) }
+        case .collection:
+            break
+        case .folder(let path):
+            if expandedFolders.contains(path) { expandedFolders.remove(path) } else { expandedFolders.insert(path) }
         case .operation(let cid, let oid):
             expandedCollections.insert(cid)
+            if let folder = specFolders[cid] { expandedFolders.formUnion(TreeFolder.chain(folder).filter { !$0.isEmpty }) }
             // The tag group of the operation opens too (state, not a forced getter, so it can be
             // collapsed again).
             if let group = collection(id: cid)?.document?.operationsByTag.first(where: { $0.operations.contains { $0.id == oid } }) {
@@ -800,6 +849,7 @@ final class Workspace {
     ) {
         file.saveNow()
         lastOperationKey = nil
+        lastRunFileURL = file.url
         let fileURL = file.url
         startDetached(title: title, runAll: runAll, file: file.parsed, fileName: file.name,
                       baseDirectory: file.url.deletingLastPathComponent(),

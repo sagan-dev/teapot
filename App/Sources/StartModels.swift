@@ -138,6 +138,8 @@ final class NewRequestModel {
     /// Paths of the collection the request is created for (autocomplete after the base URL).
     var pathSuggestions: [String] = []
     var title = "New Request"
+    /// Called after the request was written (an operation added from a spec: the tree stays put).
+    @ObservationIgnored var onAdded: (() -> Void)?
     var note: String?
     var error: String?
 
@@ -231,6 +233,7 @@ final class NewRequestModel {
             file.text = edit.text
             file.saveNow()
             workspace.openFile(file.url, line: edit.requestLine)
+            onAdded?()
             return true
         } catch {
             self.error = String(describing: error)
@@ -264,6 +267,9 @@ final class AddOperationModel {
 
     var isYAML: Bool { ["yaml", "yml"].contains(fileURL.pathExtension.lowercased()) }
 
+    /// The folder whose requests the spec describes.
+    var workspaceFolder: String { workspace?.specFolder(collection) ?? "" }
+
     func save() -> Bool {
         do {
             let text = try String(contentsOf: fileURL, encoding: .utf8)
@@ -282,6 +288,7 @@ final class AddOperationModel {
         let opID = method.uppercased() + " " + path
         Task { [weak workspace] in
             await collection.load()
+            workspace?.collectionDidLoad(collection)
             workspace?.select(.operation(collection.id, opID))
         }
         return true
@@ -303,6 +310,8 @@ final class FindOpenAPIModel {
     var authHeaderValue = ""
     /// Spec URL → what was done with it ("Added by URL", "Saved as kettle.openapi.json").
     var added: [String: String] = [:]
+    /// The folder the spec is attached to (`""` = the opened folder): the requests it describes.
+    var folder = ""
     var error: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let autoStart: Bool
@@ -354,16 +363,16 @@ final class FindOpenAPIModel {
         task?.cancel()
     }
 
-    /// Added as a collection by URL: refreshed whenever the folder opens.
+    /// Attached by URL: refreshed whenever the folder opens (and with Refresh).
     func addByURL(_ spec: DiscoveredSpec) {
         guard let workspace else { return }
-        workspace.addSpecURL(spec.url.absoluteString)
-        added[spec.id] = "Added by URL"
+        workspace.addSpecURL(spec.url.absoluteString, attachTo: folder)
+        added[spec.id] = "Attached by URL to " + FolderLabel.text(folder)
     }
 
-    /// Saved into the opened folder (committed with the requests) and added.
+    /// Saved into the chosen folder (committed with its requests) and attached to it.
     func download(_ spec: DiscoveredSpec) {
-        guard let workspace, let folder = workspace.folderURL else { return }
+        guard let workspace, let root = workspace.folderURL, let folder = workspace.url(ofTreeFolder: self.folder) else { return }
         var name = spec.suggestedFileName
         var n = 2
         while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
@@ -379,8 +388,8 @@ final class FindOpenAPIModel {
             self.error = "Could not save \(name): \(error.localizedDescription)"
             return
         }
-        workspace.addSpecFile(url, folderURL: folder)
-        added[spec.id] = "Saved as \(name)"
+        workspace.addSpecFile(url, folderURL: root, attachTo: self.folder)
+        added[spec.id] = "Saved as \(self.folder.isEmpty ? name : self.folder + "/" + name)"
     }
 }
 
@@ -548,9 +557,10 @@ extension Workspace {
 
     // MARK: Presenting
 
-    func presentNewFile() {
+    func presentNewFile(in folder: String? = nil) {
         guard folderURL != nil else { return }
-        startSheet = .newFile(NewFileModel(workspace: self))
+        let target = folder ?? targetFolder
+        startSheet = .newFile(NewFileModel(workspace: self, folder: target == CollectionsConfig.directoryName ? "" : target))
     }
 
     func presentNewAPI() {
@@ -558,9 +568,13 @@ extension Workspace {
         startSheet = .newAPI(NewAPIModel(workspace: self))
     }
 
-    func presentFindOpenAPI(_ input: String = "", autoStart: Bool = false) {
+    /// Find OpenAPI…: the spec found is attached to `folder` (default: the selected folder).
+    func presentFindOpenAPI(_ input: String = "", autoStart: Bool = false, attachTo folder: String? = nil) {
         guard folderURL != nil else { return }
-        startSheet = .findOpenAPI(FindOpenAPIModel(workspace: self, input: input, autoStart: autoStart))
+        let model = FindOpenAPIModel(workspace: self, input: input, autoStart: autoStart)
+        let target = folder ?? targetFolder
+        model.folder = target == CollectionsConfig.directoryName ? "" : target
+        startSheet = .findOpenAPI(model)
     }
 
     /// New Request (⌘T): into the selected file, or Scratch when there is none.
@@ -580,16 +594,17 @@ extension Workspace {
         startSheet = .newRequest(model)
     }
 
-    /// "New Request in This API…" on a collection or one of its tags: the URL starts with the
-    /// collection's server as an environment variable (an existing one with the same value, or
-    /// `<name>Url` added to the current environment); the target is `<stem>.http` next to the spec.
+    /// "Add to File…" on an unused operation (or a new request for a spec): the URL starts with the
+    /// spec's server as an environment variable (an existing one with the same value, or
+    /// `<name>Url` added to the current environment); the target is a file of the spec's folder,
+    /// else `<stem>.http` in it. The sheet previews the request before anything is written.
     func presentNewRequest(in collection: APICollection, tag: String? = nil, operation: OpenAPIOperation? = nil) {
         guard let folder = folderURL else { return }
         let base = serverVariable(for: collection)
         var draft = RequestDraft(method: operation?.method ?? "GET", url: base.map { "{{\($0)}}" } ?? "", tag: tag ?? operation?.tags.first)
         if let operation {
             draft.url += operation.path.replacingOccurrences(of: #"\{([^}/]+)\}"#, with: "{{$1}}", options: .regularExpression)
-            draft.name = operation.operationId ?? ""
+            draft.name = operation.summary ?? operation.operationId ?? ""
             if let body = operation.requestBody, let media = body.content.first(where: \.isJSON) ?? body.content.first {
                 draft.headers = [HTTPHeader(name: "Content-Type", value: media.contentType)]
                 draft.body = media.allExamples.first?.value.map { $0.json(pretty: true) } ?? (media.isJSON ? "{\n  \n}" : "")
@@ -599,18 +614,21 @@ extension Workspace {
         } else {
             draft.url += "/"
         }
-        // `<collection-stem>.http` next to the spec (created when missing).
+        // A file of the spec's folder: the selected one, else the first; else `<stem>.http` there.
+        let specFolder = specFolder(collection)
         let stem = collection.fileName.replacingOccurrences(of: #"(\.openapi|\.swagger)?\.(json|ya?ml)$"#, with: "", options: [.regularExpression, .caseInsensitive])
         var relative = (stem.isEmpty ? NewAPIGenerator.slug(collection.name) : stem) + ".http"
-        if case .file(let url) = collection.source, let rel = FolderPath.relative(url.deletingLastPathComponent(), to: folder), !rel.isEmpty, rel != "." {
-            relative = rel + "/" + relative
-        }
-        let existing = files.first { $0.url.standardizedFileURL == folder.appendingPathComponent(relative).standardizedFileURL }
+        if !specFolder.isEmpty { relative = specFolder + "/" + relative }
+        let inFolder = files.filter { !isScratch($0) && treeFolder(of: $0) == specFolder }
+        let existing = inFolder.first { $0.url == selectedFileURL } ?? inFolder.first
+            ?? files.first { $0.url.standardizedFileURL == folder.appendingPathComponent(relative).standardizedFileURL }
         presentNewRequest(draft, target: existing.map { .file($0.url) } ?? .newFile)
         if case .newRequest(let model)? = startSheet {
             model.newFilePath = relative
             model.pathSuggestions = Array(Set(collection.document?.operations.map(\.path) ?? [])).sorted()
-            model.title = operation == nil ? "New Request in \(collection.name)" : "Duplicate as Request"
+            model.title = operation.map { "Add \($0.method) \($0.path) to File" } ?? "New Request in \(collection.name)"
+            // The worked-out attachments are written once the user adds a request from the spec.
+            model.onAdded = { [weak self] in self?.persistSpecAttachments() }
         }
     }
 
@@ -636,6 +654,21 @@ extension Workspace {
     func presentAddOperation(to collection: APICollection, tag: String = "") {
         guard case .file(let url) = collection.source else { return }
         startSheet = .addOperation(AddOperationModel(workspace: self, collection: collection, fileURL: url, tag: tag))
+    }
+
+    /// "Add Operation to Spec…" on an undocumented request: method and path from the request
+    /// (`{{id}}` segments become `{id}`), the body as the request example.
+    func presentAddOperation(to collection: APICollection, from request: HTTPRequestDefinition) {
+        presentAddOperation(to: collection)
+        guard case .addOperation(let model)? = startSheet else { return }
+        model.method = request.method.uppercased()
+        let segments = OperationMatcher.pathSegments(request.url).map { seg -> String in
+            guard seg.hasPrefix("{{"), seg.hasSuffix("}}") else { return seg }
+            return "{" + seg.dropFirst(2).dropLast(2).trimmingCharacters(in: .whitespaces) + "}"
+        }
+        model.path = "/" + segments.joined(separator: "/")
+        model.summary = request.name ?? ""
+        if let body = request.body?.sourceText, body.trimmingCharacters(in: .whitespaces).hasPrefix("{") { model.requestExample = body }
     }
 
     // MARK: Request actions (sidebar context menus)

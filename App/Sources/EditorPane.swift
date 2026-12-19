@@ -22,17 +22,32 @@ struct EditorPane: View {
                 ExpiredTokenChip(file: file, request: request)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 6)
+                if workspace.link(request, in: file) != .none {
+                    SpecLinkBar(file: file, request: request)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 6)
+                }
             }
             EditorTabBar(request: request, file: file)
             Divider()
-            ZStack {
-            editor(file: file, diagnostics: diagnostics, graphQL: graphQL, resolver: resolver)
-            .opacity(showData ? 0 : 1)
-            .allowsHitTesting(!showData)
-            if showData, let request {
-                RequestTabContent(file: file, request: request, tab: workspace.editorTab)
-                    .background(.background)
-            }
+            HStack(spacing: 0) {
+                ZStack {
+                editor(file: file, diagnostics: diagnostics, graphQL: graphQL, resolver: resolver)
+                .opacity(showData ? 0 : 1)
+                .allowsHitTesting(!showData)
+                if showData, let request {
+                    RequestTabContent(file: file, request: request, tab: workspace.editorTab)
+                        .background(.background)
+                }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // M14: the documentation of the operation the request sends (its folder's spec).
+                if workspace.showSpecDocs, !workspace.isCompactLayout, let request, let linked = workspace.linkedOperation(request, in: file) {
+                    Divider()
+                    SpecDocsPanel(file: file, request: request, linked: linked)
+                        .frame(width: 270)
+                        .transition(.move(edge: .trailing))
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
@@ -105,7 +120,12 @@ struct EditorPane: View {
             completion: { text, caret, manual in
                 // Completion works on the whole file; ranges come back into the block.
                 let full = block == nil ? text : file.text
-                guard var result = graphQL.completion(fileText: full, offset: caret + offset, file: file, resolver: resolver, manual: manual) else { return nil }
+                var result = graphQL.completion(fileText: full, offset: caret + offset, file: file, resolver: resolver, manual: manual)
+                // M14: paths, query parameters, headers and body fields from the folder's spec.
+                if result == nil, let spec = SpecCompletion.complete(text: full, offset: caret + offset, operations: workspace.specOperations(for: file)) {
+                    result = EditorCompletion(items: spec.items, replaceRange: spec.replaceRange)
+                }
+                guard var result else { return nil }
                 result.replaceRange.location -= offset
                 return result.replaceRange.location >= 0 ? result : nil
             },

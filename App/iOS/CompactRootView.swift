@@ -94,29 +94,39 @@ struct CompactHomeView: View {
                     Text(workspace.folderError ?? "No .http files in this folder").foregroundStyle(.secondary)
                 }
             } header: {
-                Text("HTTP Files")
+                Text("Requests")
             }
 
+            // M14: the specs of the folders; their operations that no request sends yet.
             let loaded = workspace.collections.filter { $0.document != nil }
             if !loaded.isEmpty {
-                Section("Collections") {
+                Section {
                     ForEach(loaded) { collection in
+                        let unused = workspace.unusedOperations(of: collection)
                         DisclosureGroup {
-                            ForEach(collection.document?.operations ?? [], id: \.id) { op in
+                            ForEach(unused, id: \.id) { op in
                                 NavigationLink(value: CompactRoute.operation(collection.id, op.id)) {
                                     HStack(spacing: 8) {
-                                        MethodBadge(method: op.method)
+                                        MethodBadge(method: op.method).opacity(0.6)
                                         VStack(alignment: .leading, spacing: 1) {
-                                            Text(op.displayName).lineLimit(1)
-                                            Text(op.path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                                            Text(op.displayName).lineLimit(1).foregroundStyle(.secondary)
+                                            Text(op.path).font(.caption.monospaced()).foregroundStyle(.tertiary).lineLimit(1)
                                         }
                                     }
                                 }
                             }
                         } label: {
-                            Label("\(collection.name) · \(collection.operationCount)", systemImage: "books.vertical")
+                            VStack(alignment: .leading, spacing: 1) {
+                                Label(collection.name, systemImage: "doc.text")
+                                Text("\(FolderLabel.text(workspace.specFolder(collection))) · \(unused.count) unused")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
+                } header: {
+                    Text("Unused Operations")
+                } footer: {
+                    Text("Operations of the folder specs that no request sends yet. Open one to send it or add it to a file.")
                 }
             }
         }

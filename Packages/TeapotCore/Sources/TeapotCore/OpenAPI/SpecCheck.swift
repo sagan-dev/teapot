@@ -352,7 +352,7 @@ public enum SpecCompletion {
     }
 
     /// Properties, including those of every `oneOf` / `anyOf` alternative.
-    static func flattenedProperties(_ schema: Schema) -> [Schema.Property] {
+    public static func flattenedProperties(_ schema: Schema) -> [Schema.Property] {
         var out = schema.properties
         for alt in schema.alternatives {
             for p in alt.properties where !out.contains(where: { $0.name == p.name }) { out.append(p) }

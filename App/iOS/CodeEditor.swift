@@ -228,7 +228,7 @@ struct CodeEditor: UIViewRepresentable {
             let ns = textView.text as NSString
             if afterTyping, panel.isHidden {
                 guard caret.location > 0, let c = Unicode.Scalar(ns.character(at: caret.location - 1)),
-                      CharacterSet.letters.contains(c) || c == "_" || c == "$" || c == "@" else { return }
+                      CharacterSet.letters.contains(c) || c == "_" || c == "$" || c == "@" || c == "/" || c == "?" || c == "&" || c == "\"" else { return }
             }
             guard let result = provider(textView.text, caret.location, manual), !result.items.isEmpty else {
                 hideCompletion()

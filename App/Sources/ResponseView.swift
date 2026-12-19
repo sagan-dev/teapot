@@ -746,7 +746,8 @@ private struct ConsoleList: View {
     }
 }
 
-/// "Matches schema" / "3 issues" for responses of an OpenAPI operation.
+/// "Matches schema" / "3 issues" for responses of an OpenAPI operation, and (M14) for responses
+/// of a `.http` request that sends an operation of its folder's spec ("Status 418 not described").
 private struct ContractBadge: View {
     @Environment(Workspace.self) private var workspace
     let response: HTTPResponseRecord
@@ -755,20 +756,8 @@ private struct ContractBadge: View {
     var body: some View {
         if let key = workspace.lastOperationKey, let session = workspace.sessions[key],
            let check = session.contractCheck(for: response) {
-            Button {
-                showIssues.toggle()
-            } label: {
-                Label(check.title, systemImage: check.passed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .foregroundStyle(check.passed ? Theme.statusColor(200) : .orange)
-                    .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background((check.passed ? Theme.statusColor(200) : Color.orange).opacity(0.14), in: .capsule)
-            }
-            .buttonStyle(.plain)
-            .help("Contract check against the \(check.responseKey ?? "documented") response schema")
-            .popover(isPresented: $showIssues) {
+            badge(title: check.title, passed: check.passed,
+                  help: "Contract check against the \(check.responseKey ?? "documented") response schema") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Contract check").font(.headline)
                     Text("\(session.operation.id) → \(check.responseKey ?? "?") \(check.contentType ?? "")")
@@ -781,9 +770,43 @@ private struct ContractBadge: View {
                         Text("• \(issue.description)").font(.caption.monospaced())
                     }
                 }
+            }
+        } else if let result = workspace.selectedResult, let check = workspace.specResponseCheck(for: result) {
+            let issues = check.issues
+            let title = issues.isEmpty ? "Matches spec" : issues.count == 1 ? (issues[0].field == "status" ? "Undocumented status" : "1 spec issue") : "\(issues.count) spec issues"
+            badge(title: title, passed: issues.isEmpty,
+                  help: "Checked against \(check.operation.operation.id) of \(check.operation.collection.name)") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(check.operation.operation.method.uppercased()) \(check.operation.operation.path) · \(check.operation.collection.name)")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                    if issues.isEmpty {
+                        Text("The status and the body match the spec.")
+                    } else {
+                        SpecIssueList(title: "Response check", issues: issues)
+                    }
+                }
+            }
+        }
+    }
+
+    private func badge<Popover: View>(title: String, passed: Bool, help: String, @ViewBuilder popover: @escaping () -> Popover) -> some View {
+        Button {
+            showIssues.toggle()
+        } label: {
+            Label(title, systemImage: passed ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .foregroundStyle(passed ? Theme.statusColor(200) : .orange)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background((passed ? Theme.statusColor(200) : Color.orange).opacity(0.14), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .popover(isPresented: $showIssues) {
+            popover()
                 .padding(12)
                 .frame(maxWidth: 460, alignment: .leading)
-            }
         }
     }
 }

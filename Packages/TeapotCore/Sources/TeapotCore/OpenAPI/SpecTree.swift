@@ -61,7 +61,8 @@ public struct FolderSpec: Sendable {
     public var operations: [OpenAPIOperation]?
     /// `METHOD /path` of operations that were in an earlier copy of the spec and are gone now.
     public var removed: Set<String>
-    /// Absolute server URLs of the spec (their `scheme://host` counts as the API's base).
+    /// Server URLs of the spec as written (`https://{region}.shop.example/v1`, `/api`): their
+    /// `scheme://host` counts as the API's base, their path as the base path before operation paths.
     public var servers: [String]
 
     public init(id: String, folder: String, operations: [OpenAPIOperation]?, removed: Set<String> = [], servers: [String] = []) {
@@ -161,29 +162,75 @@ public struct SpecLinker: Sendable {
         var best: (spec: FolderSpec, operation: OpenAPIOperation, score: Int)?
         for spec in specs(for: request.folder) {
             guard let ops = spec.operations,
-                  let m = OperationMatcher.match(method: request.method, url: request.url, in: ops) else { continue }
+                  let m = Self.match(method: request.method, url: request.url, in: ops, basePaths: Self.basePaths(spec.servers)) else { continue }
             if best == nil || m.score > best!.score { best = (spec, m.operation, m.score) }
         }
         return best.map { ($0.spec, $0.operation) }
     }
 
+    /// The path segments of the servers (`https://x.example/api/v1` → `[api, v1]`, `/v1` → `[v1]`).
+    public static func basePaths(_ servers: [String]) -> [[String]] {
+        servers.map { server in
+            var path = Substring(server)
+            if let r = path.range(of: "://") {
+                path = path[r.upperBound...]
+                path = path.firstIndex(of: "/").map { path[$0...] } ?? ""
+            }
+            return path.split(separator: "/").map(String.init)
+        }
+    }
+
+    /// Method + path template, where the segments before the template must be nothing (the base
+    /// is in a variable such as `{{baseUrl}}`) or one of the servers' base paths: so
+    /// `{{shop}}/shop/api/orders/1` does not link to `GET /orders/{id}` of a spec served at `/v1`.
+    public static func match(method: String, url: String, in operations: [OpenAPIOperation], basePaths: [[String]]) -> (operation: OpenAPIOperation, score: Int)? {
+        let segments = OperationMatcher.pathSegments(url)
+        var best: (operation: OpenAPIOperation, score: Int)?
+        for op in operations where op.method.caseInsensitiveCompare(method) == .orderedSame {
+            let count = op.path.split(separator: "/").count
+            guard let literals = OperationMatcher.score(template: op.path, segments: segments), literals > 0 || count == 0 else { continue }
+            let prefix = Array(segments.prefix(segments.count - count))
+            guard prefix.isEmpty || basePaths.contains(where: { basePathMatches($0, prefix) }) else { continue }
+            let s = literals * 100 - prefix.count
+            if best == nil || s > best!.score { best = (op, s) }
+        }
+        return best
+    }
+
+    static func basePathMatches(_ base: [String], _ prefix: [String]) -> Bool {
+        guard base.count == prefix.count else { return false }
+        return zip(base, prefix).allSatisfy { b, p in
+            b == p || p.contains("{{") || (b.hasPrefix("{") && b.hasSuffix("}"))
+        }
+    }
+
     /// Links every request. A request that matches no operation is `removed` when it matches an
-    /// operation the spec lost, `undocumented` when it goes to the same API base as requests that
-    /// do link to the spec (or to one of its absolute servers), else `none` (another API).
+    /// operation the spec lost, `undocumented` when it goes to the API the spec describes, else
+    /// `none` (another API). A base (`{{baseUrl}}`, `https://host`) is the spec's API when it is
+    /// the host of one of its servers, or when at least half of the requests in the spec's folder
+    /// that go to it send one of its operations (a `{{baseUrl}}` shared with other APIs is not).
     public func links(for requests: [TreeRequest]) -> [TreeRequestKey: SpecLink] {
         var out: [TreeRequestKey: SpecLink] = [:]
-        var bases: [String: Set<String>] = [:]
-        for spec in specs {
-            bases[spec.id] = Set(spec.servers.compactMap(Self.base(of:)))
-        }
+        var linkedPerBase: [String: [String: Int]] = [:]
         var unlinked: [TreeRequest] = []
         for r in requests {
             if let m = operation(for: r) {
                 out[r.key] = .linked(specID: m.spec.id, operationID: m.operation.id)
-                if let b = Self.base(of: r.url) { bases[m.spec.id, default: []].insert(b) }
+                if let b = Self.base(of: r.url) { linkedPerBase[m.spec.id, default: [:]][b, default: 0] += 1 }
             } else {
                 unlinked.append(r)
             }
+        }
+        var bases: [String: Set<String>] = [:]
+        for spec in specs {
+            var set = Set(spec.servers.filter { !$0.contains("{") }.compactMap(Self.base(of:)))
+            for (base, linked) in linkedPerBase[spec.id] ?? [:] {
+                let total = requests.filter {
+                    TreeFolder.isInside($0.folder, spec.folder) && Self.methods.contains($0.method.uppercased()) && Self.base(of: $0.url) == base
+                }.count
+                if linked * 2 >= total { set.insert(base) }
+            }
+            bases[spec.id] = set
         }
         for r in unlinked {
             out[r.key] = link(unlinked: r, bases: bases)
@@ -196,7 +243,7 @@ public struct SpecLinker: Sendable {
         let applicable = specs(for: r.folder).filter { $0.operations != nil }
         for spec in applicable where !spec.removed.isEmpty {
             let gone = spec.removed.compactMap(SpecOperationKey.operation(from:))
-            if let m = OperationMatcher.match(method: r.method, url: r.url, in: gone) {
+            if let m = Self.match(method: r.method, url: r.url, in: gone, basePaths: Self.basePaths(spec.servers)) {
                 return .removed(specID: spec.id, operation: m.operation.id)
             }
         }
@@ -306,8 +353,11 @@ public enum SpecAttachment {
         /// The folder set by the user (`settings.folder` in `.teapot/collections.json`).
         public var configured: String?
         public var operations: [OpenAPIOperation]?
+        /// Server URLs as written (base paths before operation paths).
+        public var servers: [String]
 
-        public init(id: String, fileFolder: String?, configured: String?, operations: [OpenAPIOperation]?) {
+        public init(id: String, fileFolder: String?, configured: String?, operations: [OpenAPIOperation]?, servers: [String] = []) {
+            self.servers = servers
             self.id = id
             self.fileFolder = fileFolder
             self.configured = configured
@@ -341,7 +391,7 @@ public enum SpecAttachment {
             let matching = requests.filter { r in
                 TreeFolder.isInside(r.folder, scope)
                     && SpecLinker.methods.contains(r.method.uppercased())
-                    && OperationMatcher.match(method: r.method, url: r.url, in: ops) != nil
+                    && SpecLinker.match(method: r.method, url: r.url, in: ops, basePaths: SpecLinker.basePaths(c.servers)) != nil
             }
             out[c.id] = matching.isEmpty ? scope : TreeFolder.commonAncestor(matching.map(\.folder))
         }

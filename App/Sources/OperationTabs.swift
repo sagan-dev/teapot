@@ -186,7 +186,7 @@ struct AuthView: View {
         Form {
             Section("This request") {
                 Picker("Auth", selection: $session.state.auth) {
-                    Text("Inherit from collection").tag(AuthSelection.inherit)
+                    Text("Inherit from folder spec").tag(AuthSelection.inherit)
                     Text("No auth").tag(AuthSelection.none)
                     ForEach(session.document.securitySchemes) { s in
                         Text("\(s.name) — \(s.summary)").tag(AuthSelection.scheme(s.name))
@@ -250,7 +250,7 @@ struct AuthView: View {
                 }
             }
 
-            Section("Collection — \(session.collection.name)") {
+            Section("Folder spec — \(session.collection.name) (\(FolderLabel.text(workspace.specFolder(session.collection))))") {
                 Picker("Default", selection: Binding(
                     get: { settings.authSelection },
                     set: { sel in

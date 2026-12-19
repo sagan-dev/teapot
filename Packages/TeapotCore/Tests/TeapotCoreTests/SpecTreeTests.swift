@@ -34,12 +34,25 @@ struct SpecTreeTests {
     // MARK: Linking
 
     @Test func methodAndPathTemplateLinkARequest() {
-        let linker = SpecLinker(specs: [FolderSpec(id: "fleet.openapi.json", folder: "Kettle Fleet", operations: Self.fleetOps)])
+        let linker = SpecLinker(specs: [FolderSpec(id: "fleet.openapi.json", folder: "Kettle Fleet", operations: Self.fleetOps,
+                                                   servers: ["https://{env}.fleet.example/api"])])
         let get = Self.r("Kettle Fleet/fleet.http", 0, "GET", "{{baseUrl}}/kettles/42")
         let boil = Self.r("Kettle Fleet/fleet.http", 1, "POST", "https://fleet.example/api/kettles/7/boil?now=1")
         let links = linker.links(for: [get, boil])
         #expect(links[get.key] == .linked(specID: "fleet.openapi.json", operationID: "GET /kettles/{id}"))
         #expect(links[boil.key] == .linked(specID: "fleet.openapi.json", operationID: "POST /kettles/{id}/boil"))
+    }
+
+    @Test func onlyTheServersBasePathMayComeBeforeTheTemplate() {
+        let linker = SpecLinker(specs: [FolderSpec(id: "s", folder: "", operations: [Self.op("GET", "/orders/{id}")], servers: ["https://shop.example/{basePath}"])])
+        let base = Self.r("a.http", 0, "GET", "{{baseUrl}}/orders/7")
+        let version = Self.r("a.http", 1, "GET", "https://shop.example/v1/orders/7")
+        let otherAPI = Self.r("a.http", 2, "GET", "{{baseUrl}}/shop/api/orders/7")
+        let links = linker.links(for: [base, version, otherAPI])
+        #expect(links[base.key] == .linked(specID: "s", operationID: "GET /orders/{id}"))
+        #expect(links[version.key] == .linked(specID: "s", operationID: "GET /orders/{id}"))
+        #expect(links[otherAPI.key] == .undocumented(specID: "s"))  // same {{baseUrl}}, no such path
+        #expect(SpecLinker.basePaths(["https://x.example/api/v1", "/v2", "https://x.example"]) == [["api", "v1"], ["v2"], []])
     }
 
     @Test func aSpecAppliesToSubfoldersButNotToSiblings() {
@@ -71,6 +84,18 @@ struct SpecTreeTests {
         #expect(links[otherAPI.key] == SpecLink.none)
         #expect(links[graphQL.key] == SpecLink.none)
         #expect(links[sameBase.key]?.isDrift == true)
+    }
+
+    @Test func aBaseSharedWithOtherAPIsFlagsNothing() {
+        let linker = SpecLinker(specs: [FolderSpec(id: "s", folder: "", operations: Self.fleetOps)])
+        let one = Self.r("a.http", 0, "GET", "{{baseUrl}}/kettles")
+        let others = (1...3).map { Self.r("a.http", $0, "GET", "{{baseUrl}}/anything/\($0)") }
+        let links = linker.links(for: [one] + others)
+        #expect(links[one.key] == .linked(specID: "s", operationID: "GET /kettles"))
+        #expect(others.allSatisfy { links[$0.key] == SpecLink.none })
+        // Half of them send the spec's operations: the rest are undocumented.
+        let half = linker.links(for: [one, others[0]])
+        #expect(half[others[0].key] == .undocumented(specID: "s"))
     }
 
     @Test func aRemovedOperationIsAWarningNotUndocumented() {
