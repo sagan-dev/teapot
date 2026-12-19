@@ -197,7 +197,7 @@ struct FindOpenAPISheet: View {
                     SecureField("Value", text: $model.authHeaderValue, prompt: Text("Bearer {{token}}"))
                 }
             } footer: {
-                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …), and looks the host up in \(SpecCatalog.defaultSources.map(\.name).joined(separator: ", ")) (its list is kept for a day). Only GET requests, at most 25, nothing outside this host except links the pages point to and the directory's specs.")
+                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …), and looks the host up in \(SpecCatalog.defaultSources.map(\.name).joined(separator: ", ")) (each list is kept for a day). Only GET requests, at most 25, nothing outside this host except links the pages point to and the directories' specs.")
             }
             if let error = model.error {
                 Text(error).foregroundStyle(.red)

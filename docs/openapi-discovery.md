@@ -15,6 +15,8 @@
    - next to the page: `openapi.json`, `openapi.yaml`, `swagger.json`, `v3/api-docs`;
    - on the host: `/openapi.json`, `/openapi.yaml`, `/v3/api-docs`, `/swagger.json`, `/.well-known/api-catalog`, `/api-docs`, `/v2/api-docs`, `/swagger/v1/swagger.json`, `/api/openapi.json`, `/docs/openapi.json`, `/.well-known/openapi.json`, `/v3/api-docs.yaml`, `/apis.json`.
 
+4. **Spec directories.** The host, or a parent domain (`api.example.com` → `example.com`), is looked up in [APIs.guru](https://apis.guru) and then in the [Teapot catalog](https://github.com/sagan-dev/teapot-catalog), which adds APIs that APIs.guru lacks in the same `list.json` format. Each list is downloaded at most once a day; only the matching specs are fetched.
+
 Every candidate goes through the same parser as the Collections section, so Swagger 2.0 is converted to OpenAPI 3.0 on the way. A spec found at several addresses, or as identical content, is listed once, with "also at …".
 
 The list under **Checked** shows each request as it goes: the status, a redirect, "spec: …", or why it was not a spec.
