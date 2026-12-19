@@ -34,9 +34,13 @@ public struct CollectionsConfig: Codable, Hashable, Sendable {
         /// Index into `servers`; `nil` = environment `baseUrl` when defined, else the first server.
         public var server: Int?
         public var serverVariables: [String: String]?
+        /// M14: the folder the spec is attached to (`""` = the opened folder); nil = worked out
+        /// from the spec file's place and the requests that use it (`SpecAttachment`).
+        public var folder: String?
 
         public init(authScheme: String? = nil, authVariables: AuthVariables? = nil, authProfile: String? = nil,
-                    server: Int? = nil, serverVariables: [String: String]? = nil) {
+                    server: Int? = nil, serverVariables: [String: String]? = nil, folder: String? = nil) {
+            self.folder = folder
             self.authScheme = authScheme
             self.authVariables = authVariables
             self.authProfile = authProfile

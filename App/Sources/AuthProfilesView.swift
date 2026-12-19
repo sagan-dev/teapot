@@ -26,7 +26,7 @@ struct AuthProfilesView: View {
                 ContentUnavailableView {
                     Label("No auth profiles", systemImage: "person.badge.key")
                 } description: {
-                    Text("Add a \"Security\": {\"Auth\": {…}} section to an environment in http-client.env.json, or create one from an OpenAPI oauth2 / openIdConnect scheme in the collection's Auth tab.")
+                    Text("Add a \"Security\": {\"Auth\": {…}} section to an environment in http-client.env.json, or create one from an OpenAPI oauth2 / openIdConnect scheme in the Auth settings of a folder spec (its badge ▸ Auth & Server…).")
                 }
             } else {
                 List {

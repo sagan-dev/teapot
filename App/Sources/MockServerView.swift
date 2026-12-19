@@ -76,7 +76,7 @@ private struct MockServerBar: View {
                 .onChange(of: mock.includeCollections) { mock.refreshRoutes(workspace) }
             Button("Reload Routes", systemImage: "arrow.clockwise") { mock.refreshRoutes(workspace) }
                 .labelStyle(.iconOnly)
-                .help("Read the .http files and collections again")
+                .help("Read the .http files and specs again")
         }
         .checkboxToggleStyle()
         .padding(.horizontal, 14)
@@ -94,7 +94,7 @@ private struct MockRoutesList: View {
             Text("Routes (\(mock.routes.count))").font(.headline)
             if mock.routes.isEmpty {
                 ContentUnavailableView("No mocked requests", systemImage: "theatermasks",
-                                       description: Text("Add `# @mock 200` above a request, keep JetBrains `<>` response files, or add an OpenAPI collection."))
+                                       description: Text("Add `# @mock 200` above a request, keep JetBrains `<>` response files, or attach an OpenAPI spec to a folder."))
             }
             ForEach(mock.routesBySource, id: \.source) { group in
                 Text(group.source).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)

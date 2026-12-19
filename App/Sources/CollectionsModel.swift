@@ -31,6 +31,10 @@ final class APICollection: Identifiable {
     private(set) var refreshError: String?
     /// "3 operations added, 1 removed" after a refresh that changed the spec.
     private(set) var lastChange: String?
+    /// When the spec was last read or fetched successfully (the badge's "2m").
+    private(set) var loadedAt: Date?
+    /// Bumped on every load (the tree's links are recomputed).
+    private(set) var revision = 0
 
     static let refreshOnOpenKey = "TeapotRefreshCollectionsOnOpen"
     /// Settings ▸ Requests: specs added by URL are fetched again whenever the folder opens.
@@ -84,6 +88,7 @@ final class APICollection: Identifiable {
             }
             document = doc
             error = nil
+            loadedAt = Date()
         } catch let e as OpenAPIError {
             document = nil
             error = e.description
@@ -91,6 +96,7 @@ final class APICollection: Identifiable {
             document = nil
             self.error = error.localizedDescription
         }
+        revision += 1
     }
 
     private func fetchRemote(_ url: URL, network: Bool) async throws -> String {
@@ -203,22 +209,26 @@ extension Workspace {
         let freshIDs = Set(fresh.map(\.id))
         for c in list {
             if freshIDs.contains(c.id) {
-                Task { await c.load(network: network) }
+                Task { [weak self] in await c.load(network: network); self?.collectionDidLoad(c) }
             } else if case .file = c.source, !c.isLoading {
-                Task { await c.load(network: false) }
+                Task { [weak self] in await c.load(network: false); self?.collectionDidLoad(c) }
             }
         }
+        resolveSpecAttachments()
     }
 
-    /// Refresh (⌘R on a collection): a conditional GET for a spec added by URL, a re-read for a file.
+    /// Refresh (⌘R on a spec): a conditional GET for a spec added by URL, a re-read for a file.
     func refreshCollection(_ collection: APICollection) {
-        Task { await collection.load(network: true) }
+        Task { [weak self] in await collection.load(network: true); self?.collectionDidLoad(collection) }
     }
 
-    /// The collection selected in the sidebar (⌘R refreshes it).
+    /// The spec of the selected row (⌘R refreshes it): a spec badge, an operation, a folder with a spec.
     var selectedCollection: APICollection? {
-        guard case .collection(let id)? = sidebarSelection else { return nil }
-        return collections.first { $0.id == id }
+        switch sidebarSelection {
+        case .collection(let id)?, .operation(let id, _)?: return collections.first { $0.id == id }
+        case .folder(let path)?: return specs(attachedTo: path).first
+        default: return nil
+        }
     }
 
     func refreshAllCollections() {
@@ -263,14 +273,17 @@ extension Workspace {
 
     /// Adds a spec file. Files outside the workspace are copied into `.teapot/specs/` so the
     /// collection stays reachable (sandbox) and the config stays relative and git-friendly.
-    func addSpecFile() {
+    func addSpecFile(attachTo folder: String? = nil) {
         guard let folderURL else { return }
-        pickFile(types: [.json, .yaml], directory: folderURL, message: "Choose an OpenAPI 3.0 / 3.1 or Swagger 2.0 file (JSON or YAML)") { [weak self] url in
-            self?.addSpecFile(url, folderURL: folderURL)
+        pickFile(types: [.json, .yaml], directory: url(ofTreeFolder: folder ?? "") ?? folderURL,
+                 message: "Choose an OpenAPI 3.0 / 3.1 or Swagger 2.0 file (JSON or YAML)") { [weak self] url in
+            self?.addSpecFile(url, folderURL: folderURL, attachTo: folder)
         }
     }
 
-    func addSpecFile(_ url: URL, folderURL: URL) {
+    /// Adds a spec file; `attachTo` sets the folder it describes (else worked out: its own folder,
+    /// or the folder whose requests use it).
+    func addSpecFile(_ url: URL, folderURL: URL, attachTo folder: String? = nil) {
         var relative: String
         if let inside = FolderPath.relative(url, to: folderURL) {
             relative = inside
@@ -287,12 +300,15 @@ extension Workspace {
         }
         collectionsConfig.collections.removeAll { $0.path == relative }
         collectionsConfig.collections.append(.init(path: relative))
+        if let folder { collectionsConfig.settings[relative, default: .init()].folder = folder }
         saveCollectionsConfig()
         reloadCollections()
         expandedCollections.insert(relative)
+        revealFolder(folder)
     }
 
-    func addSpecURL(_ text: String) {
+    /// Adds a spec by URL, attached to `folder` (else worked out from the requests that use it).
+    func addSpecURL(_ text: String, attachTo folder: String? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), url.scheme == "http" || url.scheme == "https" else {
             collectionsError = "Enter an http(s) URL of an OpenAPI document."
@@ -300,9 +316,16 @@ extension Workspace {
         }
         collectionsConfig.collections.removeAll { $0.url == trimmed }
         collectionsConfig.collections.append(.init(url: trimmed))
+        if let folder { collectionsConfig.settings[trimmed, default: .init()].folder = folder }
         saveCollectionsConfig()
         reloadCollections()
         expandedCollections.insert(trimmed)
+        revealFolder(folder)
+    }
+
+    func revealFolder(_ folder: String?) {
+        guard let folder, !folder.isEmpty else { return }
+        expandedFolders.formUnion(TreeFolder.chain(folder).filter { !$0.isEmpty })
     }
 
     func removeCollection(_ collection: APICollection) {

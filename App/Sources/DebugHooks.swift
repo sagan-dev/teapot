@@ -316,6 +316,60 @@ enum DebugHooks {
             log("done")
             return
         }
+        // `tree`: the one tree (M14) for screenshots: the Kettle Fleet spec attached to its folder,
+        // a request linked to an operation with the docs panel, sent to the mock server.
+        // `-TeapotTreeDemo unused|drift|addToFile|findOpenAPI` shows the other states.
+        if mode == "tree" {
+            for _ in 0..<60 where workspace.collections.contains(where: { $0.document == nil && $0.error == nil }) {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if let kettle = workspace.collections.first(where: { $0.id == "kettle.openapi.json" }) {
+                workspace.attachSpec(kettle, to: "Kettle Fleet")
+            }
+            workspace.collapsedSections = ["templates"]
+            workspace.expandedFiles = []
+            workspace.mock.start(workspace)
+            for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+            workspace.selectedEnvironment = "mock"
+            workspace.showSpecDocs = true
+            workspace.editorTab = .request
+            let demo = UserDefaults.standard.string(forKey: "TeapotTreeDemo") ?? ""
+            if let fleet = workspace.files.first(where: { $0.relativePath == "Kettle Fleet/fleet.http" }) {
+                workspace.expandedFiles.insert(fleet.url)
+            }
+            if let mock = workspace.files.first(where: { $0.relativePath == "mock.http" }) {
+                workspace.expandedFiles.insert(mock.url)
+                let index = demo == "drift" ? (mock.parsed.requests.firstIndex { $0.url.hasSuffix("/kombucha") } ?? 0) : 0
+                if let r = mock.parsed.requests[safeIndex: index] {
+                    workspace.select(.request(mock.url, r.index))
+                    workspace.run(r, in: mock)
+                    for _ in 0..<100 where workspace.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+                }
+            }
+            switch demo {
+            case "unused":
+                workspace.showUnusedOperations = true
+                if let kettle = workspace.collection(id: "kettle.openapi.json"), let op = workspace.unusedOperations(of: kettle).first {
+                    for g in kettle.document?.operationsByTag ?? [] { workspace.expandedTags.insert(Workspace.tagKey(kettle.id, g.tag)) }
+                    workspace.select(.operation(kettle.id, op.id))
+                }
+            case "drift":
+                workspace.showOnlyDrift = true
+            case "addToFile":
+                workspace.showUnusedOperations = true
+                if let tea = workspace.collection(id: "teashop.openapi.yaml"), let op = workspace.unusedOperations(of: tea).first(where: { $0.method == "POST" }) {
+                    workspace.presentAddToFile(tea, operation: op)
+                }
+            case "findOpenAPI":
+                workspace.select(.folder("Kettle Fleet"))
+                workspace.presentFindOpenAPI("http://127.0.0.1:\(workspace.mock.port)", autoStart: true, attachTo: "Kettle Fleet")
+            default:
+                break
+            }
+            try? await Task.sleep(for: .seconds(2))
+            log("done")
+            return
+        }
         // `open`: only the fresh samples with auth.http selected (screenshots).
         if mode == "open" {
             if let f = workspace.files.first(where: { $0.relativePath == "auth.http" }) {
@@ -369,15 +423,32 @@ enum DebugHooks {
                 try? await Task.sleep(for: .milliseconds(40))
             }
         }
+        // One tree (M14): an unused operation opens its preview; a used one opens its request.
+        workspace.showUnusedOperations = true
         for c in workspace.collections {
+            let unused = Set(workspace.unusedOperations(of: c).map(\.id))
             for op in c.document?.operations ?? [] {
                 workspace.select(.operation(c.id, op.id))
-                if workspace.activeSession == nil { log("FAIL operation \(c.id) \(op.id)") }
+                if unused.contains(op.id) {
+                    if workspace.activeSession == nil { log("FAIL operation \(c.id) \(op.id)") }
+                } else if case .request? = workspace.sidebarSelection {
+                } else {
+                    log("FAIL used operation \(c.id) \(op.id) did not open its request")
+                }
                 selected += 1
                 try? await Task.sleep(for: .milliseconds(40))
             }
         }
+        workspace.showUnusedOperations = false
         log("selected \(selected) rows")
+        let tree = workspace.treeState
+        let linked = tree.links.values.filter { if case .linked = $0 { true } else { false } }.count
+        let drift = tree.links.values.filter(\.isDrift).count
+        let unusedTotal = workspace.collections.reduce(0) { $0 + workspace.unusedOperations(of: $1).count }
+        log("tree specs=\(workspace.specFolders.sorted { $0.key < $1.key }.map { "\($0.key)→\($0.value.isEmpty ? "/" : $0.value)" }.joined(separator: ",")) linked=\(linked) drift=\(drift) unused=\(unusedTotal)")
+        if let folder = workspace.folderURL, FileManager.default.fileExists(atPath: CollectionsConfig.fileURL(in: folder).path) {
+            log("FAIL .teapot/collections.json written without a user action")
+        }
         // Send a few operations to the mock server.
         workspace.mock.start(workspace)
         for _ in 0..<40 where !workspace.mock.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
@@ -385,7 +456,8 @@ enum DebugHooks {
         log("mock running=\(workspace.mock.isRunning) port=\(workspace.mock.port)")
         var sent = 0
         for c in workspace.collections {
-            for op in (c.document?.operations ?? []).filter({ $0.method == "GET" && !$0.path.contains("{") }).prefix(2) {
+            let unused = Set(workspace.unusedOperations(of: c).map(\.id))
+            for op in (c.document?.operations ?? []).filter({ $0.method == "GET" && !$0.path.contains("{") && unused.contains($0.id) }).prefix(2) {
                 workspace.select(.operation(c.id, op.id))
                 guard let s = workspace.activeSession else { continue }
                 workspace.runOperation(s)

@@ -16,6 +16,12 @@ struct OperationView: View {
     var body: some View {
         VStack(spacing: 0) {
             OperationRequestBar(session: session)
+                .onAppear {
+                    if let t = workspace.operationTabRequest { tab = t; workspace.operationTabRequest = nil }
+                }
+                .onChange(of: workspace.operationTabRequest) { _, t in
+                    if let t { tab = t; workspace.operationTabRequest = nil }
+                }
             Divider()
             AuthSetupBanner(session: session)
             header
@@ -111,16 +117,14 @@ struct OperationView: View {
                 Text(note).foregroundStyle(.secondary)
             }
             Spacer()
-            Menu("Save to .http") {
-                ForEach(workspace.files) { file in
-                    Button(file.relativePath) { workspace.saveOperation(session, to: file) }
-                }
-                if !workspace.files.isEmpty { Divider() }
-                Button("New File…") { workspace.saveOperationToNewFile(session) }
+            Button {
+                workspace.presentAddToFile(session)
+            } label: {
+                Label("Add to File…", systemImage: "plus.square")
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Append this request with # @name \(session.operation.operationId ?? "…") to an .http file")
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .help("Turn this operation into a request of an .http file in \(FolderLabel.text(workspace.specFolder(session.collection))), with a preview first")
             Button("Reset") {
                 session.state = session.generator.initialState()
                 session.httpOverride = nil

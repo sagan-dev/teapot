@@ -136,7 +136,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var requests: some View {
         Toggle("Show Templates in the sidebar", isOn: $showTemplates)
-        Toggle("Refresh collections added by URL when a folder opens", isOn: $refreshCollectionsOnOpen)
+        Toggle("Refresh specs attached by URL when a folder opens", isOn: $refreshCollectionsOnOpen)
         Text("Off: the cached copy in .teapot/cache/ is used until you choose Refresh.")
             .font(.caption).foregroundStyle(.secondary)
         Toggle("Follow redirects", isOn: $followRedirects)

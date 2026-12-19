@@ -29,7 +29,7 @@ struct NewAPISheet: View {
                 }
             } footer: {
                 if model.createOpenAPI {
-                    Text("An empty spec with the environments as servers. It shows under Collections; add operations to it from there.")
+                    Text("An empty spec with the environments as servers, attached to the opened folder: it describes the new requests (completion, checks, docs). Add operations to it from its badge in the tree.")
                 }
             }
             previewSection(plan)
@@ -196,8 +196,9 @@ struct FindOpenAPISheet: View {
                     TextField("Name", text: $model.authHeaderName).codeInput(ascii: true)
                     SecureField("Value", text: $model.authHeaderValue, prompt: Text("Bearer {{token}}"))
                 }
+                FolderPicker(selection: $model.folder, label: "Attach to")
             } footer: {
-                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …), and looks the host up in \(SpecCatalog.defaultSources.map(\.name).joined(separator: ", ")) (each list is kept for a day). Only GET requests, at most 25, nothing outside this host except links the pages point to and the directories' specs.")
+                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …), and looks the host up in \(SpecCatalog.defaultSources.map(\.name).joined(separator: ", ")) (each list is kept for a day). Only GET requests, at most 25, nothing outside this host except links the pages point to and the directories' specs. The spec found describes the requests of the folder it is attached to; your .http files are not changed.")
             }
             if let error = model.error {
                 Text(error).foregroundStyle(.red)
@@ -307,10 +308,10 @@ struct FindOpenAPISheet: View {
                         Label(done, systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
                     } else {
                         HStack {
-                            Button("Add by URL") { model.addByURL(spec) }
-                                .help("Kept as a URL and fetched again when the folder opens")
+                            Button("Attach by URL") { model.addByURL(spec) }
+                                .help("Kept as a URL, fetched again when the folder opens and with Refresh")
                             Button("Save to Folder") { model.download(spec) }
-                                .help("Saved as \(spec.suggestedFileName), committed with your requests")
+                                .help("Saved as \(spec.suggestedFileName) in \(FolderLabel.text(model.folder)), committed with your requests")
                         }
                         .controlSize(.small)
                     }
@@ -400,7 +401,7 @@ struct AddOperationSheet: View {
                     }
                 }
             } footer: {
-                Text("Written into \(model.fileURL.lastPathComponent); the rest of the file is kept as it is.")
+                Text("Written into \(model.fileURL.lastPathComponent), the spec of \(FolderLabel.text(model.workspaceFolder)); the rest of the file is kept as it is. Requests that send it link to it by method and path.")
             }
             if hasBody {
                 Section("Request body example (JSON)") {

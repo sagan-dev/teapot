@@ -13,12 +13,16 @@ struct RequestOperationMatch {
 }
 
 extension Workspace {
-    /// The best match over the loaded collections (the resolved URL, so `{{baseUrl}}` and a
-    /// server base path such as `/v1` do not matter).
-    func operationMatch(for request: HTTPRequestDefinition) -> RequestOperationMatch? {
+    /// M14: the operation the request sends in its folder's spec; else (a URL that only matches
+    /// once resolved) the best match over the specs that apply to the file's folder.
+    func operationMatch(for request: HTTPRequestDefinition, in file: HTTPFileDocument? = nil) -> RequestOperationMatch? {
+        if let file, let linked = linkedOperation(request, in: file) {
+            return RequestOperationMatch(collection: linked.collection, document: linked.document, operation: linked.operation)
+        }
         let url = resolver.resolve(request.url).text
+        let applicable = file.map { f in Set(TreeFolder.chain(treeFolder(of: f)).flatMap { specs(attachedTo: $0).map(\.id) }) }
         var best: (match: RequestOperationMatch, score: Int)?
-        for c in collections {
+        for c in collections where applicable?.contains(c.id) ?? true {
             guard let doc = c.document, let m = OperationMatcher.match(method: request.method, url: url, in: doc.operations) else { continue }
             if best == nil || m.score > best!.score {
                 best = (RequestOperationMatch(collection: c, document: doc, operation: m.operation), m.score)
@@ -70,7 +74,7 @@ struct AuthTab: View {
     var body: some View {
         let headers = RequestForm(text: file.text, requestIndex: request.index)?.headers ?? []
         let auth = RequestAuth(headers: headers, tags: request.tags)
-        let match = workspace.operationMatch(for: request)
+        let match = workspace.operationMatch(for: request, in: file)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let error {
@@ -125,7 +129,7 @@ struct AuthTab: View {
 
     private func label(_ kind: RequestAuth.Kind, match: RequestOperationMatch?) -> String {
         guard kind == .none else { return kind.rawValue }
-        return match == nil ? "Inherit from folder/profile" : "Inherit from collection"
+        return match == nil ? "Inherit from folder/profile" : "Inherit from folder spec"
     }
 
     /// The new auth of another type, keeping what carries over (a token stays a token).
@@ -545,7 +549,7 @@ struct OperationSecuritySection: View {
             if e.source == .collectionDefault {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("!").font(.caption.weight(.semibold)).foregroundStyle(AuthStyle.warning)
-                    Text("\(match.collection.fileName) declares no securitySchemes, so requirements below come from the collection default. Add them in the backend to get per-operation scopes.")
+                    Text("\(match.collection.fileName) declares no securitySchemes, so requirements below come from the folder spec's default profile. Add them in the backend to get per-operation scopes.")
                         .font(.caption)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -558,7 +562,7 @@ struct OperationSecuritySection: View {
                 if e.isPublic {
                     Text("The spec marks this operation as public: no auth needed.").font(.callout).foregroundStyle(.secondary)
                 } else if e.alternatives.isEmpty {
-                    Text("The collection has no default auth profile. Pick one in the collection's Auth tab.")
+                    Text("The folder spec has no default auth profile. Pick one in the spec's Auth settings (its badge ▸ Auth & Server…).")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 ForEach(Array(e.alternatives.enumerated()), id: \.offset) { i, alternative in

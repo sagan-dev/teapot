@@ -13,7 +13,7 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
   - `TeapotSnapshot`, `DebugSnapshot`, `TeapotImportBase64`, `JSContextGroupSetExecutionTimeLimit`;
   - `DebugDemoRepo`, `TeapotStartMock`, `TeapotRunAll`, `TeapotDemoSchedules`;
   - `TeapotFoldDemo`, `TeapotFoldDelay`, `TeapotSceneStyle`, `TeapotInlineVariable`, `TeapotAddVariable`, `TeapotSampleEnvironment`, `TeapotShowSettings`, `TeapotOpenPath`, `TeapotOpenEnv`, `TeapotResponseRaw`, `TeapotDataTab`, `TeapotWholeFile`, `TeapotTestsTab`, `TeapotAddTestDemo`, `TeapotVariablePopover`, `TeapotOpenRequest`, `TeapotMarkupPreview`, `TeapotOIDCIssuer`, `TeapotSoakCount`, `footprintMB`, `TeapotShowRequestTab`, `TeapotStartSheet`, `TeapotM13Demo`, `TeapotCRLF`, `TeapotM13Check`, `M13CHECK`;
-  - `DebugMirror`, `TeapotSidebarDemo`, `TeapotRegression`.
+  - `DebugMirror`, `TeapotSidebarDemo`, `TeapotRegression`, `TeapotTreeDemo`.
 - [ ] `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` are the ones you mean to ship.
 
 ## 2. Automated regression pass (Debug builds)
@@ -27,8 +27,11 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
 5. The window is resized small, then large (macOS).
 6. Variables, Schedules, Cookie Jar, Network Settings and Source Control open (Source Control is macOS only).
 7. A cURL command is pasted into Import.
+8. The tree is linked (`TPREG tree specs=… linked= drift= unused=`), and `.teapot/collections.json` is not written by opening the folder.
 
 `-TeapotRegression keep` reuses the copy from the previous launch. Use it for the relaunch check.
+
+`-TeapotRegression tree` attaches the Kettle Fleet spec to its folder, starts the mock and opens a linked request with the Docs panel, for screenshots. `-TeapotTreeDemo unused|drift|addToFile|findOpenAPI` shows the other states.
 
 `-TeapotRegression open` only opens the copy on `auth.http`, for screenshots. Add `-AppleShowScrollBars Always` (or `WhenScrolling`) to try both scroller styles for this app only; the system setting is not changed.
 
@@ -44,6 +47,7 @@ Pass when:
 
 - [ ] There are no `FAIL` lines.
 - [ ] `collections=2 loaded=2 hidden=0`, on the first launch and on both relaunches.
+- [ ] `tree specs=kettle.openapi.json→/,teashop.openapi.yaml→/ linked=9 drift=3 unused=9`.
 - [ ] `GET /kettles → 200`, `GET /teas → 200` and the `mock.http` request answer.
 - [ ] The run ends with `done`.
 

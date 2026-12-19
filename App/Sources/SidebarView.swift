@@ -1,14 +1,20 @@
 import SwiftUI
 import TeapotCore
 
+/// M14 "One tree": one Requests section (folders → .http files → requests, with the optional
+/// OpenAPI spec of a folder as a badge and its unused operations greyed), then History and
+/// Templates.
 struct SidebarView: View {
     @Environment(Workspace.self) private var workspace
     @State private var filter = UserDefaults.standard.string(forKey: "TeapotSearch") ?? ""
     @State private var addingURL = false
+    /// The folder the spec added by URL is attached to.
+    @State private var urlFolder = ""
     @State private var specURL = ""
     @FocusState private var specURLFocused: Bool
     /// Move to Trash… waits for this confirmation.
     @State private var trashing: HTTPFileDocument?
+    @State private var trashingSpec: APICollection?
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -16,54 +22,10 @@ struct SidebarView: View {
             if workspace.folderURL != nil {
                 if !filter.isEmpty, !workspace.collections.isEmpty {
                     OperationSearchSection(query: filter)
-                } else {
-                    collectionsSection
                 }
+                requestsSection
 
-                Section(isExpanded: workspace.isSectionExpanded("files")) {
-                    ForEach(fileRows) { row in
-                        fileRowView(row).compactSidebarRow()
-                    }
-                    if workspace.files.isEmpty {
-                        Text("No .http files in this folder")
-                            .foregroundStyle(.secondary)
-                            .font(.callout)
-                    }
-                } header: {
-                    HStack {
-                        Text("HTTP Files")
-                        Spacer()
-                        Text("\(workspace.files.count)").monospacedDigit()
-                        HTTPFilesAddMenu()
-                    }
-                    .scrollerSafeTrailing()
-                }
-
-                if !workspace.history.isEmpty {
-                    Section("History", isExpanded: workspace.isSectionExpanded("history")) {
-                        ForEach(workspace.history) { entry in
-                            HStack(spacing: 6) {
-                                MethodBadge(method: entry.method)
-                                Text(entry.title).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(entry.status.map(String.init) ?? "ERR")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundStyle(entry.status.map { Theme.statusColor($0) } ?? .red)
-                            }
-                            .font(.callout)
-                            .scrollerSafeTrailing()
-                            // Its own selection value: the same request is also a row of HTTP Files.
-                            .tag(SidebarItem.history(entry.id))
-                            .compactSidebarRow()
-                            .swipeActions(edge: .trailing) {
-                                Button("Delete", systemImage: "trash", role: .destructive) { workspace.deleteHistoryEntry(entry.id) }
-                            }
-                            .contextMenu {
-                                Button("Remove from History", systemImage: "trash", role: .destructive) { workspace.deleteHistoryEntry(entry.id) }
-                            }
-                        }
-                    }
-                }
+                historySection
             }
             TemplatesSection()
         }
@@ -71,50 +33,44 @@ struct SidebarView: View {
         .compactSidebarRows()
         // Dropping a Postman collection / environment JSON or a HAR recording opens the import sheet.
         // Dropping a file: detected like a paste (Postman, HAR, cURL text, OpenAPI, .http text);
-        // an OpenAPI / Swagger file is added as a collection right away.
+        // an OpenAPI / Swagger file is attached to the selected folder right away.
         .dropDestination(for: URL.self) { urls, _ in
             guard let folder = workspace.folderURL, let url = urls.first, url.isFileURL else { return false }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url) else { return false }
             if case .openAPI = ImportDetector.detect(data: data).kind {
-                workspace.addSpecFile(url, folderURL: folder)
+                workspace.addSpecFile(url, folderURL: folder, attachTo: workspace.targetFolder)
             } else {
                 workspace.showImport(data: data, fileName: url.lastPathComponent)
             }
             return true
         }
-        .searchable(text: $filter, placement: .sidebar, prompt: workspace.collections.isEmpty ? "Filter requests" : "Search operations and requests")
+        .searchable(text: $filter, placement: .sidebar, prompt: workspace.collections.isEmpty ? "Filter requests" : "Search requests and operations")
         .sheet(isPresented: $addingURL) {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Add OpenAPI from URL").font(.headline)
-                Text("The spec is downloaded when the folder opens; the URL is stored in .teapot/collections.json.")
+                Text("Attach OpenAPI from URL").font(.headline)
+                Text("The spec describes the requests of \(FolderLabel.text(urlFolder)). It is downloaded when the folder opens (Refresh updates it); the URL is stored in .teapot/collections.json.")
                     .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 TextField("https://api.example.com/openapi.json", text: $specURL)
                     .textFieldStyle(.roundedBorder)
                     .codeInput(ascii: true)
                     .keyboardTypeURL()
                     .focused($specURLFocused)
-                    .onSubmit {
-                        guard !specURL.isEmpty else { return }
-                        workspace.addSpecURL(specURL)
-                        addingURL = false
-                        specURL = ""
-                    }
+                    .onSubmit(addURL)
                     .onMac { $0.frame(width: 420) }
+                FolderPicker(selection: $urlFolder)
                 HStack {
                     Spacer()
                     Button("Cancel") { addingURL = false }.keyboardShortcut(.cancelAction)
-                    Button("Add") {
-                        workspace.addSpecURL(specURL)
-                        addingURL = false
-                        specURL = ""
-                    }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(specURL.isEmpty)
+                    Button("Attach", action: addURL)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(specURL.isEmpty)
                 }
             }
             .padding(20)
+            .onMac { $0.frame(width: 460) }
             .initialFocus($specURLFocused, true)
         }
         .confirmationDialog("Move \(trashing?.name ?? "") to the Trash?",
@@ -123,6 +79,13 @@ struct SidebarView: View {
             Button("Cancel", role: .cancel) {}
         } message: { file in
             Text("\(SidebarView.requestCount(file)) in \(file.relativePath). Undo is offered right after.")
+        }
+        .confirmationDialog("Move \(trashingSpec?.fileName ?? "") to the Trash?",
+                            isPresented: Binding(get: { trashingSpec != nil }, set: { if !$0 { trashingSpec = nil } }), presenting: trashingSpec) { spec in
+            Button("Move to Trash", role: .destructive) { workspace.moveSpecToTrash(spec) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The spec file is deleted and its folder has no spec any more. The .http files are not touched. Undo is offered right after.")
         }
         #if os(macOS)
         .onDeleteCommand {
@@ -146,13 +109,14 @@ struct SidebarView: View {
                     Spacer()
                     #if os(iOS)
                     // The header's "+" scrolls away with the list; this one stays.
-                    HTTPFilesAddMenu().font(.body)
+                    TreeFilterMenu().font(.body)
+                    HTTPFilesAddMenu(addingURL: $addingURL, urlFolder: $urlFolder).font(.body)
                     #endif
                     Button {
                         workspace.reload()
                     } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless)
-                        .help("Reload files and environments")
+                        .help("Reload files, specs and environments")
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -163,16 +127,69 @@ struct SidebarView: View {
         }
     }
 
-    // MARK: Collections
+    @ViewBuilder
+    private var historySection: some View {
+        if !workspace.history.isEmpty {
+            Section("History", isExpanded: workspace.isSectionExpanded("history")) {
+                ForEach(workspace.history) { entry in
+                    HStack(spacing: 6) {
+                        MethodBadge(method: entry.method)
+                        Text(entry.title).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Text(entry.status.map(String.init) ?? "ERR")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(entry.status.map { Theme.statusColor($0) } ?? .red)
+                    }
+                    .font(.callout)
+                    .scrollerSafeTrailing()
+                    // Its own selection value: the same request is also a row of the tree.
+                    .tag(SidebarItem.history(entry.id))
+                    .compactSidebarRow()
+                    .swipeActions(edge: .trailing) {
+                        Button("Delete", systemImage: "trash", role: .destructive) { workspace.deleteHistoryEntry(entry.id) }
+                    }
+                    .contextMenu {
+                        Button("Remove from History", systemImage: "trash", role: .destructive) { workspace.deleteHistoryEntry(entry.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func addURL() {
+        guard !specURL.isEmpty else { return }
+        workspace.addSpecURL(specURL, attachTo: urlFolder)
+        addingURL = false
+        specURL = ""
+    }
+
+    // MARK: Requests (the one tree)
 
     @ViewBuilder
-    private var collectionsSection: some View {
-        Section(isExpanded: workspace.isSectionExpanded("collections")) {
-            ForEach(collectionRows) { row in
-                CollectionOutlineRow(row: row).compactSidebarRow()
+    private var requestsSection: some View {
+        let state = workspace.treeState
+        let options = RequestTreeOptions(showUnused: workspace.showUnusedOperations, onlyDrift: workspace.showOnlyDrift, filter: filter)
+        let nodes = RequestTree.build(files: state.files, linker: state.linker, links: state.links, options: options)
+        let rows = RequestTree.rows(nodes, options: options) { item in
+            switch item {
+            case .folder(let path): workspace.expandedFolders.contains(path)
+            case .file(let path): workspace.file(atTreePath: path).map { workspace.expandedFiles.contains($0.url) } ?? false
+            case .tag(let sid, let tag): workspace.expandedTags.contains(Workspace.tagKey(sid, tag))
+            default: false
             }
-            if workspace.collections.isEmpty {
-                Text("No OpenAPI specs. Name a file *.openapi.yaml or add one with +.")
+        }
+        Section(isExpanded: workspace.isSectionExpanded("files")) {
+            ForEach(rows) { row in
+                TreeRowView(row: row, state: state, trashing: $trashing, trashingSpec: $trashingSpec,
+                            addingURL: $addingURL, urlFolder: $urlFolder)
+                    .compactSidebarRow()
+            }
+            if workspace.files.isEmpty, workspace.collections.isEmpty {
+                Text("No .http files in this folder")
+                    .foregroundStyle(.secondary)
+                    .font(.callout)
+            } else if rows.isEmpty, workspace.showOnlyDrift {
+                Label("No drift: every request matches its spec", systemImage: "checkmark.seal")
                     .foregroundStyle(.secondary)
                     .font(.callout)
             }
@@ -181,8 +198,7 @@ struct SidebarView: View {
                 Button {
                     workspace.showHiddenCollections()
                 } label: {
-                    Label(hidden.count == 1 ? "1 spec removed from the sidebar – Show" : "\(hidden.count) specs removed from the sidebar – Show",
-                          systemImage: "eye.slash")
+                    Label(hidden.count == 1 ? "1 spec hidden – Show" : "\(hidden.count) specs hidden – Show", systemImage: "eye.slash")
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
@@ -195,168 +211,487 @@ struct SidebarView: View {
             }
         } header: {
             HStack {
-                Text("Collections")
+                Text("Requests")
                 Spacer()
-                Menu {
-                    Button("New API…", systemImage: "sparkles") { workspace.presentNewAPI() }
-                    Button("Find OpenAPI…", systemImage: "magnifyingglass") { workspace.presentFindOpenAPI() }
-                    Divider()
-                    Button("Add Spec File…") { workspace.addSpecFile() }
-                    Button("Add from URL…") { addingURL = true }
-                    Divider()
-                    Button("Show Removed Specs (\(workspace.hiddenCollectionPaths.count))") { workspace.showHiddenCollections() }
-                        .disabled(workspace.hiddenCollectionPaths.isEmpty)
-                    Button("Refresh All Collections") { workspace.refreshAllCollections() }
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help("Add an OpenAPI collection")
+                Text("\(state.files.reduce(0) { $0 + $1.requests.count })").monospacedDigit()
+                TreeFilterMenu()
+                HTTPFilesAddMenu(addingURL: $addingURL, urlFolder: $urlFolder)
             }
             .scrollerSafeTrailing()
-        }
-    }
-
-    private func matches(_ req: HTTPRequestDefinition) -> Bool {
-        guard !filter.isEmpty else { return true }
-        return req.displayName.localizedCaseInsensitiveContains(filter)
-            || req.url.localizedCaseInsensitiveContains(filter)
-            || req.method.localizedCaseInsensitiveContains(filter)
-    }
-
-    // MARK: Files outline
-
-    /// Files → requests as flat rows with unique ids (see `Outline`).
-    private var fileRows: [OutlineRow<FileOutlinePayload>] {
-        let nodes: [OutlineNode<FileOutlinePayload>] = workspace.files.compactMap { file in
-            let requests = file.parsed.requests.filter(matches)
-            guard filter.isEmpty || !requests.isEmpty || file.name.localizedCaseInsensitiveContains(filter) else { return nil }
-            let path = file.url.path
-            return OutlineNode(id: .file(path), payload: .file(file), children: requests.map {
-                OutlineNode(id: .request(path, index: $0.index), payload: .request(file, $0))
-            })
-        }
-        return Outline.flatten(nodes) { id in
-            guard !filter.isEmpty || id.raw.hasPrefix("file:") else { return true }
-            return !filter.isEmpty || workspace.files.contains { SidebarRowID.file($0.url.path) == id && workspace.expandedFiles.contains($0.url) }
-        }
-    }
-
-    @ViewBuilder
-    private func fileRowView(_ row: OutlineRow<FileOutlinePayload>) -> some View {
-        switch row.payload {
-        case .file(let file):
-            OutlineDisclosureRow(row: row, toggle: { toggleFile(file) }) {
-                FileRowContent(file: file, isSelected: workspace.sidebarSelection == .file(file.url))
-            }
-            .tag(SidebarItem.file(file.url))
-            .help("\(file.relativePath) · \(Self.requestCount(file))")
-            .contextMenu {
-                Button("Run All Requests", systemImage: "forward.fill") { workspace.runAll(in: file) }
-                    .disabled(file.parsed.requests.isEmpty || workspace.isRunning)
-                Button("New Request in This File…", systemImage: "plus.square") { workspace.presentNewRequest(target: .file(file.url)) }
-                Divider()
-                Button("New HTTP File…", systemImage: "doc.badge.plus") { workspace.presentNewFile() }
-                if Platform.canReveal {
-                    Button("Show in Finder") { Platform.reveal([file.url]) }
-                }
-                Divider()
-                Button("Move to Trash…", systemImage: "trash", role: .destructive) { trashing = file }
-            }
-            .swipeActions(edge: .trailing) {
-                Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = file }
-                #if os(iOS)
-                Button("Run All", systemImage: "forward.fill") { workspace.runAll(in: file) }
-                    .tint(.green)
-                #endif
-            }
-        case .request(let file, let req):
-            OutlineDisclosureRow(row: row, toggle: {}) {
-                HStack(spacing: 6) {
-                    MethodBadge(method: req.method)
-                    Text(req.displayName)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .font(.callout)
-            }
-            .tag(SidebarItem.request(file.url, req.index))
-            .help("\(req.method) \(req.url)")
-            .contextMenu {
-                Button("Run", systemImage: "play.fill") { workspace.run(req, in: file) }.disabled(workspace.isRunning)
-                Button("Add Request Below…", systemImage: "plus.square") {
-                    workspace.presentNewRequest(target: .file(file.url), insertAfter: req.index)
-                }
-                Button("Duplicate", systemImage: "plus.square.on.square") { workspace.duplicateRequest(req.index, in: file) }
-                let others = workspace.files.filter { $0.url != file.url && !workspace.isScratch($0) }
-                if !others.isEmpty {
-                    Menu("Move to") {
-                        ForEach(others, id: \.url) { target in
-                            Button(target.relativePath) { workspace.moveRequest(req.index, from: file, to: target) }
-                        }
-                    }
-                }
-                Divider()
-                Button("Delete Request", systemImage: "trash", role: .destructive) { workspace.deleteRequest(req.index, in: file) }
-            }
-            .swipeActions(edge: .trailing) {
-                Button("Delete", systemImage: "trash", role: .destructive) { workspace.deleteRequest(req.index, in: file) }
-            }
         }
     }
 
     static func requestCount(_ file: HTTPFileDocument) -> String {
         file.parsed.requests.count == 1 ? "1 request" : "\(file.parsed.requests.count) requests"
     }
+}
+
+/// "the opened folder" / "Kettle Fleet".
+enum FolderLabel {
+    static func text(_ folder: String) -> String {
+        if folder.isEmpty { return "the opened folder" }
+        if folder == CollectionsConfig.directoryName { return "Scratch" }
+        return folder
+    }
+}
+
+/// A folder of the tree (for attaching a spec, or a new file).
+struct FolderPicker: View {
+    @Environment(Workspace.self) private var workspace
+    @Binding var selection: String
+    var label = "Folder"
+
+    var body: some View {
+        Picker(label, selection: $selection) {
+            ForEach(Array(Set(workspace.treeFolders + [selection])).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+                .filter { $0 != CollectionsConfig.directoryName }, id: \.self) { f in
+                Text(f.isEmpty ? "\(workspace.folderURL?.lastPathComponent ?? "Folder") (the opened folder)" : f).tag(f)
+            }
+        }
+    }
+}
+
+/// The tree's filter menu: Show unused operations, Show only drift.
+struct TreeFilterMenu: View {
+    @Environment(Workspace.self) private var workspace
+
+    var body: some View {
+        @Bindable var workspace = workspace
+        let active = workspace.showUnusedOperations || workspace.showOnlyDrift
+        Menu {
+            Toggle("Show Unused Operations", systemImage: "circle.dashed", isOn: $workspace.showUnusedOperations)
+            Toggle("Show Only Drift", systemImage: "exclamationmark.triangle", isOn: $workspace.showOnlyDrift)
+            Divider()
+            Button("Refresh All Specs", systemImage: "arrow.clockwise") { workspace.refreshAllCollections() }
+                .disabled(workspace.collections.isEmpty)
+        } label: {
+            Image(systemName: active ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Filter the tree: unused operations of the specs, only drift")
+        .accessibilityLabel("Tree filter")
+        .disabled(workspace.folderURL == nil)
+    }
+}
+
+/// One row of the tree.
+private struct TreeRowView: View {
+    @Environment(Workspace.self) private var workspace
+    let row: OutlineRow<RequestTreeItem>
+    let state: TreeState
+    @Binding var trashing: HTTPFileDocument?
+    @Binding var trashingSpec: APICollection?
+    @Binding var addingURL: Bool
+    @Binding var urlFolder: String
+
+    var body: some View {
+        switch row.payload {
+        case .folder(let path):
+            OutlineDisclosureRow(row: row, toggle: { workspace.select(.folder(path)) }) {
+                FolderRowContent(path: path, state: state, trashingSpec: $trashingSpec)
+            }
+            .tag(SidebarItem.folder(path))
+            .contextMenu { folderMenu(path) }
+        case .spec(let id):
+            if let spec = workspace.collection(id: id) {
+                OutlineDisclosureRow(row: row, toggle: {}) {
+                    HStack(spacing: 6) {
+                        SpecBadge(spec: spec)
+                        Spacer(minLength: 4)
+                        UnusedCountButton(count: workspace.showUnusedOperations ? 0 : state.linker.unusedOperations(of: id, links: state.links).count)
+                    }
+                }
+                .tag(SidebarItem.collection(id))
+                .contextMenu { SpecMenuItems(spec: spec, trashingSpec: $trashingSpec) }
+                .help(SpecBadge.helpText(spec))
+            }
+        case .file(let path):
+            if let file = workspace.file(atTreePath: path) {
+                OutlineDisclosureRow(row: row, toggle: { toggleFile(file) }) {
+                    FileRowContent(file: file, isSelected: workspace.sidebarSelection == .file(file.url))
+                }
+                .tag(SidebarItem.file(file.url))
+                .help("\(file.relativePath) · \(SidebarView.requestCount(file))")
+                .contextMenu { fileMenu(file) }
+                .swipeActions(edge: .trailing) {
+                    Button("Move to Trash", systemImage: "trash", role: .destructive) { trashing = file }
+                    #if os(iOS)
+                    Button("Run All", systemImage: "forward.fill") { workspace.runAll(in: file) }
+                        .tint(.green)
+                    #endif
+                }
+            }
+        case .request(let path, let index):
+            if let file = workspace.file(atTreePath: path), let req = file.parsed.requests[safeIndex: index] {
+                let link = state.links[TreeRequestKey(file: path, index: index)] ?? .none
+                OutlineDisclosureRow(row: row, toggle: {}) {
+                    HStack(spacing: 6) {
+                        MethodBadge(method: req.method)
+                        Text(req.displayName)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        DriftMark(link: link)
+                    }
+                    .font(.callout)
+                }
+                .tag(SidebarItem.request(file.url, req.index))
+                .help("\(req.method) \(req.url)" + (DriftMark.help(link, workspace: workspace).map { "\n" + $0 } ?? ""))
+                .contextMenu { requestMenu(req, in: file, link: link) }
+                .swipeActions(edge: .trailing) {
+                    Button("Delete", systemImage: "trash", role: .destructive) { workspace.deleteRequest(req.index, in: file) }
+                }
+            }
+        case .tag(let sid, let tag):
+            let count = state.linker.unusedOperations(of: sid, links: state.links).filter { ($0.tags.first ?? "default") == tag }.count
+            OutlineDisclosureRow(row: row, toggle: { workspace.toggleTag(sid, tag) }) {
+                HStack(spacing: 6) {
+                    Image(systemName: "tag").font(.caption).foregroundStyle(.tertiary)
+                    Text(tag).lineLimit(1).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("\(count) unused").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { workspace.toggleTag(sid, tag) }
+            }
+            .help("Operations of \(workspace.collection(id: sid)?.name ?? sid) tagged \(tag) that no request sends yet")
+        case .operation(let sid, let oid):
+            if let spec = workspace.collection(id: sid), let op = spec.document?.operation(id: oid) {
+                OutlineDisclosureRow(row: row, toggle: {}) {
+                    GhostOperationRow(spec: spec, operation: op)
+                }
+                .tag(SidebarItem.operation(sid, oid))
+                .contextMenu {
+                    Button("Add to File…", systemImage: "plus.square") { workspace.presentAddToFile(spec, operation: op) }
+                    Button("Show Operation", systemImage: "doc.text.magnifyingglass") { workspace.select(.operation(sid, oid)) }
+                }
+            }
+        }
+    }
 
     private func toggleFile(_ file: HTTPFileDocument) {
         if workspace.expandedFiles.contains(file.url) { workspace.expandedFiles.remove(file.url) } else { workspace.expandedFiles.insert(file.url) }
     }
 
-    // MARK: Collections outline
-
-    private var collectionRows: [OutlineRow<CollectionOutlinePayload>] {
-        let nodes: [OutlineNode<CollectionOutlinePayload>] = workspace.collections.map { c in
-            var children: [OutlineNode<CollectionOutlinePayload>] = []
-            if let error = c.error {
-                children = [OutlineNode(id: .note(c.id, "error"), payload: .note(c, error, isError: true))]
-            } else if let doc = c.document {
-                children = doc.operationsByTag.map { group in
-                    OutlineNode(id: .tag(c.id, group.tag), payload: .tag(c, group.tag, group.operations.count), children: group.operations.map {
-                        OutlineNode(id: .operation(c.id, $0.id), payload: .operation(c, $0))
-                    })
-                }
-            } else {
-                children = [OutlineNode(id: .note(c.id, "loading"), payload: .note(c, "Loading…", isError: false))]
-            }
-            return OutlineNode(id: .collection(c.id), payload: .collection(c), children: children, isExpandable: true)
+    @ViewBuilder
+    private func folderMenu(_ path: String) -> some View {
+        Button("New HTTP File in Folder…", systemImage: "doc.badge.plus") { workspace.presentNewFile(in: path) }
+        let specs = workspace.specs(attachedTo: path)
+        Divider()
+        AttachSpecMenu(folder: path, addingURL: $addingURL, urlFolder: $urlFolder)
+        ForEach(specs) { spec in
+            Menu(spec.name) { SpecMenuItems(spec: spec, trashingSpec: $trashingSpec) }
         }
-        return Outline.flatten(nodes) { id in
-            if id.raw.hasPrefix("collection:") { return workspace.expandedCollections.contains(String(id.raw.dropFirst("collection:".count))) }
-            if id.raw.hasPrefix("tag:") {
-                return workspace.collections.contains { c in
-                    (c.document?.operationsByTag ?? []).contains { SidebarRowID.tag(c.id, $0.tag) == id && workspace.expandedTags.contains(Workspace.tagKey(c.id, $0.tag)) }
+        if Platform.canReveal, let url = workspace.url(ofTreeFolder: path) {
+            Divider()
+            Button("Show in Finder") { Platform.reveal([url]) }
+        }
+    }
+
+    @ViewBuilder
+    private func fileMenu(_ file: HTTPFileDocument) -> some View {
+        Button("Run All Requests", systemImage: "forward.fill") { workspace.runAll(in: file) }
+            .disabled(file.parsed.requests.isEmpty || workspace.isRunning)
+        Button("New Request in This File…", systemImage: "plus.square") { workspace.presentNewRequest(target: .file(file.url)) }
+        Divider()
+        Button("New HTTP File…", systemImage: "doc.badge.plus") { workspace.presentNewFile(in: workspace.treeFolder(of: file)) }
+        if Platform.canReveal {
+            Button("Show in Finder") { Platform.reveal([file.url]) }
+        }
+        Divider()
+        Button("Move to Trash…", systemImage: "trash", role: .destructive) { trashing = file }
+    }
+
+    @ViewBuilder
+    private func requestMenu(_ req: HTTPRequestDefinition, in file: HTTPFileDocument, link: SpecLink) -> some View {
+        Button("Run", systemImage: "play.fill") { workspace.run(req, in: file) }.disabled(workspace.isRunning)
+        Button("Add Request Below…", systemImage: "plus.square") {
+            workspace.presentNewRequest(target: .file(file.url), insertAfter: req.index)
+        }
+        Button("Duplicate", systemImage: "plus.square.on.square") { workspace.duplicateRequest(req.index, in: file) }
+        let others = workspace.files.filter { $0.url != file.url && !workspace.isScratch($0) }
+        if !others.isEmpty {
+            Menu("Move to") {
+                ForEach(others, id: \.url) { target in
+                    Button(target.relativePath) { workspace.moveRequest(req.index, from: file, to: target) }
                 }
             }
-            return false
+        }
+        switch link {
+        case .undocumented(let sid):
+            if let spec = workspace.collection(id: sid), case .file = spec.source {
+                Divider()
+                Button("Add Operation to \(spec.name)…", systemImage: "text.badge.plus") { workspace.presentAddOperation(to: spec, from: req) }
+            }
+        case .removed(let sid, let op):
+            Divider()
+            Button("Stop Flagging \(op)", systemImage: "checkmark") { workspace.forgetRemovedOperation(op, specID: sid) }
+        default:
+            EmptyView()
+        }
+        Divider()
+        Button("Delete Request", systemImage: "trash", role: .destructive) { workspace.deleteRequest(req.index, in: file) }
+    }
+}
+
+/// Folder row: icon, name, request count; under it the badge of each spec attached to it.
+private struct FolderRowContent: View {
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.backgroundProminence) private var prominence
+    let path: String
+    let state: TreeState
+    @Binding var trashingSpec: APICollection?
+
+    var body: some View {
+        let specs = workspace.specs(attachedTo: path)
+        let counts = RequestTree.counts(folder: path, files: state.files, linker: state.linker, links: state.links)
+        let isScratch = path == CollectionsConfig.directoryName
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Image(systemName: isScratch ? "tray" : "folder")
+                    .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
+                Text(isScratch ? "Scratch" : TreeFolder.name(path)).fontWeight(.medium).lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(counts.requests)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+            }
+            ForEach(specs) { spec in
+                HStack(spacing: 6) {
+                    SpecBadge(spec: spec)
+                        .contextMenu { SpecMenuItems(spec: spec, trashingSpec: $trashingSpec) }
+                        .help(SpecBadge.helpText(spec))
+                    Spacer(minLength: 4)
+                    UnusedCountButton(count: workspace.showUnusedOperations ? 0 : state.linker.unusedOperations(of: spec.id, links: state.links).count)
+                }
+                .padding(.leading, 20)
+            }
+        }
+        .padding(.vertical, specs.isEmpty ? 0 : 2)
+    }
+}
+
+/// "12 unused": the operations of the spec no request sends; a click shows them in the tree.
+private struct UnusedCountButton: View {
+    @Environment(Workspace.self) private var workspace
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            Button("\(count) unused") { workspace.showUnusedOperations = true }
+                .buttonStyle(.plain)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .help("\(count) operations of the spec have no request yet. Click to show them (tree filter ▸ Show Unused Operations).")
         }
     }
 }
 
-/// Rows of the HTTP Files outline.
-enum FileOutlinePayload {
-    case file(HTTPFileDocument)
-    case request(HTTPFileDocument, HTTPRequestDefinition)
+/// "Kettle Fleet API 3.1 2m ↻" (Figma "Spec badge": fresh, refreshing, failed).
+struct SpecBadge: View {
+    @Environment(Workspace.self) private var workspace
+    let spec: APICollection
+
+    var body: some View {
+        let failed = spec.error != nil || spec.refreshError != nil
+        let tint: Color = failed ? .red : .accentColor
+        HStack(spacing: 4) {
+            Image(systemName: failed ? "exclamationmark.triangle" : "doc.text")
+                .font(.system(size: 10))
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            if let v = spec.document?.openAPIVersion {
+                // The version is the first thing to go in a narrow sidebar; it is in the help too.
+                ViewThatFits { Text(v.split(separator: ".").prefix(2).joined(separator: ".")).foregroundStyle(tint.opacity(0.65)); EmptyView() }
+            }
+            if let date = spec.loadedAt {
+                Text(Self.age(date)).foregroundStyle(tint.opacity(0.65)).monospacedDigit()
+            }
+            if spec.isLoading {
+                ProgressView().controlSize(.mini).frame(width: 12, height: 12)
+            } else {
+                Button {
+                    workspace.refreshCollection(spec)
+                } label: {
+                    Image(systemName: "arrow.clockwise").font(.system(size: 9, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .help(spec.source.isRemote ? "Refresh: download the spec again (conditional GET)" : "Refresh: read the spec file again")
+                .accessibilityLabel("Refresh \(spec.name)")
+            }
+        }
+        .font(.system(size: 10.5, weight: .medium))
+        .foregroundStyle(tint)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(tint.opacity(0.13), in: .rect(cornerRadius: 5))
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var title: String {
+        if spec.error != nil { return "\(spec.fileName) · failed to load" }
+        guard spec.document != nil else { return "\(spec.fileName) · loading…" }
+        return spec.name
+    }
+
+    static func age(_ date: Date, now: Date = Date()) -> String {
+        let s = max(0, Int(now.timeIntervalSince(date)))
+        if s < 60 { return "now" }
+        if s < 3600 { return "\(s / 60)m" }
+        if s < 86_400 { return "\(s / 3600)h" }
+        return "\(s / 86_400)d"
+    }
+
+    static func helpText(_ spec: APICollection) -> String {
+        var parts = [spec.document.map { "\($0.title) \($0.version) · OpenAPI \($0.openAPIVersion)" } ?? spec.error ?? spec.id, spec.id]
+        if let fetched = spec.fetchedAt { parts.append("Updated " + fetched.formatted(.relative(presentation: .named))) }
+        if let change = spec.lastChange { parts.append(change) }
+        if let error = spec.refreshError { parts.append(error) }
+        if let warnings = spec.document?.warnings, !warnings.isEmpty { parts.append("\(warnings.count) warnings") }
+        return parts.joined(separator: "\n")
+    }
 }
 
-/// Rows of the Collections outline.
-enum CollectionOutlinePayload {
-    case collection(APICollection)
-    case tag(APICollection, String, Int)
-    case operation(APICollection, OpenAPIOperation)
-    case note(APICollection, String, isError: Bool)
+extension APICollection.Source {
+    var isRemote: Bool { if case .remote = self { true } else { false } }
+}
+
+/// The actions of a spec: Refresh, Add Operation, Attach to Folder, Show in Finder, remove.
+private struct SpecMenuItems: View {
+    @Environment(Workspace.self) private var workspace
+    let spec: APICollection
+    @Binding var trashingSpec: APICollection?
+
+    var body: some View {
+        if let doc = spec.document, !doc.warnings.isEmpty {
+            Text("\(doc.warnings.count) warnings")
+            ForEach(doc.warnings.prefix(8), id: \.self) { Text($0) }
+            Divider()
+        }
+        Button("Refresh", systemImage: "arrow.clockwise") { workspace.refreshCollection(spec) }
+        if case .file = spec.source, spec.document != nil {
+            Button("Add Operation to Spec…", systemImage: "text.badge.plus") { workspace.presentAddOperation(to: spec) }
+        }
+        Button("Auth & Server…", systemImage: "key") { workspace.showSpecSettings(spec) }
+            .disabled(spec.document?.operations.isEmpty != false)
+        Menu("Attach to Folder") {
+            ForEach(workspace.treeFolders.filter { $0 != CollectionsConfig.directoryName }, id: \.self) { folder in
+                Button {
+                    workspace.attachSpec(spec, to: folder)
+                } label: {
+                    if workspace.specFolder(spec) == folder {
+                        Label(FolderLabel.text(folder), systemImage: "checkmark")
+                    } else {
+                        Text(FolderLabel.text(folder))
+                    }
+                }
+            }
+        }
+        if case .file(let url) = spec.source, Platform.canReveal {
+            Button("Show in Finder") { Platform.reveal([url]) }
+        }
+        Divider()
+        if spec.isExplicit {
+            Button("Detach Spec", systemImage: "minus.circle", role: .destructive) { workspace.removeCollectionWithUndo(spec) }
+        } else {
+            Button("Hide Spec", systemImage: "eye.slash") { workspace.removeCollectionWithUndo(spec) }
+        }
+        if case .file = spec.source {
+            Button("Move Spec File to Trash…", systemImage: "trash", role: .destructive) { trashingSpec = spec }
+        }
+    }
+}
+
+/// "Attach OpenAPI" for a folder: a spec file, a URL, Find OpenAPI…
+struct AttachSpecMenu: View {
+    @Environment(Workspace.self) private var workspace
+    let folder: String
+    @Binding var addingURL: Bool
+    @Binding var urlFolder: String
+
+    var body: some View {
+        Menu("Attach OpenAPI", systemImage: "doc.badge.gearshape") {
+            Button("Spec File…") { workspace.addSpecFile(attachTo: folder) }
+            Button("From URL…") { urlFolder = folder; addingURL = true }
+            Button("Find OpenAPI…", systemImage: "magnifyingglass") { workspace.presentFindOpenAPI(attachTo: folder) }
+        }
+    }
+}
+
+/// Drift on a request row: ⚠ its operation was removed from the spec; "undocumented" when the
+/// spec has no such operation.
+private struct DriftMark: View {
+    let link: SpecLink
+
+    var body: some View {
+        switch link {
+        case .removed:
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.multicolor)
+                .font(.caption)
+                .accessibilityLabel("Operation removed from the spec")
+        case .undocumented:
+            Text("undocumented")
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary, lineWidth: 0.75))
+                .fixedSize()
+        default:
+            EmptyView()
+        }
+    }
+
+    @MainActor
+    static func help(_ link: SpecLink, workspace: Workspace) -> String? {
+        switch link {
+        case .removed(let sid, let op): "\(op) was removed from \(workspace.collection(id: sid)?.name ?? sid)"
+        case .undocumented(let sid): "Not described in \(workspace.collection(id: sid)?.name ?? sid)"
+        case .linked(let sid, let op): "\(op) in \(workspace.collection(id: sid)?.name ?? sid)"
+        case .none: nil
+        }
+    }
+}
+
+/// An unused operation: greyed method and path; on hover "Add to file…".
+private struct GhostOperationRow: View {
+    @Environment(Workspace.self) private var workspace
+    let spec: APICollection
+    let operation: OpenAPIOperation
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            MethodBadge(method: operation.method).opacity(0.55)
+            Text(operation.path)
+                .font(.system(size: 12, design: .monospaced))
+                .strikethrough(operation.deprecated)
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            if hovering {
+                Button {
+                    workspace.presentAddToFile(spec, operation: operation)
+                } label: {
+                    Label("Add to file…", systemImage: "plus")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+                .help("Add this operation as a request to an .http file (with a preview first)")
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .help([operation.summary, operation.deprecated ? "Deprecated" : nil, "No request sends it yet"].compactMap { $0 }.joined(separator: " · "))
+    }
 }
 
 /// One outline row: indentation, its own disclosure chevron (a button) and the content.
@@ -388,151 +723,6 @@ struct OutlineDisclosureRow<Payload, Content: View>: View {
             content
                 .scrollerSafeTrailing()
         }
-    }
-}
-
-/// A row of the Collections outline: a collection, a tag, an operation or a note.
-private struct CollectionOutlineRow: View {
-    @Environment(Workspace.self) private var workspace
-    let row: OutlineRow<CollectionOutlinePayload>
-    @State private var confirmTrash = false
-
-    /// URL / listed collection: Remove Collection; a discovered spec file: Hide from Sidebar and
-    /// Move Spec File to Trash…. Only real deletions are red.
-    @ViewBuilder
-    private func removalButtons(_ collection: APICollection) -> some View {
-        if collection.isExplicit {
-            Button("Remove Collection", systemImage: "minus.circle", role: .destructive) { workspace.removeCollectionWithUndo(collection) }
-        } else {
-            Button("Hide from Sidebar", systemImage: "eye.slash") { workspace.removeCollectionWithUndo(collection) }
-        }
-        if case .file = collection.source {
-            Button("Move Spec File to Trash…", systemImage: "trash", role: .destructive) { confirmTrash = true }
-        }
-    }
-
-    private func helpText(_ collection: APICollection) -> String {
-        var parts = [collection.document.map { "\($0.title) \($0.version) · OpenAPI \($0.openAPIVersion)" } ?? collection.error ?? collection.id]
-        if let fetched = collection.fetchedAt {
-            parts.append("Updated " + fetched.formatted(.relative(presentation: .named)))
-        }
-        if let change = collection.lastChange { parts.append(change) }
-        if let error = collection.refreshError { parts.append(error) }
-        return parts.joined(separator: "\n")
-    }
-
-    var body: some View {
-        switch row.payload {
-        case .collection(let collection):
-            OutlineDisclosureRow(row: row, toggle: { toggle(collection) }) {
-                collectionLabel(collection)
-            }
-            .tag(SidebarItem.collection(collection.id))
-        case .tag(let collection, let tag, let count):
-            OutlineDisclosureRow(row: row, toggle: { workspace.toggleTag(collection.id, tag) }) {
-                HStack {
-                    Text(tag).lineLimit(1)
-                    Spacer()
-                    Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { workspace.toggleTag(collection.id, tag) }
-            }
-        case .operation(let collection, let op):
-            OutlineDisclosureRow(row: row, toggle: {}) {
-                OperationRow(operation: op)
-            }
-            .tag(SidebarItem.operation(collection.id, op.id))
-        case .note(_, let text, let isError):
-            OutlineDisclosureRow(row: row, toggle: {}) {
-                if isError {
-                    Label(text, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .lineLimit(3)
-                } else {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text(text).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-    }
-
-    private func toggle(_ collection: APICollection) {
-        if workspace.expandedCollections.contains(collection.id) {
-            workspace.expandedCollections.remove(collection.id)
-        } else {
-            workspace.expandedCollections.insert(collection.id)
-        }
-    }
-
-    private func collectionLabel(_ collection: APICollection) -> some View {
-        HStack(spacing: 6) {
-            Text(collection.initials)
-                .font(.system(size: 9, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .frame(minWidth: 24, minHeight: 16)
-                .background(collection.error == nil ? Color.accentColor : .orange, in: .rect(cornerRadius: 4))
-            VStack(alignment: .leading, spacing: 0) {
-                Text(collection.name).lineLimit(1)
-                Text(collection.id)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let error = collection.refreshError {
-                    Label("Refresh failed – showing the last copy", systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .lineLimit(1)
-                        .help(error)
-                } else if let change = collection.lastChange {
-                    Text(change).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                } else if case .remote = collection.source, let fetched = collection.fetchedAt {
-                    Text("Updated \(fetched, style: .relative) ago").font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 4)
-            if collection.isLoading { ProgressView().controlSize(.mini) }
-            Text(collection.error == nil ? "\(collection.operationCount)" : "!")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
-        }
-        .contextMenu {
-            if let doc = collection.document, !doc.warnings.isEmpty {
-                Text("\(doc.warnings.count) warnings")
-                ForEach(doc.warnings.prefix(8), id: \.self) { Text($0) }
-                Divider()
-            }
-            Button("Refresh", systemImage: "arrow.clockwise") { workspace.refreshCollection(collection) }
-            if case .file = collection.source, collection.document != nil {
-                Button("Add Operation…", systemImage: "plus.square") { workspace.presentAddOperation(to: collection) }
-            }
-            if case .file(let url) = collection.source, Platform.canReveal {
-                Button("Show in Finder") { Platform.reveal([url]) }
-            }
-            Divider()
-            removalButtons(collection)
-        }
-        .swipeActions(edge: .trailing) {
-            if collection.isExplicit {
-                Button("Remove", systemImage: "minus.circle", role: .destructive) { workspace.removeCollectionWithUndo(collection) }
-            } else {
-                Button("Hide", systemImage: "eye.slash") { workspace.removeCollectionWithUndo(collection) }
-            }
-            Button("Refresh", systemImage: "arrow.clockwise") { workspace.refreshCollection(collection) }
-                .tint(.blue)
-        }
-        .confirmationDialog("Move \(collection.fileName) to the Trash?", isPresented: $confirmTrash) {
-            Button("Move to Trash", role: .destructive) { workspace.moveSpecToTrash(collection) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The spec file is deleted from the folder and its collection from the sidebar. Undo is offered right after.")
-        }
-        .help(helpText(collection))
     }
 }
 
@@ -715,18 +905,28 @@ extension View {
 /// outside the collections.
 struct HTTPFilesAddMenu: View {
     @Environment(Workspace.self) private var workspace
+    @Binding var addingURL: Bool
+    @Binding var urlFolder: String
 
     var body: some View {
         Menu {
             HTTPFilesAddMenuItems()
+            Divider()
+            // The spec of the selected folder (optional): completion, checks, docs, unused operations.
+            AttachSpecMenu(folder: workspace.targetFolder == CollectionsConfig.directoryName ? "" : workspace.targetFolder,
+                           addingURL: $addingURL, urlFolder: $urlFolder)
+            Button("New API…", systemImage: "sparkles") { workspace.presentNewAPI() }
+            if !workspace.hiddenCollectionPaths.isEmpty {
+                Button("Show Hidden Specs (\(workspace.hiddenCollectionPaths.count))") { workspace.showHiddenCollections() }
+            }
         } label: {
             Image(systemName: "plus")
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("New request, file or folder")
-        .accessibilityLabel("Add to HTTP Files")
+        .help("New request, file, folder or API; attach an OpenAPI spec to a folder")
+        .accessibilityLabel("Add to Requests")
         .disabled(workspace.folderURL == nil)
     }
 }

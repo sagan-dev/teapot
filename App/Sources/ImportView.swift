@@ -148,9 +148,9 @@ final class ImportModel: Identifiable {
             if let folder = workspace.folderURL { workspace.expandedCollections.insert(FolderPath.display(url, in: folder)) }
             workspace.importModel = nil
         case .specURL(let url):
-            // Added as a collection by URL (Find OpenAPI comes with the New API work).
+            // Attached by URL to the selected folder.
             workspace.importModel = nil
-            workspace.addSpecURL(url.absoluteString)
+            workspace.addSpecURL(url.absoluteString, attachTo: workspace.targetFolder)
         case .url(let url):
             workspace.importModel = nil
             workspace.presentNewRequest(RequestDraft(method: "GET", url: url.absoluteString))
@@ -410,12 +410,12 @@ struct ImportView: View {
             switch offer {
             case .spec(let text, let title, _):
                 Label("\(title) — an API description", systemImage: "books.vertical").font(.headline)
-                Text("Add it as a collection: it is saved into the opened folder and appears under Collections.")
+                Text("Attach it as a spec: it is saved into the opened folder and describes the requests of its folder (completion, checks, docs, unused operations).")
                     .foregroundStyle(.secondary)
                 TextField("File name", text: $model.offerFileName).codeInput(ascii: true)
                     .focused($offerNameFocused)
                     .onSubmit { if workspace.folderURL != nil { model.performOffer() } }
-                Button("Add as Collection", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
+                Button("Save and Attach Spec", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
                     .buttonStyle(.borderedProminent)
                     .disabled(workspace.folderURL == nil)
                 CodeEditor(text: .constant(String(text.prefix(20_000))), mode: text.hasPrefix("{") ? .json : .http, isEditable: false, showsGutter: false)
@@ -423,9 +423,9 @@ struct ImportView: View {
             case .specURL(let url):
                 Label("A link to an API description", systemImage: "link").font(.headline)
                 Text(url.absoluteString).font(.callout.monospaced()).textSelection(.enabled)
-                Text("Add it as a collection by URL: the spec is downloaded whenever the folder opens.")
+                Text("Attach it as a spec by URL to the selected folder: it is downloaded whenever the folder opens, and with Refresh.")
                     .foregroundStyle(.secondary)
-                Button("Add Collection from URL", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
+                Button("Attach Spec by URL", systemImage: "plus.rectangle.on.folder") { model.performOffer() }
                     .buttonStyle(.borderedProminent)
                     .disabled(workspace.folderURL == nil)
             case .url(let url):

@@ -128,6 +128,8 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
       SchemaValidator.swift       JSON Schema subset validator (contract check)
       SchemaSampler.swift         example values generated from schemas
       OperationSearch.swift       token search across collections
+      SpecTree.swift              one tree: folder specs, request ↔ operation links, drift, unused operations
+      SpecCheck.swift             spec check of requests and responses, spec completion in the editor
       StructuralDiff.swift        example vs actual: missing / extra / type mismatch
       Collections.swift           .teapot/collections.json, spec file discovery
     Variables/
@@ -420,7 +422,8 @@ promises that outlive the script, `require` / modules, non-UTF-8 encodings in
 
 ![M3: operation search across collections](docs/m3-search.png)
 
-**Collections** appear in the sidebar above *HTTP Files*:
+Since M14 a spec belongs to a folder of the **Requests** tree (see [Done in M14](#done-in-m14));
+the rules below still decide which specs are found and how they are added:
 
 - Specs are **discovered** in the opened folder by name: `*.openapi.json|yaml|yml` and
   `openapi.json|yaml|yml`. `swagger.json|yaml` is listed with "Swagger 2.0 not supported yet".
@@ -1389,6 +1392,27 @@ file keeps its layout.
 - **OpenID Connect setup** from the issuer's discovery document (Keycloak preset).
 
 ![New OpenID Connect profile from a discovery document](docs/m13-oidc-signin.png)
+
+## Done in M14
+
+![M14: one Requests tree, a request linked to its folder's spec, with the Docs panel](docs/screenshots/m14/tree-light.png)
+
+- **One tree, Requests**: folders → `.http` files → requests. Collections and HTTP Files are
+  one section; History and Templates stay, collapsible.
+- **A spec is attached to a folder** (a spec file in it, a URL with Refresh, or Find OpenAPI),
+  shown as a badge on the folder. Existing collections are attached to the folder whose
+  requests use them; nothing is written to `.teapot/collections.json` until you add a request
+  from a spec or attach one yourself.
+- **Requests link to operations by method and path**, with no new syntax. A linked request
+  gets spec completion, a check before sending and of the response, a Docs panel and the
+  spec's auth profiles and mock.
+- **Drift**: ⚠ on a request whose operation was removed from the spec, *undocumented* on a
+  request to the spec's API that the spec does not describe (Add to Spec…).
+- **Unused operations**, greyed and grouped by tag (filter menu: Show Unused Operations, Show
+  Only Drift). *Add to File…* writes one into a `.http` file, with a preview first.
+- TeapotCore: `SpecLinker`, `SpecAttachment`, `SpecSnapshotStore`, `RequestTree`, `SpecCheck`,
+  `SpecCompletion`; 812 Swift Testing tests.
+- Screenshots: [docs/screenshots/m14/](docs/screenshots/m14/).
 
 ## Not done yet / known limitations
 
