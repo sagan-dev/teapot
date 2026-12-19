@@ -103,6 +103,9 @@ final class Workspace {
     var startSheet: StartSheet?
     /// "Removed … – Undo" at the bottom of the window (⌘Z while it shows).
     var undoToast: UndoToast?
+    /// The window's undo manager (set by the root view): Form edits of a file's text are
+    /// registered here, so Edit ▸ Undo (⌘Z) takes them back, in the editor or the Form.
+    @ObservationIgnored weak var undoManager: UndoManager?
     /// Collapsed sidebar sections ("collections", "files", "history"), per device.
     var collapsedSections: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "TeapotCollapsedSections") ?? ["templates"]) {
         didSet { UserDefaults.standard.set(Array(collapsedSections).sorted(), forKey: "TeapotCollapsedSections") }

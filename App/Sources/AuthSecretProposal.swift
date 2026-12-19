@@ -49,18 +49,21 @@ extension Workspace {
     /// (`AuthSecrets.move`): the new text is made in memory, the secret stored, the env files
     /// and then the .http file saved. A failure anywhere puts everything back and is returned
     /// as the error message, so success is reported only once the file is written.
-    func moveAuthSecret(_ draft: AuthSecretDraft, ref: RequestReference) -> String? {
-        guard !isTemplates else { return "Templates are read-only. Use in This Folder or Copy to Folder to change them." }
-        guard let (file, request) = card(ref) else { return "The request is no longer in the file." }
+    /// Returns an error (nothing changed), or nil and a warning when the same value is still
+    /// written as plain text somewhere (the name already held it there).
+    func moveAuthSecret(_ draft: AuthSecretDraft, ref: RequestReference) -> (error: String?, warning: String?) {
+        guard !isTemplates else { return ("Templates are read-only. Use in This Folder or Copy to Folder to change them.", nil) }
+        guard let (file, request) = card(ref) else { return ("The request is no longer in the file.", nil) }
         let name = draft.name.trimmingCharacters(in: .whitespaces)
         let env = secretEnvironment
         if draft.location == .privateFile, draft.addToGitignore, privateEnvFileNotIgnored {
-            do { try ignorePrivateEnvFile() } catch { return "Could not add \(EnvironmentSet.privateFileName) to .gitignore: \(error.localizedDescription)" }
+            do { try ignorePrivateEnvFile() } catch { return ("Could not add \(EnvironmentSet.privateFileName) to .gitignore: \(error.localizedDescription)", nil) }
         }
         var store = envStore(for: env)
         let oldText = file.text
+        let moved: AuthSecrets.Moved
         do {
-            _ = try AuthSecrets.move(value: draft.value, key: draft.key, name: name, env: env, location: draft.location,
+            moved = try AuthSecrets.move(value: draft.value, key: draft.key, name: name, env: env, location: draft.location,
                                      requestIndex: request.index, in: oldText, alsoDefined: file.parsed.variables,
                                      store: &store, secrets: secrets,
                                      saveStore: { try envScopes.save($0) },
@@ -71,13 +74,14 @@ extension Workspace {
         } catch {
             rebuildEnvChain()
             refreshEnvironmentValues()
-            return String(describing: error)
+            return (String(describing: error), nil)
         }
         rebuildEnvChain()
         variablesError = nil
         refreshEnvironmentValues()
         configureAuth()
-        return nil
+        guard !moved.stillPlainIn.isEmpty else { return (nil, nil) }
+        return (nil, "The request now uses {{\(name)}}, but that value is still plain text in \(moved.stillPlainIn.joined(separator: " and ")). Move it to the Keychain in Variables.")
     }
 }
 
@@ -196,7 +200,9 @@ struct SecretCommitField: View {
                 }
             }
             .focused($focused)
-            .onSubmit(commit)
+            // Return commits and leaves the field, so the next Return reaches the proposal's
+            // default button (Move to secrets) and Esc its Cancel.
+            .onSubmit { commit(); focused = false }
             .font(.system(.callout, design: .monospaced))
             .codeInput(ascii: true)
             .labelsHidden()
@@ -208,12 +214,17 @@ struct SecretCommitField: View {
                 .help("Hold to show the value")
         }
         .onAppear { draft = value }
-        .onChange(of: value) { _, v in if !focused { draft = v } }
+        .onChange(of: value) { _, v in if !focused { draft = v }; committed = nil }
         .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+        .onChange(of: draft) { _, _ in committed = nil }
     }
 
+    /// The text last handed over: leaving the field right after Return does not commit it twice.
+    @State private var committed: String?
+
     private func commit() {
-        guard draft != value else { return }
+        guard draft != value, draft != committed else { return }
+        committed = draft
         onCommit(draft)
     }
 }

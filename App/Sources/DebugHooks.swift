@@ -5,6 +5,12 @@ import TeapotCore
 import AppKit
 #endif
 
+/// State the in-process checks (`-TeapotM13Check`) read: the key of the open "Move to secrets" proposal.
+@MainActor
+enum DebugProbe {
+    static var secretProposal: String?
+}
+
 /// Debug builds only: launch arguments for screenshots and demos that are not in Release.
 @MainActor
 enum DebugHooks {
@@ -101,12 +107,6 @@ enum DebugHooks {
         if let file = workspace.files.first { workspace.select(.request(file.url, max(0, file.parsed.requests.count - 1))) }
     }
 
-    /// `-TeapotRegression fresh|keep`: the release checklist's regression pass, driven from
-    /// inside the app (no accessibility access needed). Opens a copy of the samples in the
-    /// container's tmp folder (`keep` reuses the copy of an earlier launch: the relaunch check),
-    /// expands / collapses everything, selects every operation and request, sends operations to
-    /// the mock server, resizes the window and opens the tool windows. Results are logged as
-    /// `TPREG` lines.
     /// M13 screenshots: edits made as the request tabs make them.
     static func m13Demo(_ demo: String, workspace: Workspace, file: HTTPFileDocument, request: HTTPRequestDefinition) {
         let ref = RequestReference(fileURL: file.url, request: request)
@@ -144,6 +144,12 @@ enum DebugHooks {
         }
     }
 
+    /// `-TeapotRegression fresh|keep`: the release checklist's regression pass, driven from
+    /// inside the app (no accessibility access needed). Opens a copy of the samples in the
+    /// container's tmp folder (`keep` reuses the copy of an earlier launch: the relaunch check),
+    /// expands / collapses everything, selects every operation and request, sends operations to
+    /// the mock server, resizes the window and opens the tool windows. Results are logged as
+    /// `TPREG` lines.
     static func regressionIfRequested(_ workspace: Workspace, openWindow: @escaping (String) -> Void) async {
         guard let mode = UserDefaults.standard.string(forKey: "TeapotRegression"),
               await openFreshSamples(workspace, name: "regression", keep: mode == "keep") else { return }
@@ -181,6 +187,13 @@ enum DebugHooks {
                     m13Demo(demo, workspace: workspace, file: f, request: r)
                     r = f.parsed.requests[safeIndex: r.index] ?? r
                 }
+                #if os(macOS)
+                // `-TeapotM13Check secret|undo|keychain`: in-process checks of the running app, then quit.
+                if let check = UserDefaults.standard.string(forKey: "TeapotM13Check") {
+                    await DebugM13Checks.run(check, workspace: workspace, file: f, request: r)
+                    return
+                }
+                #endif
                 if UserDefaults.standard.bool(forKey: "TeapotAddTestDemo") {
                     // The Tests tab screenshot: one template added the way "Add Test" does, failing on purpose.
                     workspace.addTest(TestAuthoring.snippet(.jsonPathType([.index(0), .key("id")], .string)), to: r, in: f)

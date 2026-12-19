@@ -26,14 +26,28 @@ public enum ExpiredToken {
             guard case .rerun(_, let name, _, let method, let url) = self else { return false }
             switch method.uppercased() {
             case "GET": return false
-            case "POST": return !Fix.looksLikeSignIn(name + " " + url)
+            case "POST": return !Fix.looksLikeSignIn(name: name, url: url)
             default: return true
             }
         }
 
-        static func looksLikeSignIn(_ text: String) -> Bool {
-            let t = text.lowercased()
-            return ["login", "log-in", "log in", "signin", "sign-in", "sign in", "token", "oauth", "auth", "session"].contains { t.contains($0) }
+        /// Path segments (and words of the request's name) that mean signing in. Whole segments
+        /// only: `/authors` or `/sessions/1/terminate` are not sign-ins.
+        static let signInSegments: Set<String> = [
+            "login", "log-in", "log_in", "signin", "sign-in", "sign_in", "token", "oauth", "oauth2",
+            "auth", "authenticate", "authorize", "session",
+        ]
+
+        static func looksLikeSignIn(name: String, url: String) -> Bool {
+            var path = url
+            if let q = path.firstIndex(where: { $0 == "?" || $0 == "#" }) { path = String(path[..<q]) }
+            if let scheme = path.range(of: "://") { path = String(path[scheme.upperBound...]) }
+            let segments = path.split(separator: "/").map { $0.lowercased() }.filter { !$0.contains("{{") }
+            if segments.contains(where: signInSegments.contains) { return true }
+            // The name: words, with "sign in" / "log in" as one.
+            let words = name.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "-" && $0 != "_" }.map(String.init)
+            let joined = zip(words, words.dropFirst()).map { $0 + $1 }
+            return (words + joined).contains(where: signInSegments.contains)
         }
     }
 

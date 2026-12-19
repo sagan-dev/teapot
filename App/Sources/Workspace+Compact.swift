@@ -75,12 +75,29 @@ extension Workspace {
         do {
             let text = try RequestFormEditor.apply(edits, toRequest: request.index, in: file.text)
             guard text != file.text else { return nil }
+            let previous = file.text
             file.text = text
             file.saveNow()
+            registerTextUndo(file, previous: previous)
             return nil
         } catch {
             return String(describing: error)
         }
+    }
+
+    /// Edit ▸ Undo for a change of `file`'s text made outside the editor (Form edits); Redo
+    /// puts it back.
+    func registerTextUndo(_ file: HTTPFileDocument, previous: String, actionName: String = "Form Edit") {
+        guard let undoManager else { return }
+        undoManager.registerUndo(withTarget: file) { [weak self] f in
+            MainActor.assumeIsolated {
+                let current = f.text
+                f.text = previous
+                f.saveNow()
+                self?.registerTextUndo(f, previous: current, actionName: actionName)
+            }
+        }
+        undoManager.setActionName(actionName)
     }
 
     // MARK: Layout changes (iPhone Duo fold / unfold, Split View resizing)

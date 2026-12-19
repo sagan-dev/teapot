@@ -13,6 +13,7 @@ import TeapotCore
 /// lands on the card of the request under the caret.
 struct AdaptiveRootView: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.undoManager) private var undoManager
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// Debug builds: a layout forced by `-TeapotFoldDemo` (simulates folding in the Simulator).
@@ -59,6 +60,8 @@ struct AdaptiveRootView: View {
                 .environment(\.compactLayout, layout == .compact)
         }
         .startSheets(workspace)
+        .onAppear { workspace.undoManager = undoManager }
+        .onChange(of: undoManager) { _, u in workspace.undoManager = u }
         .overlay(alignment: .bottom) { UndoToastView().environment(workspace).animation(.snappy, value: workspace.undoToast?.id) }
         .overlay(alignment: .bottom) { SamplesMigrationBanner().environment(workspace) }
         .overlay(alignment: .top) { SessionExpiredBanner().environment(workspace).animation(.snappy, value: workspace.expiredSession) }

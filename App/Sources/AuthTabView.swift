@@ -77,6 +77,9 @@ struct AuthTab: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.callout)
                 }
                 typeRow(auth, headers, match: match)
+                #if DEBUG
+                    .onChange(of: secretDraft, initial: true) { _, d in DebugProbe.secretProposal = d?.key }
+                #endif
                 schemeCard(auth, headers, match: match)
                 if let match {
                     OperationSecuritySection(match: match, auth: auth,
@@ -248,8 +251,9 @@ struct AuthTab: View {
             if let draft = secretDraft, draft.key == key {
                 AuthSecretProposal(draft: Binding(get: { secretDraft ?? draft }, set: { secretDraft = $0 }),
                                    move: {
-                                       error = workspace.moveAuthSecret(secretDraft ?? draft, ref: ref)
-                                       if error == nil { secretDraft = nil }
+                                       let outcome = workspace.moveAuthSecret(secretDraft ?? draft, ref: ref)
+                                       error = outcome.error ?? outcome.warning
+                                       if outcome.error == nil { secretDraft = nil }
                                    },
                                    keepInFile: { secretDraft = nil; write(draft.value) },
                                    cancel: { secretDraft = nil; fieldReset += 1 })

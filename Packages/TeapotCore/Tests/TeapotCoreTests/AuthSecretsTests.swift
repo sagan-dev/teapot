@@ -33,7 +33,7 @@ struct AuthSecretsTests {
         store.directory = nil
         let out = try AuthSecrets.move(value: secret, key: "secretKey", name: "s3Secret", env: "dev",
                                        location: .keychain(synchronizable: false), requestIndex: 0, in: text,
-                                       store: &store, secrets: secrets)
+                                       store: &store, secrets: secrets).text
         #expect(out == "### s3\n# @aws-sigv4 accessKey=AKIA1 secretKey={{s3Secret}} region=eu-west-1 service=s3\nGET https://b.s3.amazonaws.com/x\n")
         #expect(!out.contains(secret))
         #expect(try secrets.read(account: store.account(env: "dev", name: "s3Secret")) == secret)
@@ -52,7 +52,7 @@ struct AuthSecretsTests {
         var store = EnvironmentStore(publicDocument: nil, privateDocument: nil, workspaceID: "ws-auth-secrets-2")
         store.directory = nil
         let out = try AuthSecrets.move(value: "s3cr3t", key: "consumerSecret", name: "consumerSecret", env: EnvironmentSet.sharedKey,
-                                       location: .privateFile, requestIndex: 0, in: text, store: &store, secrets: secrets)
+                                       location: .privateFile, requestIndex: 0, in: text, store: &store, secrets: secrets).text
         #expect(out == "# @oauth1 consumerKey=ck consumerSecret={{consumerSecret}} token={{oauthToken}}\nGET /a\n")
         #expect(store.privateDocument?.text.contains("s3cr3t") == true)
         #expect(store.publicDocument == nil)
@@ -141,7 +141,23 @@ struct AuthSecretsTests {
         // The same value under that name: only the reference is written.
         let out = try AuthSecrets.move(value: "other", key: "secretKey", name: "s3Secret", env: "dev", location: .keychain(synchronizable: false),
                                        requestIndex: 0, in: Self.text, store: &store, secrets: secrets)
-        #expect(out.contains("secretKey={{s3Secret}}"))
+        #expect(out.text.contains("secretKey={{s3Secret}}"))
+        #expect(out.stillPlainIn.isEmpty)  // it was already in the Keychain
+    }
+
+    @Test func aValueAlreadyPlainElsewhereIsReported() throws {
+        let secrets = InMemorySecretStore()
+        var store = emptyStore("ws-tx-5")
+        try store.set("plain", name: "sharedKey", env: EnvironmentSet.sharedKey, location: .publicFile, secrets: secrets)
+        let moved = try AuthSecrets.move(value: "plain", key: "secretKey", name: "sharedKey", env: "dev", location: .keychain(synchronizable: false),
+                                         requestIndex: 0, in: Self.text, store: &store, secrets: secrets)
+        #expect(moved.text.contains("secretKey={{sharedKey}}"))
+        #expect(moved.stillPlainIn == [EnvironmentSet.publicFileName])
+        // Not stored a second time.
+        #expect(try secrets.read(account: store.account(env: "dev", name: "sharedKey")) == nil)
+        let fromFile = try AuthSecrets.move(value: "plain", key: "secretKey", name: "fileVar", env: "dev", location: .privateFile,
+                                            requestIndex: 0, in: Self.text, alsoDefined: ["fileVar": "plain"], store: &store, secrets: secrets)
+        #expect(fromFile.stillPlainIn == ["the .http file's @variables"])
     }
 
     @Test func aPreviousKeychainItemIsRestored() throws {

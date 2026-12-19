@@ -81,7 +81,7 @@ public enum AuthSecrets {
                             requestIndex: Int, in text: String, alsoDefined: [String: String] = [:],
                             store: inout EnvironmentStore, secrets: SecretStore,
                             saveStore: (EnvironmentStore) throws -> Void = { _ in },
-                            writeFile: (String) throws -> Void = { _ in }) throws -> String {
+                            writeFile: (String) throws -> Void = { _ in }) throws -> Moved {
         guard location != .publicFile else { throw MoveError.publicFile }
         guard isValidName(name) else { throw MoveError.invalidName(name) }
         guard let form = RequestForm(text: text, requestIndex: requestIndex) else { throw MoveError.noRequest }
@@ -94,8 +94,17 @@ public enum AuthSecrets {
         let defined = store.variables(for: env == EnvironmentSet.sharedKey ? nil : env, secrets: secrets)
             .merging(alsoDefined) { a, _ in a }
         if let current = defined[name], current != value { throw MoveError.nameTaken(name) }
-        // The same value under that name already: only the reference is written.
+        // The same value under that name already: only the reference is written, and the caller
+        // is told where the value is still plain text (it was not moved).
         let storeValue = defined[name] == nil
+        var stillPlainIn: [String] = []
+        if !storeValue {
+            if alsoDefined[name] != nil { stillPlainIn.append("the .http file's @variables") }
+            for e in Set([env, EnvironmentSet.sharedKey]) {
+                if case .value? = store.publicDocument?.entry(name, in: e) { stillPlainIn.append(EnvironmentSet.publicFileName) }
+                if case .value? = store.privateDocument?.entry(name, in: e) { stillPlainIn.append(EnvironmentSet.privateFileName) }
+            }
+        }
 
         let before = store
         let account = store.account(env: env, name: name)
@@ -126,7 +135,15 @@ public enum AuthSecrets {
             if storeValue { rollBack(savedStore: true) }
             throw error
         }
-        return newText
+        return Moved(text: newText, stillPlainIn: Array(Set(stillPlainIn)).sorted())
+    }
+
+    public struct Moved: Sendable, Equatable {
+        /// The request's text with `{{name}}`.
+        public var text: String
+        /// Where the same value is still written as plain text (the name already held it there):
+        /// the `.http` file's `@variables`, `http-client.env.json`, the private env file.
+        public var stillPlainIn: [String]
     }
 
     public enum MoveError: Error, Equatable, CustomStringConvertible {

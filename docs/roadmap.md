@@ -355,14 +355,38 @@ The principle: **left = what we send, right = what comes back**, with the two pa
     `{{$auth.token("id")}}` it is *Refresh & Re-run* (refresh, else sign in; a failure is shown).
     A token from the environment only gets the hint to update it there.
 
-Open after M13 (from the review):
-- disabled headers: a comment such as `# Example: …` in the header section can still be read as
-  an off header (a word list guards against the common ones);
-- *Added when sent* is rebuilt on every redraw (builds the request); cache it per text + environment;
-- `{{` completion shows secret names with a masked detail; consider hiding Keychain values'
-  scope too, and masking in the list of a shared screen;
-- Keychain items as `…ThisDeviceOnly` for secrets that should not move to a new device;
-- *Move to secrets* for Bearer tokens, Basic / Digest passwords and API keys (the same
+Open after M13 (from the reviews):
+- **Signing directives (U4).** Each edit of an OAuth 1.0a / SigV4 field rewrites the whole
+  `# @oauth1 …` / `# @aws-sigv4 …` line through `AuthTagParser.format` (spacing and quoting
+  normalised, e.g. `{{$random.integer(1, 9)}}` gets quotes): keep the line's own spelling for
+  the pairs that did not change. Done in M13: same pairs written differently are not rewritten;
+  OAuth 1.0a → Bearer takes the existing Authorization header over (no second header); Bearer →
+  OAuth 1.0a comments the header out instead of deleting it (switching back adds a new header
+  above the comment: re-enabling it would be nicer).
+- **`AuthSecrets.move`.** A failed rollback (`try?`) is silent: report it as an error. When
+  `envScopes.save` writes one of two env files and then fails, the rollback does not save the
+  first one again.
+- **`.gitignore`.** The entry added before the move is not removed when the move fails
+  (harmless). Detection needs `.git` in the opened folder: look for it up the tree, so a
+  sub-folder of a repository is warned about too. Patterns with a `/` in the middle are skipped.
+- **`KeychainSecretStore`.** The `errSecDuplicateItem` path deletes both kinds
+  (`SynchronizableAny`) but restores only one when both existed. Local items use
+  `AfterFirstUnlock`; `synchronizable: false` should be `…AfterFirstUnlockThisDeviceOnly`.
+  iCloud Keychain needs the signed app (data protection keychain); the unsigned Debug build
+  refuses it, so local ↔ iCloud was checked only as "a refused switch keeps the local value".
+- **form → JSON.** A form value `5` comes back as the number 5 (form values have no types;
+  JSON → form refuses the string "5" so a round trip never changes it).
+- **Expired token chip.** `tokenRerunError` belongs to the workspace, so an old error can show
+  on another request's chip: tie it to the request. `RowKey` is the request's position in the
+  file, so after reordering a 401 can move to another request: key by name or content.
+- **Added when sent.** Builds and signs the request on every redraw (Keychain reads, `< ./big.bin`):
+  cache per text + environment, or debounce. Of the signing headers only `Authorization` and
+  `X-Amz-Security-Token` are masked.
+- **`{{` completion.** Masks Keychain values, the private env file and names that look secret;
+  globals set by handlers (e.g. `sessionCookie`) and `@variables` show up to 40 characters.
+- **Disabled headers.** `# https://x` or `# Remember: …` in the header section can read as an
+  off header: limit to known header names, or require no `//` after the colon.
+- **Move to secrets** for Bearer tokens, Basic / Digest passwords and API keys (the same
   `AuthSecrets` core).
 
 Screenshots of 8–13 (light and dark): [docs/screenshots/m13/](screenshots/m13/).

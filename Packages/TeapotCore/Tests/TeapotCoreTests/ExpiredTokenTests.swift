@@ -118,4 +118,25 @@ struct ExpiredTokenTests {
         #expect(fix("DELETE", "Logout", "/session").needsConfirmation)
         #expect(!ExpiredToken.Fix.refreshProfile("kettle").needsConfirmation)
     }
+
+    @Test func signInByPathSegments() {
+        func signIn(_ name: String, _ url: String) -> Bool { ExpiredToken.Fix.looksLikeSignIn(name: name, url: url) }
+        // Positive: whole segments or words.
+        #expect(signIn("", "{{host}}/login"))
+        #expect(signIn("", "https://id.example/oauth/token?grant_type=password"))
+        #expect(signIn("", "/api/v1/auth/session"))
+        #expect(signIn("", "/session"))
+        #expect(signIn("", "/realms/kettle/protocol/openid-connect/token"))
+        #expect(signIn("Sign in", "/users/me/x"))
+        #expect(signIn("3. POST /shop/api/login", "{{baseUrl}}/shop/api/login"))
+        // Negative: the word inside another one.
+        #expect(!signIn("", "/authors"))
+        #expect(!signIn("", "/sessions/1/terminate"))
+        #expect(!signIn("", "/tokenizer/run"))
+        #expect(!signIn("", "/blog/login-tips-2024"))
+        #expect(!signIn("Create order", "/orders"))
+        #expect(!signIn("Authors", "/books?q=login"))
+        #expect(!signIn("", "{{loginHost}}/orders"))
+        #expect(ExpiredToken.Fix.rerun(requestIndex: 0, name: "Terminate", variable: "t", method: "POST", url: "/sessions/1/terminate").needsConfirmation)
+    }
 }

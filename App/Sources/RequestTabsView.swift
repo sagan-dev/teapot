@@ -275,6 +275,7 @@ private struct FormTab: View {
 /// body, its path. A change writes the Content-Type header, the method (GraphQL, or POST for a
 /// GET that gets a body) and a converted body or a small template.
 struct BodyTypeSection: View {
+    @Environment(Workspace.self) private var workspace
     let file: HTTPFileDocument
     let request: HTTPRequestDefinition
     let apply: ([RequestFormEdit]) -> Void
@@ -317,7 +318,7 @@ struct BodyTypeSection: View {
             }
             Button("Cancel", role: .cancel) { pending = nil }
         } message: {
-            Text("The current body is not converted and will be lost (Undo in the .http text brings it back).")
+            Text("The current body is not converted. Edit ▸ Undo (⌘Z) brings it back.")
         }
     }
 
@@ -340,6 +341,9 @@ struct BodyTypeSection: View {
         guard !change.edits.isEmpty else { return }
         let old = request.method
         apply(change.edits)
+        if change.discardsBody {
+            workspace.showUndo("Body replaced") { [weak workspace] in workspace?.undoManager?.undo() }
+        }
         note = change.newMethod.map { m in
             m == "POST" && ["GET", "HEAD"].contains(old) ? "\(old) became POST: a \(old) request does not send a body." : "The method is now \(m)."
         }
