@@ -39,8 +39,8 @@ struct DiscoveryHintsTests {
         #expect(docs.generator == "Docusaurus v3.10.2")
         #expect(docs.specNames == ["authentication", "app-settings", "users"])
         #expect(docs.downloads.first?.url.absoluteString == "https://docs.kettle.example/openapi/downloads?spec=authentication")
-        #expect(docs.downloadPageURL.absoluteString == "https://docs.kettle.example/openapi/downloads")
-        #expect(docs.message == "This page builds the spec files in the browser, so Teapot can't fetch them directly. Download the file on the page (e.g. Downloads → authentication) and drag it here.")
+        #expect(docs.downloadPageURL?.absoluteString == "https://docs.kettle.example/openapi/downloads?spec=authentication")
+        #expect(docs.message == "This site builds its API reference in the browser and doesn't publish a spec file Teapot can fetch.")
         // The download links are pages, not specs: they are not fetched.
         #expect(!site.paths.contains { $0.contains("spec=") })
     }
@@ -66,8 +66,7 @@ struct DiscoveryHintsTests {
         let redocly = DiscoveryHints.browserBuiltDocs(html: #"<meta content="Redocly" name="generator"><a href="downloads">Get the files</a>"#, pageURL: url)
         #expect(redocly?.generator == "Redocly")
         #expect(redocly?.specNames == [])
-        #expect(redocly?.downloadPageURL.absoluteString == "https://docs.kettle.example/downloads")
-        #expect(redocly?.message.contains("(e.g. Downloads)") == true)
+        #expect(redocly != nil && redocly?.downloadPageURL == nil, "a bare downloads link: Open Page, not Open Download Page")
         let scalar = DiscoveryHints.browserBuiltDocs(html: #"<meta name="generator" content="Scalar"><a href="/ref/download?spec=fleet&amp;format=yaml">YAML</a>"#, pageURL: url)
         #expect(scalar?.specNames == ["fleet"])
         #expect(scalar?.downloads.first?.url.absoluteString == "https://docs.kettle.example/ref/download?spec=fleet&format=yaml")

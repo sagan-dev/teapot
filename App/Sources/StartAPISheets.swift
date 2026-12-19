@@ -197,15 +197,10 @@ struct FindOpenAPISheet: View {
                     SecureField("Value", text: $model.authHeaderValue, prompt: Text("Bearer {{token}}"))
                 }
             } footer: {
-                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …). Only GET requests, at most 25, nothing outside this host except links the pages point to.")
+                Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …), and looks the host up in \(SpecCatalog.defaultSources.map(\.name).joined(separator: ", ")) (its list is kept for a day). Only GET requests, at most 25, nothing outside this host except links the pages point to and the directory's specs.")
             }
             if let error = model.error {
                 Text(error).foregroundStyle(.red)
-            }
-            if !model.dropped.isEmpty {
-                Label(model.dropped.count == 1 ? "Added \(model.dropped[0])" : "Added \(model.dropped.joined(separator: ", "))",
-                      systemImage: "checkmark.circle.fill")
-                    .font(.callout).foregroundStyle(.green)
             }
             if let result = model.result {
                 ForEach(result.hints, id: \.self) { hint in
@@ -227,11 +222,6 @@ struct FindOpenAPISheet: View {
         .initialFocus($inputFocused, model.input.isEmpty)
         .task { model.startIfRequested() }
         .onDisappear { model.cancel() }
-        // A spec downloaded from a page that builds it in the browser can be dropped here.
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first else { return false }
-            return model.addDroppedFile(url)
-        }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
         }
@@ -266,7 +256,7 @@ struct FindOpenAPISheet: View {
 
     private func browserBuiltDocsView(_ docs: BrowserBuiltDocs) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(docs.message, systemImage: "arrow.down.doc")
+            Label(docs.message, systemImage: "globe")
                 .fixedSize(horizontal: false, vertical: true)
             let names = docs.specNames
             if !names.isEmpty {
@@ -274,10 +264,11 @@ struct FindOpenAPISheet: View {
                 Text(names.count > 5 ? "Specs on the page: \(shown) and \(names.count - 5) more" : "Specs on the page: \(shown)")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            let target = docs.downloadPageURL ?? docs.pageURL
             HStack {
-                Button("Open Download Page") { openURL(docs.downloadPageURL) }
+                Button(docs.downloadPageURL == nil ? "Open Page" : "Open Download Page") { openURL(target) }
                     .controlSize(.small)
-                Text(docs.downloadPageURL.absoluteString)
+                Text(target.absoluteString)
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
             }

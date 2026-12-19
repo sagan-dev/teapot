@@ -26,24 +26,12 @@ public struct BrowserBuiltDocs: Hashable, Sendable {
     /// `spec=` names in page order.
     public var specNames: [String] { downloads.compactMap(\.name) }
 
-    /// The page that lists the downloads: the links' common path without the query
-    /// (`/openapi/downloads`), else the first link, else the docs page itself.
-    public var downloadPageURL: URL {
-        let urls = downloads.map(\.url)
-        guard let first = urls.first else { return pageURL }
-        if urls.allSatisfy({ $0.host() == first.host() && $0.path == first.path }),
-           var c = URLComponents(url: first, resolvingAgainstBaseURL: false) {
-            c.query = nil
-            c.fragment = nil
-            if let u = c.url { return u }
-        }
-        return first
-    }
+    /// The first link that names a spec (`/openapi/downloads?spec=activitystreams`): a page
+    /// that works. Nil without one (a bare `/downloads` may well be a "not found" page).
+    public var downloadPageURL: URL? { downloads.first { $0.name != nil }?.url }
 
     public var message: String {
-        let example = specNames.first.map { "Downloads → \($0)" } ?? "Downloads"
-        return "This page builds the spec files in the browser, so Teapot can't fetch them directly. "
-            + "Download the file on the page (e.g. \(example)) and drag it here."
+        "This site builds its API reference in the browser and doesn't publish a spec file Teapot can fetch."
     }
 }
 

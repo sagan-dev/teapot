@@ -93,6 +93,10 @@ public struct DiscoveryOptions: Sendable {
     public var authHeader: (name: String, value: String)?
     /// Probe well-known paths even when the page named a spec.
     public var alwaysProbeWellKnown = false
+    /// Directories the host is also looked up in (the app passes `SpecCatalog.defaultSources`).
+    public var catalogs: [SpecCatalog] = []
+    /// Where their lists are cached (nil: fetched every time).
+    public var catalogCacheDirectory: URL?
 
     public init(maxRequests: Int = 25, concurrency: Int = 4, timeout: TimeInterval = 10, authHeader: (name: String, value: String)? = nil) {
         self.maxRequests = maxRequests
@@ -239,10 +243,26 @@ public struct OpenAPIDiscovery: Sendable {
         let fetcher = self.fetcher
         let timeout = options.timeout
         let auth = options.authHeader
+        var nextStepID = 0
+        // Queued once the page's own references are done (not when the URL itself is a spec).
+        var catalogJobs: [Job] = []
+
+        // Directories: the host (or a parent domain) listed → its specs are candidates.
+        for catalog in options.catalogs where !Task.isCancelled {
+            let id = nextStepID
+            nextStepID += 1
+            let url = catalog.listURL
+            record(DiscoveryStep(id: id, url: url, purpose: "\(catalog.name) directory", outcome: .running, label: url.absoluteString))
+            let (entries, fetched, error) = await catalog.load(cacheDirectory: options.catalogCacheDirectory, fetcher: fetcher, timeout: max(timeout, 30))
+            if fetched { requestCount += 1 }
+            let found = SpecCatalog.matches(entries, host: userHost)
+            record(DiscoveryStep(id: id, url: url, purpose: "\(catalog.name) directory" + (fetched ? "" : " (cached)"),
+                                 outcome: error.map { .failed($0) } ?? .links(found.count), label: url.absoluteString))
+            catalogJobs += found.map { Job(url: $0.specURL, kind: .spec, via: catalog.name, priority: 1) }
+        }
 
         await withTaskGroup(of: (Job, Int, JobResult).self) { group in
             var running = 0
-            var nextStepID = 0
             while true {
                 if Task.isCancelled { group.cancelAll(); break }
                 // Launch.
@@ -275,13 +295,20 @@ public struct OpenAPIDiscovery: Sendable {
                     }
                 }
                 guard running > 0 else {
-                    // Nothing running and nothing queued: probe well-known paths once, if the
-                    // explicit references found nothing.
-                    if !wellKnownQueued, !entryWasSpec, specs.isEmpty || options.alwaysProbeWellKnown, !Task.isCancelled {
-                        wellKnownQueued = true
-                        for base in wellKnownBases {
-                            for u in Self.wellKnownURLs(for: base) {
-                                enqueue(Job(url: u, kind: .wellKnown, via: "well-known " + u.path, priority: 5))
+                    // Nothing running and nothing queued: the directories' specs, and well-known
+                    // paths once, if the explicit references found nothing.
+                    if !entryWasSpec, !Task.isCancelled {
+                        for job in catalogJobs {
+                            if let host = job.url.host()?.lowercased() { allowedHosts.insert(host) }
+                            enqueue(job)
+                        }
+                        catalogJobs = []
+                        if !wellKnownQueued, specs.isEmpty || options.alwaysProbeWellKnown {
+                            wellKnownQueued = true
+                            for base in wellKnownBases {
+                                for u in Self.wellKnownURLs(for: base) {
+                                    enqueue(Job(url: u, kind: .wellKnown, via: "well-known " + u.path, priority: 5))
+                                }
                             }
                         }
                         if !queue.isEmpty { continue }
