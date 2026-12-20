@@ -1,25 +1,49 @@
 import Foundation
 
-/// The environment files that apply to one `.http` file: its own directory's
-/// `http-client(.private).env.json`, then each parent directory up to the opened folder.
+/// The environment files that apply to one `.http` file (or one folder, a collection): its own
+/// directory's `http-client(.private).env.json`, then each parent directory up to the opened folder.
 ///
-/// The rule follows the JetBrains HTTP Client ("For File" environments): an environment is taken
-/// from the **nearest** directory whose public or private file defines it, and from that directory
-/// only. Its public and private files are merged as in a single folder (private wins). Variables
-/// are not merged across directories: a `dev` environment in `api/` hides `root`'s `dev` entirely.
-/// `$shared` belongs to the directory the environment comes from. With no environment selected,
-/// it comes from the nearest directory that has an env file.
+/// **Environments** follow the JetBrains HTTP Client ("For File" environments): an environment is
+/// taken from the **nearest** directory whose public or private file defines it, and from that
+/// directory only. Its public and private files are merged as in a single folder (private wins).
+/// A `dev` environment in `api/` hides `root`'s `dev` entirely, so every folder can have its own
+/// environments; a folder without any uses its nearest parent's.
+///
+/// **Collection variables** are the `$shared` values of a directory's env files: they apply to
+/// every request in the directory and its subdirectories, nearest directory first.
+///
+/// Resolution, highest first, nearest directory first: for each directory, the environment's
+/// values (only in the directory the environment comes from), then its `$shared` values. So an
+/// environment overrides the defaults of its own collection (`baseUrl` of `prod` over `$shared`),
+/// while a subfolder's collection value overrides an environment inherited from a parent (an API
+/// imported into `payments/` keeps its own `baseUrl` under the root's `dev`).
 public struct EnvironmentChain: Sendable {
     /// Nearest first; the last one is the opened folder. Directories without env files are kept
     /// (they have empty stores), so `stores[0]` is always the file's own directory.
     public var stores: [EnvironmentStore]
+    /// The relative directory of each store ("" = the opened folder), same order as `stores`.
+    public var folders: [String]
 
-    public init(stores: [EnvironmentStore]) { self.stores = stores }
+    public init(stores: [EnvironmentStore], folders: [String] = []) {
+        self.stores = stores
+        self.folders = folders
+    }
+
+    /// The relative directory of `stores[index]` ("" when unknown).
+    public func folder(at index: Int) -> String {
+        folders.indices.contains(index) ? folders[index] : ""
+    }
 
     /// Every environment of the chain, nearest directory first, each name once.
     public var environmentNames: [String] {
         var seen = Set<String>()
         return stores.flatMap(\.environmentNames).filter { seen.insert($0).inserted }
+    }
+
+    /// The nearest directory that defines environments: the collection whose environment
+    /// selection applies (subfolders without environments inherit it). Nil when none does.
+    public var environmentOwnerIndex: Int? {
+        stores.firstIndex { !$0.environmentNames.isEmpty }
     }
 
     /// Index of the store `env` is read from: the nearest store that defines it. If no store
@@ -41,16 +65,27 @@ public struct EnvironmentChain: Sendable {
         storeIndex(for: env) ?? 0
     }
 
-    public func variables(for env: String?, secrets: SecretStore) -> [String: String] {
-        store(for: env).variables(for: env, secrets: secrets)
-    }
-
+    /// Every definition a request sees in `env`, highest priority first (see the type's rule).
+    /// Each carries the `folder` it comes from.
     public func definitions(for env: String?, secrets: SecretStore) -> [EnvironmentStore.Definition] {
-        store(for: env).definitions(for: env, secrets: secrets)
+        let envIndex = env.flatMap { name in stores.firstIndex { $0.environmentNames.contains(name) } }
+        var out: [EnvironmentStore.Definition] = []
+        for (i, store) in stores.enumerated() {
+            var defs = store.definitions(in: EnvironmentSet.sharedKey, secrets: secrets)
+            if i == envIndex, let env { defs = store.definitions(in: env, secrets: secrets) + defs }
+            let folder = folder(at: i)
+            out += defs.map { var d = $0; d.folder = folder; return d }
+        }
+        return out
     }
 
+    public func variables(for env: String?, secrets: SecretStore) -> [String: String] {
+        EnvironmentStore.flatten(definitions(for: env, secrets: secrets))
+    }
+
+    /// Keychain and private-file values of every directory of the chain (masked everywhere).
     public func secretValues(for env: String?, secrets: SecretStore) -> [String] {
-        store(for: env).secretValues(for: env, secrets: secrets)
+        EnvironmentStore.secretValues(of: definitions(for: env, secrets: secrets))
     }
 
     /// Every environment of the chain resolved by the rule above.
@@ -86,6 +121,12 @@ public struct EnvironmentScopes: Sendable {
         guard let fileURL, let rel = FolderPath.relative(fileURL, to: root) else { return [""] }
         var parts = rel.split(separator: "/").map(String.init)
         parts.removeLast()
+        return chainDirectories(forFolder: parts.joined(separator: "/"))
+    }
+
+    /// Relative directories from `folder` (relative, "" = root) up to the root ("" last).
+    public func chainDirectories(forFolder folder: String) -> [String] {
+        var parts = folder.split(separator: "/").map(String.init)
         var out: [String] = []
         while !parts.isEmpty {
             out.append(parts.joined(separator: "/"))
@@ -101,7 +142,17 @@ public struct EnvironmentScopes: Sendable {
 
     /// Loads (once) and returns the chain for `fileURL` (nil = the root, e.g. OpenAPI operations).
     public mutating func chain(for fileURL: URL?) -> EnvironmentChain {
-        EnvironmentChain(stores: chainDirectories(for: fileURL).map { store(at: $0) })
+        chain(directories: chainDirectories(for: fileURL))
+    }
+
+    /// The chain of a folder (a collection; relative, "" = root): what its requests and the
+    /// operations of a spec attached to it use.
+    public mutating func chain(forFolder folder: String) -> EnvironmentChain {
+        chain(directories: chainDirectories(forFolder: folder))
+    }
+
+    private mutating func chain(directories: [String]) -> EnvironmentChain {
+        EnvironmentChain(stores: directories.map { store(at: $0) }, folders: directories)
     }
 
     public mutating func store(at relativeDirectory: String) -> EnvironmentStore {

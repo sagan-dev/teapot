@@ -115,10 +115,12 @@ final class Workspace {
     }
     var selectedFileURL: URL? {
         didSet {
-            if oldValue?.deletingLastPathComponent() != selectedFileURL?.deletingLastPathComponent() { environmentScopeDidChange() }
+            if oldValue?.deletingLastPathComponent() != selectedFileURL?.deletingLastPathComponent() { updateEnvironmentScope() }
         }
     }
-    var sidebarSelection: SidebarItem?
+    var sidebarSelection: SidebarItem? {
+        didSet { if oldValue != sidebarSelection { updateEnvironmentScope() } }
+    }
     var expandedFiles: Set<URL> = []
     private(set) var folderError: String?
 
@@ -165,9 +167,11 @@ final class Workspace {
     // Environments
     private(set) var environments = EnvironmentSet()
     private(set) var environmentError: String?
+    /// The environment of the current collection (remembered per collection on this device).
     var selectedEnvironment: String? {
         didSet {
             UserDefaults.standard.set(selectedEnvironment, forKey: Keys.environment)
+            rememberEnvironment(selectedEnvironment, owner: environmentOwner)
             if oldValue != selectedEnvironment {
                 configureAuth()
                 refreshNetworkWarnings()
@@ -179,9 +183,13 @@ final class Workspace {
     // Variables & secrets (M4)
     /// The env files of every directory of the folder, loaded per directory on first use.
     @ObservationIgnored var envScopes = EnvironmentScopes(root: URL(fileURLWithPath: NSTemporaryDirectory()))
-    /// The env files that apply to the selected file: its directory, then each parent up to the
-    /// opened folder (JetBrains: the nearest directory that defines an environment wins).
+    /// The env files that apply to the current collection (`envScopeFolder`): its directory, then
+    /// each parent up to the opened folder (JetBrains: the nearest directory that defines an
+    /// environment wins; `$shared` values are collection variables, nearest folder first).
     private(set) var envChain = EnvironmentChain(stores: [EnvironmentStore()])
+    /// The current collection: the folder of the selected file, the selected folder, or the folder
+    /// the selected spec is attached to ("" = the opened folder).
+    private(set) var envScopeFolder = ""
     /// Shown under the environment picker when the selected file's directories do not define the
     /// environment that was selected for the previous file.
     private(set) var environmentScopeNote: String?
@@ -360,6 +368,8 @@ final class Workspace {
     private enum Keys {
         static let bookmark = "folderBookmark"
         static let environment = "selectedEnvironment"
+        /// `<opened folder>|<collection folder>` → environment (device-local, never in the folder).
+        static let collectionEnvironments = "TeapotCollectionEnvironments"
         static let followRedirects = "followRedirects"
         static let timeout = "requestTimeout"
     }
@@ -576,7 +586,11 @@ final class Workspace {
         guard let folderURL else { return }
         envScopes = EnvironmentScopes(root: folderURL)
         watchEnvironmentFiles()
+        envScopeFolder = currentScopeFolder
         rebuildEnvChain()
+        if let remembered = rememberedEnvironment(owner: environmentOwner), environmentNames.contains(remembered) {
+            selectedEnvironment = remembered
+        }
         if let sel = selectedEnvironment, !environments.names.contains(sel) { selectedEnvironment = nil }
         if selectedEnvironment == nil { selectedEnvironment = environmentNames.first }
         configureAuth()
@@ -588,10 +602,10 @@ final class Workspace {
         environments = envChain.environmentSet(secrets: secrets)
     }
 
-    /// Reads the chain of the selected file (cached per directory) and its values.
+    /// Reads the chain of the current collection (cached per directory) and its values.
     func rebuildEnvChain() {
-        envChain = envScopes.chain(for: selectedFileURL)
-        let dirs = envScopes.chainDirectories(for: selectedFileURL)
+        envChain = envScopes.chain(forFolder: envScopeFolder)
+        let dirs = envChain.folders
         environmentError = dirs.compactMap { dir in
             envScopes.errors[dir].map { dir.isEmpty ? $0 : "\(dir): \($0)" }
         }.first
@@ -599,13 +613,69 @@ final class Workspace {
         refreshEnvironmentValues()
     }
 
-    /// Another directory's env files apply now: keep the environment if it exists there, else
-    /// take the first one and say so.
+    /// The collection of the selection: a spec's folder for a spec or an operation, a folder row,
+    /// else the selected file's folder.
+    var currentScopeFolder: String {
+        switch sidebarSelection {
+        case .operation(let cid, _)?, .collection(let cid)?:
+            return collection(id: cid).map(specFolder) ?? specFolders[cid] ?? ""
+        case .folder(let path)?:
+            return path
+        case .file(let url)?, .request(let url, _)?:
+            return envScopes.chainDirectories(for: url).first ?? ""
+        default:
+            return envScopes.chainDirectories(for: selectedFileURL).first ?? ""
+        }
+    }
+
+    /// Switches the env files when the selection moved to another collection.
+    func updateEnvironmentScope() {
+        guard folderURL != nil, currentScopeFolder != envScopeFolder else { return }
+        environmentScopeDidChange()
+    }
+
+    /// The folder whose environments the selection uses: the nearest one that defines any
+    /// ("" when none does). Subfolders without environments share their parent's selection.
+    var environmentOwner: String { envChain.environmentOwnerIndex.map { envChain.folder(at: $0) } ?? "" }
+
+    private func environmentMemoryKey(_ owner: String) -> String? {
+        folderURL.map { $0.standardizedFileURL.path + "|" + owner }
+    }
+
+    func rememberedEnvironment(owner: String) -> String? {
+        guard let key = environmentMemoryKey(owner) else { return nil }
+        return (UserDefaults.standard.dictionary(forKey: Keys.collectionEnvironments) as? [String: String])?[key]
+    }
+
+    func rememberEnvironment(_ env: String?, owner: String) {
+        guard let key = environmentMemoryKey(owner) else { return }
+        var all = UserDefaults.standard.dictionary(forKey: Keys.collectionEnvironments) as? [String: String] ?? [:]
+        guard all[key] != env else { return }
+        all[key] = env
+        UserDefaults.standard.set(all, forKey: Keys.collectionEnvironments)
+    }
+
+    /// The environment a file runs in: the one chosen for its collection, else the selected one.
+    func environment(forFile file: URL?) -> String? {
+        let chain = envScopes.chain(for: file)
+        let names = chain.environmentNames
+        let owner = chain.environmentOwnerIndex.map { chain.folder(at: $0) } ?? ""
+        if owner == environmentOwner, let sel = selectedEnvironment, names.contains(sel) { return sel }
+        if let remembered = rememberedEnvironment(owner: owner), names.contains(remembered) { return remembered }
+        return selectedEnvironment
+    }
+
+    /// Another collection's env files apply now: its remembered environment, else keep the
+    /// environment if it exists there, else take the first one and say so.
     func environmentScopeDidChange() {
         guard folderURL != nil else { return }
+        envScopeFolder = currentScopeFolder
         rebuildEnvChain()
         let names = environmentNames
-        if let sel = selectedEnvironment, !names.contains(sel) {
+        if let remembered = rememberedEnvironment(owner: environmentOwner), names.contains(remembered) {
+            environmentScopeNote = nil
+            if selectedEnvironment != remembered { selectedEnvironment = remembered }
+        } else if let sel = selectedEnvironment, !names.contains(sel) {
             let next = names.first
             environmentScopeNote = next.map { "No “\(sel)” for this file – using “\($0)”" } ?? "No “\(sel)” for this file"
             selectedEnvironment = next
@@ -878,8 +948,10 @@ final class Workspace {
         runTitle = title
         var context = RunContext(
             file: file, fileName: fileName, baseDirectory: baseDirectory,
-            // The env files of the run file's own directory chain (Run All of any file, scenarios).
-            environment: environmentVariables(for: selectedEnvironment, file: baseDirectory?.appendingPathComponent(fileName)),
+            // The env files of the run file's own collection chain (Run All of any file, scenarios,
+            // operations of a spec: its folder), in the environment chosen for that collection.
+            environment: environmentVariables(for: environment(forFile: baseDirectory?.appendingPathComponent(fileName)),
+                                              file: baseDirectory?.appendingPathComponent(fileName)),
             settings: settings,
             auth: authManager, redactor: redactor
         )

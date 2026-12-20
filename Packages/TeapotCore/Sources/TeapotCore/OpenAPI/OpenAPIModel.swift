@@ -375,3 +375,23 @@ public struct SecurityRequirement: Hashable, Sendable {
     public init(entries: [Entry]) { self.entries = entries }
     public var isAnonymous: Bool { entries.isEmpty }
 }
+
+extension OpenAPIServer {
+    /// The environments of a collection made from a spec: one per absolute server, named after its
+    /// description (`Production server` → `production-server`), else `default` (`default-2`, …),
+    /// each with the server as `baseUrl`. Relative servers have no host and give none.
+    public static func environments(_ servers: [OpenAPIServer]) -> [(name: String, baseUrl: String)] {
+        var out: [(name: String, baseUrl: String)] = []
+        for server in servers {
+            let url = server.resolvedURL()
+            guard url.contains("://"), !out.contains(where: { $0.baseUrl == url }) else { continue }
+            let description = server.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let slug = String(NewAPIGenerator.slug(description).split(separator: "-").prefix(4).joined(separator: "-"))
+            let base = description.isEmpty ? "default" : slug
+            var name = base, n = 2
+            while out.contains(where: { $0.name == name }) || name == EnvironmentSet.sharedKey { name = "\(base)-\(n)"; n += 1 }
+            out.append((name, url))
+        }
+        return out
+    }
+}

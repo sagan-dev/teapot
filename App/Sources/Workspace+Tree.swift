@@ -168,6 +168,8 @@ extension Workspace {
         if let parent = pendingAPIFolders.removeValue(forKey: collection.id), let doc = collection.document,
            let folder = makeAPIFolder(title: doc.title, in: parent) {
             attachSpec(collection, to: folder)
+            // The collection's environments: one per server, `baseUrl` in each.
+            addServerEnvironments(doc.servers, folder: folder)
             sidebarSelection = .folder(folder)
             return
         }

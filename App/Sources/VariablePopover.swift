@@ -6,10 +6,7 @@ extension Workspace {
     func inspectVariable(_ name: String) -> VariableInspection {
         let file = selectedFile
         let request = currentRequest
-        func catalog(_ env: String?) -> VariableCatalog {
-            VariableCatalog.build(environment: env, store: envStore(for: env), secrets: secrets,
-                                  fileVariables: file?.parsed.variables ?? [:], fileName: file?.name, globals: globals.variables)
-        }
+        func catalog(_ env: String?) -> VariableCatalog { variableCatalog(environment: env, file: file) }
         return VariableInspection.inspect(name: name, request: request, file: file?.parsed, catalog: catalog(selectedEnvironment),
                                           selected: selectedEnvironment,
                                           environments: environmentNames.map { ($0, catalog($0)) })
@@ -33,7 +30,7 @@ extension Workspace {
             obtainedTokens = obtainedTokens
             return
         }
-        updateVariable(inspection.name, env: c.scope, value: value)
+        updateVariable(inspection.name, env: c.scope, folder: c.folder, value: value)
     }
 
     /// Base URLs from the spec servers for `{{name}}` when it starts `url`: the servers of
@@ -206,7 +203,8 @@ struct VariablePopover: View {
         Group {
             switch i.origin {
             case .defined(let c):
-                Label(sourceText(c), systemImage: c.source == .keychain ? "key" : c.source == .global ? "globe" : "doc.text")
+                Label(sourceText(c), systemImage: c.source == .keychain ? "key" : c.source == .global ? "globe"
+                      : c.isCollectionVariable ? "folder" : "doc.text")
             case .setByHandler(let request):
                 HStack {
                     Label("client.global, set by “\(request)”", systemImage: "arrow.turn.down.right")
@@ -234,12 +232,7 @@ struct VariablePopover: View {
 
     private func sourceText(_ c: VariableCatalog.Candidate) -> String {
         switch c.source {
-        case .publicEnv, .privateEnv:
-            let store = workspace.envStore(for: c.scope == EnvironmentSet.sharedKey ? workspace.selectedEnvironment : c.scope)
-            let dir = workspace.envScopes.relativeDirectory(of: store)
-            let file = c.source == .publicEnv ? EnvironmentSet.publicFileName : EnvironmentSet.privateFileName
-            return (dir.isEmpty ? file : "\(dir)/\(file)") + " · \(c.scope)"
-        case .keychain: return "Keychain · \(c.scope)"
+        case .publicEnv, .privateEnv, .keychain: return workspace.envFileDescription(c)
         case .global: return "client.global (this session)"
         case .fileVariable: return "@\(name) in \(c.scope)"
         case .script: return "request.variables"

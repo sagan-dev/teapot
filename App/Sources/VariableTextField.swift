@@ -14,10 +14,7 @@ extension EnvironmentValues {
 extension Workspace {
     /// What a value field of `request` offers after `{{`, in the selected environment.
     func variableSuggestions(for request: HTTPRequestDefinition, in file: HTTPFileDocument) -> [VariableCompletion.Item] {
-        let catalog = VariableCatalog.build(
-            environment: selectedEnvironment, store: envStore(for: selectedEnvironment), secrets: secrets,
-            fileVariables: file.parsed.variables, fileName: file.name, globals: globals.variables
-        )
+        let catalog = variableCatalog(environment: selectedEnvironment, file: file)
         let pre = request.preRequestScripts.compactMap(\.inlineCode).joined(separator: "\n")
         let handlers = file.parsed.requests.flatMap(\.responseHandlers).compactMap(\.inlineCode).joined(separator: "\n")
         return VariableCompletion.items(catalog: catalog, requestScriptNames: VariableCatalog.scriptAssignedNames(in: pre),

@@ -6,10 +6,10 @@ import Foundation
 /// Resolution order (highest first), as implemented by `RequestRunner`:
 /// 1. `request.variables` set by scripts (runtime only),
 /// 2. in-place `@name = value` of the current `.http` file,
-/// 3. private env (`http-client.private.env.json`, incl. Keychain references) for the environment,
-/// 4. public env (`http-client.env.json`) for the environment,
-/// 5. private `$shared`, 6. public `$shared`,
-/// 7. `client.global` values.
+/// 3. the env files of the collection (folder) and its parents, nearest first (`EnvironmentChain`):
+///    in each folder the environment (if it comes from that folder) over its `$shared` collection
+///    variables; private file (incl. Keychain references) over public file,
+/// 4. `client.global` values.
 public struct VariableCatalog: Sendable {
     public struct Candidate: Hashable, Sendable, Identifiable {
         public var name: String
@@ -19,8 +19,12 @@ public struct VariableCatalog: Sendable {
         public var scope: String
         public var synchronizable = false
         public var error: String?
-        public var id: String { "\(source.rawValue)|\(scope)|\(name)" }
+        /// The folder of the env file that defines it ("" = the opened folder; nil = not an env file).
+        public var folder: String?
+        public var id: String { "\(source.rawValue)|\(folder ?? "")|\(scope)|\(name)" }
         public var isSecret: Bool { source == .keychain }
+        /// A `$shared` value of a folder's env files: a collection variable.
+        public var isCollectionVariable: Bool { folder != nil && scope == EnvironmentSet.sharedKey }
     }
 
     public struct Row: Hashable, Sendable, Identifiable {
@@ -45,6 +49,31 @@ public struct VariableCatalog: Sendable {
         globals: [String: JSONValue] = [:],
         requestVariables: [String: JSONValue] = [:]
     ) -> VariableCatalog {
+        build(definitions: store.definitions(for: env, secrets: secrets), fileVariables: fileVariables, fileName: fileName,
+              globals: globals, requestVariables: requestVariables)
+    }
+
+    /// The catalog of a collection: the env files of its folder and every parent folder.
+    public static func build(
+        environment env: String?,
+        chain: EnvironmentChain,
+        secrets: SecretStore,
+        fileVariables: [String: String] = [:],
+        fileName: String? = nil,
+        globals: [String: JSONValue] = [:],
+        requestVariables: [String: JSONValue] = [:]
+    ) -> VariableCatalog {
+        build(definitions: chain.definitions(for: env, secrets: secrets), fileVariables: fileVariables, fileName: fileName,
+              globals: globals, requestVariables: requestVariables)
+    }
+
+    static func build(
+        definitions: [EnvironmentStore.Definition],
+        fileVariables: [String: String],
+        fileName: String?,
+        globals: [String: JSONValue],
+        requestVariables: [String: JSONValue]
+    ) -> VariableCatalog {
         var byName: [String: [Candidate]] = [:]
         var order: [String] = []
         func add(_ c: Candidate) {
@@ -57,8 +86,9 @@ public struct VariableCatalog: Sendable {
         for (k, v) in fileVariables.sorted(by: { $0.key < $1.key }) {
             add(Candidate(name: k, value: v, source: .fileVariable, scope: fileName ?? "file"))
         }
-        for d in store.definitions(for: env, secrets: secrets) {
-            add(Candidate(name: d.name, value: d.value, source: d.source, scope: d.env, synchronizable: d.synchronizable, error: d.error))
+        for d in definitions {
+            add(Candidate(name: d.name, value: d.value, source: d.source, scope: d.env, synchronizable: d.synchronizable,
+                          error: d.error, folder: d.folder))
         }
         for (k, v) in globals.sorted(by: { $0.key < $1.key }) {
             add(Candidate(name: k, value: v.stringValue, source: .global, scope: "global"))

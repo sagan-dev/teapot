@@ -23,11 +23,11 @@ struct VariablesView: View {
                     VStack(alignment: .leading, spacing: 18) {
                         table(catalog, env: env)
                         UnresolvedSection(env: env) { name in
-                            adding = NewVariable(name: name, scope: env ?? EnvironmentSet.sharedKey)
+                            adding = newVariable(name, env: env)
                         }
                         GlobalsSection()
                         BuiltInsSection()
-                        Text("Resolution order: request.variables (scripts) → @variables of the .http file → private env (incl. Keychain) → env.json → private $shared → $shared → client.global.")
+                        Text("Resolution order: request.variables (scripts) → @variables of the .http file → this collection's environment → this collection's $shared → parent collections (their environment, then $shared) → client.global. In each folder the private file (incl. Keychain) wins over env.json.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -43,8 +43,8 @@ struct VariablesView: View {
         }
         .toolWindowFrame(minWidth: 900, minHeight: 520)
         .dialog(item: $adding) { item in
-            AddVariableSheet(item: item, environments: [EnvironmentSet.sharedKey] + workspace.environmentNames) { v in
-                workspace.addVariable(v.name, env: v.scope, value: v.value, location: v.location)
+            AddVariableSheet(item: item, targets: targets) { v in
+                workspace.addVariable(v.name, env: v.scope, folder: v.folder, value: v.value, location: v.location)
                 selection = v.name
             }
         }
@@ -59,10 +59,26 @@ struct VariablesView: View {
             #if DEBUG
             // `-TeapotAddVariable password`: the Add Variable page (screenshots).
             if let name = UserDefaults.standard.string(forKey: "TeapotAddVariable") {
-                adding = NewVariable(name: name, scope: env ?? EnvironmentSet.sharedKey)
+                adding = newVariable(name, env: env)
             }
             #endif
         }
+    }
+
+    /// A new variable of `env`, or of the current collection without an environment.
+    private func newVariable(_ name: String = "", env: String?) -> NewVariable {
+        var v = NewVariable(name: name, scope: env ?? EnvironmentSet.sharedKey)
+        if env == nil { v.folder = workspace.envScopeFolder }
+        return v
+    }
+
+    /// The environments of the collection, then the collection and each parent folder.
+    private var targets: [(target: VariableTarget, title: String)] {
+        workspace.environmentNames.map { (VariableTarget(env: $0, folder: nil), "Environment “\($0)”") }
+            + workspace.collectionFolders.map {
+                (VariableTarget(env: EnvironmentSet.sharedKey, folder: $0),
+                 workspace.collectionTitle($0) + ($0.isEmpty ? "" : " · \($0)/"))
+            }
     }
 
     private func header(env: String?) -> some View {
@@ -72,9 +88,10 @@ struct VariablesView: View {
                 Text("Shared values are committed. Secrets live in the private file or the Keychain and never reach git.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                // Env files apply per directory: say which ones the selected file uses.
-                Text(workspace.selectedFile.map { "\($0.relativePath): " } ?? "")
-                    + Text(workspace.environmentSourceDescription)
+                // Env files apply per directory: say which collection and files apply.
+                Text(workspace.envScopeFolder.isEmpty ? "Opened folder" : "\(workspace.collectionTitle(workspace.envScopeFolder)) · \(workspace.envScopeFolder)/")
+                    .fontWeight(.semibold)
+                    + Text(" · " + workspace.environmentSourceDescription)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -93,7 +110,7 @@ struct VariablesView: View {
             Button("Environment", systemImage: "plus") { showNewEnvironment = true }
                 .help("Add an environment to http-client.env.json")
             Button("Variable", systemImage: "plus") {
-                adding = NewVariable(scope: env ?? EnvironmentSet.sharedKey)
+                adding = newVariable(env: env)
             }
             .buttonStyle(.glassProminent)
         }
@@ -104,8 +121,8 @@ struct VariablesView: View {
     private static let columns = [
         ZebraColumn(title: "Name", width: 170),
         ZebraColumn(title: "Value"),
-        ZebraColumn(title: "Source", width: 170),
-        ZebraColumn(title: "Scope", width: 110),
+        ZebraColumn(title: "Source", width: 150),
+        ZebraColumn(title: "Scope", width: 190),
     ]
 
     @ViewBuilder
@@ -144,7 +161,7 @@ struct VariablesView: View {
             }
         case "Value":
             VariableValueCell(candidate: w, revealed: revealed.contains(row.name)) { value in
-                workspace.updateVariable(row.name, env: w.scope, value: value)
+                workspace.updateVariable(row.name, env: w.scope, folder: w.folder, value: value)
             }
         case "Source":
             HStack(spacing: 4) {
@@ -154,11 +171,12 @@ struct VariablesView: View {
                         .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 4)
                         .background(.quaternary, in: .capsule)
-                        .help("Overrides " + row.candidates.dropFirst().map { "\($0.source.rawValue) (\($0.scope))" }.joined(separator: ", "))
+                        .help("Overrides " + row.candidates.dropFirst().map { "\($0.source.rawValue) (\(workspace.scopeTitle($0)))" }.joined(separator: ", "))
                 }
             }
         default:
-            Text(w.scope).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(workspace.scopeTitle(w)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .help(w.folder.map { $0.isEmpty ? "Opened folder" : "\($0)/" } ?? w.scope)
         }
     }
 
@@ -167,14 +185,16 @@ struct VariablesView: View {
         let w = row.winner
         Button(revealed.contains(row.name) ? "Hide Value" : "Reveal Value") { toggleReveal(row.name) }
         if w.source == .privateEnv || w.source == .publicEnv {
-            Button("Move to Keychain") { workspace.moveToKeychain(row.name, env: w.scope, synchronizable: false) }
+            Button("Move to Keychain") { workspace.moveToKeychain(row.name, env: w.scope, folder: w.folder, synchronizable: false) }
         }
         if w.source == .keychain {
-            Button("Move to Private File") { workspace.moveToPrivateFile(row.name, env: w.scope) }
+            Button("Move to Private File") { workspace.moveToPrivateFile(row.name, env: w.scope, folder: w.folder) }
         }
         if [.privateEnv, .publicEnv, .keychain].contains(w.source) {
             Divider()
-            Button("Delete \(row.name) from \(w.scope)", role: .destructive) { workspace.removeVariable(row.name, env: w.scope) }
+            Button("Delete \(row.name) from \(workspace.scopeTitle(w))", role: .destructive) {
+                workspace.removeVariable(row.name, env: w.scope, folder: w.folder)
+            }
         }
         if w.source == .global {
             Button("Clear Global", role: .destructive) { workspace.clearGlobal(row.name) }
@@ -310,7 +330,7 @@ private struct VariableInspector: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
                                         SourceLabel(candidate: c)
-                                        Text(c.scope).font(.caption).foregroundStyle(.tertiary)
+                                        Text(workspace.scopeTitle(c)).font(.caption).foregroundStyle(.tertiary)
                                         Spacer()
                                         Text(i == 0 ? "wins" : "overridden").font(.caption2).foregroundStyle(i == 0 ? Theme.statusColor(200) : .secondary)
                                     }
@@ -354,14 +374,14 @@ private struct VariableInspector: View {
             case .privateEnv, .publicEnv:
                 Toggle("Sync with iCloud Keychain", isOn: $iCloud).controlSize(.small)
                 Button("Move to Keychain", systemImage: "key.fill") {
-                    workspace.moveToKeychain(row.name, env: w.scope, synchronizable: iCloud)
+                    workspace.moveToKeychain(row.name, env: w.scope, folder: w.folder, synchronizable: iCloud)
                 }
                 Text("The file keeps {\"keychain\": true}; the value goes to the Keychain (service dev.sagan.teapot).")
                     .font(.caption).foregroundStyle(.secondary)
             case .keychain:
                 Text(w.synchronizable ? "iCloud Keychain · synced to your devices" : "Keychain · this Mac only")
                     .font(.callout)
-                Button("Move Back to Private File", systemImage: "doc") { workspace.moveToPrivateFile(row.name, env: w.scope) }
+                Button("Move Back to Private File", systemImage: "doc") { workspace.moveToPrivateFile(row.name, env: w.scope, folder: w.folder) }
             case .global:
                 Button("Clear Global", systemImage: "xmark.circle") { workspace.clearGlobal(row.name) }
                 Text("Set by a response handler with client.global.set(); kept per folder outside it.")
@@ -372,8 +392,8 @@ private struct VariableInspector: View {
                 EmptyView()
             }
             if [.privateEnv, .publicEnv, .keychain].contains(w.source) {
-                Button("Delete from \(w.scope)", systemImage: "trash", role: .destructive) {
-                    workspace.removeVariable(row.name, env: w.scope)
+                Button("Delete from \(workspace.scopeTitle(w))", systemImage: "trash", role: .destructive) {
+                    workspace.removeVariable(row.name, env: w.scope, folder: w.folder)
                 }
             }
         }
@@ -516,11 +536,19 @@ struct FlowLayout: Layout {
     }
 }
 
+/// Where a new variable goes: an environment (its folder), or `$shared` of a collection's folder.
+struct VariableTarget: Hashable {
+    var env: String
+    var folder: String?
+}
+
 struct NewVariable: Identifiable {
     let id = UUID()
     var name = ""
     var value = ""
     var scope: String
+    /// A collection variable's folder (`scope` = `$shared`); nil = where `scope` is defined.
+    var folder: String?
     var location: EnvironmentStore.Location = .publicFile
 
     init(name: String = "", value: String = "", scope: String) {
@@ -540,7 +568,7 @@ struct NewVariable: Identifiable {
 private struct AddVariableSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State var item: NewVariable
-    let environments: [String]
+    let targets: [(target: VariableTarget, title: String)]
     let save: (NewVariable) -> Void
     /// The location follows the name (secret-looking names go to the Keychain) until it is picked.
     @State private var locationPicked = false
@@ -576,8 +604,9 @@ private struct AddVariableSheet: View {
                 }
             }
             Section {
-                Picker("Environment", selection: $item.scope) {
-                    ForEach(environments, id: \.self) { Text($0).tag($0) }
+                Picker("Scope", selection: Binding(get: { VariableTarget(env: item.scope, folder: item.folder) },
+                                                   set: { item.scope = $0.env; item.folder = $0.folder })) {
+                    ForEach(targets, id: \.target) { Text($0.title).tag($0.target) }
                 }
                 Picker("Store in", selection: Binding(get: { item.location }, set: { item.location = $0; locationPicked = true })) {
                     Text("http-client.env.json (shared, committed)").tag(EnvironmentStore.Location.publicFile)
@@ -641,6 +670,56 @@ private struct AddEnvironmentPage: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Add") { add(trimmed); dismiss() }.keyboardShortcut(.defaultAction).disabled(!isValid)
             }
+        }
+    }
+}
+
+/// The variables of a collection (a folder, or the folder of a spec): the environments and
+/// `$shared` values of its env files and its parents', which one applies, and where it is kept.
+struct CollectionVariablesSection: View {
+    @Environment(Workspace.self) private var workspace
+    @Environment(\.openTool) private var openTool
+    let folder: String
+
+    var body: some View {
+        let catalog = workspace.variableCatalog(environment: workspace.selectedEnvironment)
+        let rows = catalog.rows.filter { $0.winner.folder != nil }
+        Section {
+            LabeledContent("Environment") {
+                Picker("Environment", selection: Binding(get: { workspace.selectedEnvironment }, set: { workspace.selectedEnvironment = $0 })) {
+                    Text("No environment").tag(String?.none)
+                    ForEach(workspace.environmentNames, id: \.self) { Text($0).tag(String?.some($0)) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            ForEach(rows) { row in
+                let w = row.winner
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        Text(row.isSecret || w.source == .privateEnv ? Redactor.mask : (w.value ?? w.error ?? "—"))
+                            .font(.system(size: 12, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Text(workspace.scopeTitle(w)).font(.caption).foregroundStyle(.secondary)
+                        SourceLabel(candidate: w).labelStyle(.iconOnly)
+                    }
+                } label: {
+                    Text(row.name).font(.system(size: 12, weight: .medium, design: .monospaced))
+                }
+                .help(workspace.envFileDescription(w))
+            }
+            if rows.isEmpty {
+                Text("No variables yet. Values in http-client.env.json of this folder apply to every request in it and its subfolders.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Button("Environments & Variables…", systemImage: "curlybraces.square") { openTool(id: "variables") }
+        } header: {
+            Text("Collection variables — \(folder.isEmpty ? "opened folder" : folder + "/")")
+        } footer: {
+            Text("http-client.env.json (committed) and http-client.private.env.json or the Keychain (never committed), as in the JetBrains HTTP Client. The environment is chosen per collection on this device.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

@@ -455,7 +455,8 @@ extension Workspace {
         }
         lastOperationKey = session.key
         session.attemptedSend = true
-        let base = folderURL
+        // The spec's folder: the operation runs with the variables of its collection.
+        let base = url(ofTreeFolder: specFolder(session.collection)) ?? folderURL
         let name = (session.operation.operationId ?? "operation") + ".http"
         startDetached(title: "\(request.method) \(session.operation.path)", file: parsed, fileName: name, baseDirectory: base) { runner, context, onResult in
             await runner.run(request, context: context, onResult: onResult)

@@ -448,7 +448,7 @@ struct RequestVariablesTable: View {
     }
 
     private func save(_ item: RequestVariableUsage, candidate: VariableCatalog.Candidate) {
-        workspace.updateVariable(item.name, env: candidate.scope, value: draft)
+        workspace.updateVariable(item.name, env: candidate.scope, folder: candidate.folder, value: draft)
         editing = nil
     }
 
@@ -491,12 +491,7 @@ struct RequestVariablesTable: View {
 
     private func sourceText(_ c: VariableCatalog.Candidate) -> String {
         switch c.source {
-        case .publicEnv, .privateEnv, .keychain:
-            let store = workspace.envStore(for: c.scope == EnvironmentSet.sharedKey ? workspace.selectedEnvironment : c.scope)
-            let dir = workspace.envScopes.relativeDirectory(of: store)
-            let fileName = c.source == .publicEnv ? EnvironmentSet.publicFileName : EnvironmentSet.privateFileName
-            let path = dir.isEmpty ? fileName : "\(dir)/\(fileName)"
-            return c.source == .keychain ? "Keychain · \(c.scope)" : "\(path) · \(c.scope)"
+        case .publicEnv, .privateEnv, .keychain: return workspace.envFileDescription(c)
         case .fileVariable: return "@var in \(c.scope)"
         case .global: return "client.global"
         case .script: return "request.variables"
