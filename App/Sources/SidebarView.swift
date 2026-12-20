@@ -10,6 +10,8 @@ struct SidebarView: View {
     @State private var addingURL = false
     /// The folder the spec added by URL is attached to.
     @State private var urlFolder = ""
+    /// The spec added by URL goes into a new folder named after the API, inside `urlFolder`.
+    @State private var urlNewFolder = true
     @State private var specURL = ""
     @FocusState private var specURLFocused: Bool
     /// Move to Trash… waits for this confirmation.
@@ -50,7 +52,7 @@ struct SidebarView: View {
         .sheet(isPresented: $addingURL) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Attach OpenAPI from URL").font(.headline)
-                Text("The spec describes the requests of \(FolderLabel.text(urlFolder)). It is downloaded when the folder opens (Refresh updates it); the URL is stored in .teapot/collections.json.")
+                Text("The spec describes the requests of \(urlNewFolder ? "a new folder named after the API" : FolderLabel.text(urlFolder)). It is downloaded when the folder opens (Refresh updates it); the URL is stored in .teapot/collections.json.")
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 TextField("https://api.example.com/openapi.json", text: $specURL)
@@ -60,7 +62,8 @@ struct SidebarView: View {
                     .focused($specURLFocused)
                     .onSubmit(addURL)
                     .onMac { $0.frame(width: 420) }
-                FolderPicker(selection: $urlFolder)
+                Toggle("New folder named after the API", isOn: $urlNewFolder)
+                FolderPicker(selection: $urlFolder, label: urlNewFolder ? "Inside" : "Folder")
                 HStack {
                     Spacer()
                     Button("Cancel") { addingURL = false }.keyboardShortcut(.cancelAction)
@@ -84,8 +87,12 @@ struct SidebarView: View {
                             isPresented: Binding(get: { trashingSpec != nil }, set: { if !$0 { trashingSpec = nil } }), presenting: trashingSpec) { spec in
             Button("Move to Trash", role: .destructive) { workspace.moveSpecToTrash(spec) }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("The spec file is deleted and its folder has no spec any more. The .http files are not touched. Undo is offered right after.")
+        } message: { spec in
+            if let original = workspace.duplicateOriginal(of: spec) {
+                Text("\(original.fileName) has the same content and stays attached. Undo is offered right after.")
+            } else {
+                Text("The spec file is deleted and its folder has no spec any more. The .http files are not touched. Undo is offered right after.")
+            }
         }
         #if os(macOS)
         .onDeleteCommand {
@@ -138,7 +145,7 @@ struct SidebarView: View {
                         Spacer(minLength: 4)
                         Text(entry.status.map(String.init) ?? "ERR")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(entry.status.map { Theme.statusColor($0) } ?? .red)
+                            .foregroundStyle(RowTint(color: entry.status.map { Theme.statusColor($0) } ?? .red))
                     }
                     .font(.callout)
                     .scrollerSafeTrailing()
@@ -158,7 +165,7 @@ struct SidebarView: View {
 
     private func addURL() {
         guard !specURL.isEmpty else { return }
-        workspace.addSpecURL(specURL, attachTo: urlFolder)
+        if urlNewFolder { workspace.addSpecURLInNewFolder(specURL, parent: urlFolder) } else { workspace.addSpecURL(specURL, attachTo: urlFolder) }
         addingURL = false
         specURL = ""
     }
@@ -175,6 +182,7 @@ struct SidebarView: View {
             case .folder(let path): workspace.expandedFolders.contains(path)
             case .file(let path): workspace.file(atTreePath: path).map { workspace.expandedFiles.contains($0.url) } ?? false
             case .tag(let sid, let tag): workspace.expandedTags.contains(Workspace.tagKey(sid, tag))
+            case .spec(let id): workspace.expandedCollections.contains(id)
             default: false
             }
         }
@@ -298,7 +306,8 @@ private struct TreeRowView: View {
             .contextMenu { folderMenu(path) }
         case .spec(let id):
             if let spec = workspace.collection(id: id) {
-                OutlineDisclosureRow(row: row, toggle: {}) {
+                // A spec of the opened folder is the node of its API: its unused operations fold under it.
+                OutlineDisclosureRow(row: row, toggle: { workspace.expandedCollections.formSymmetricDifference([id]) }) {
                     HStack(spacing: 6) {
                         SpecBadge(spec: spec)
                         Spacer(minLength: 4)
@@ -441,7 +450,6 @@ private struct TreeRowView: View {
 /// Folder row: icon, name, request count; under it the badge of each spec attached to it.
 private struct FolderRowContent: View {
     @Environment(Workspace.self) private var workspace
-    @Environment(\.backgroundProminence) private var prominence
     let path: String
     let state: TreeState
     @Binding var trashingSpec: APICollection?
@@ -453,7 +461,7 @@ private struct FolderRowContent: View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Image(systemName: isScratch ? "tray" : "folder")
-                    .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
+                    .foregroundStyle(RowTint())
                 Text(isScratch ? "Scratch" : TreeFolder.name(path)).fontWeight(.medium).lineLimit(1)
                 Spacer(minLength: 4)
                 Text("\(counts.requests)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
@@ -483,7 +491,7 @@ private struct UnusedCountButton: View {
             Button("\(count) unused") { workspace.showUnusedOperations = true }
                 .buttonStyle(.plain)
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .help("\(count) operations of the spec have no request yet. Click to show them (tree filter ▸ Show Unused Operations).")
         }
     }
@@ -496,7 +504,7 @@ struct SpecBadge: View {
 
     var body: some View {
         let failed = spec.error != nil || spec.refreshError != nil
-        let tint: Color = failed ? .red : .accentColor
+        let color: Color = failed ? .red : .accentColor
         HStack(spacing: 4) {
             Image(systemName: failed ? "exclamationmark.triangle" : "doc.text")
                 .font(.system(size: 10))
@@ -506,10 +514,10 @@ struct SpecBadge: View {
                 .layoutPriority(1)
             if let v = spec.document?.openAPIVersion {
                 // The version is the first thing to go in a narrow sidebar; it is in the help too.
-                ViewThatFits { Text(v.split(separator: ".").prefix(2).joined(separator: ".")).foregroundStyle(tint.opacity(0.65)); EmptyView() }
+                ViewThatFits { Text(v.split(separator: ".").prefix(2).joined(separator: ".")).foregroundStyle(RowTint(color: color, opacity: 0.65)); EmptyView() }
             }
             if let date = spec.loadedAt {
-                Text(Self.age(date)).foregroundStyle(tint.opacity(0.65)).monospacedDigit()
+                Text(Self.age(date)).foregroundStyle(RowTint(color: color, opacity: 0.65)).monospacedDigit()
             }
             if spec.isLoading {
                 ProgressView().controlSize(.mini).frame(width: 12, height: 12)
@@ -525,17 +533,17 @@ struct SpecBadge: View {
             }
         }
         .font(.system(size: 10.5, weight: .medium))
-        .foregroundStyle(tint)
+        .foregroundStyle(RowTint(color: color))
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background(tint.opacity(0.13), in: .rect(cornerRadius: 5))
+        .background(RowTint(color: color, opacity: 0.13), in: .rect(cornerRadius: 5))
         .fixedSize(horizontal: false, vertical: true)
     }
 
     private var title: String {
         if spec.error != nil { return "\(spec.fileName) · failed to load" }
         guard spec.document != nil else { return "\(spec.fileName) · loading…" }
-        return spec.name
+        return workspace.duplicateOriginal(of: spec) == nil ? spec.name : "\(spec.name) · duplicate"
     }
 
     static func age(_ date: Date, now: Date = Date()) -> String {
@@ -567,6 +575,15 @@ private struct SpecMenuItems: View {
     @Binding var trashingSpec: APICollection?
 
     var body: some View {
+        if let original = workspace.duplicateOriginal(of: spec) {
+            Text("Same content as \(original.fileName)")
+            if case .file = spec.source {
+                Button("Move Duplicate to Trash…", systemImage: "trash", role: .destructive) { trashingSpec = spec }
+            } else {
+                Button("Remove Duplicate", systemImage: "minus.circle", role: .destructive) { workspace.removeCollectionWithUndo(spec) }
+            }
+            Divider()
+        }
         if let doc = spec.document, !doc.warnings.isEmpty {
             Text("\(doc.warnings.count) warnings")
             ForEach(doc.warnings.prefix(8), id: \.self) { Text($0) }
@@ -631,7 +648,7 @@ private struct DriftMark: View {
         switch link {
         case .removed:
             Image(systemName: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
+                .foregroundStyle(RowTint(color: .orange))
                 .font(.caption)
                 .accessibilityLabel("Operation removed from the spec")
         case .undocumented:
@@ -686,10 +703,10 @@ private struct GhostOperationRow: View {
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
-                        .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 4))
+                        .background(RowTint(opacity: 0.15), in: .rect(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.tint)
+                .foregroundStyle(RowTint())
                 .help("Add this operation as a request to an .http file (with a preview first)")
             }
         }
@@ -809,7 +826,7 @@ struct FileRowContent: View {
         HStack(spacing: 6) {
             Text("{ }")
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(emphasized ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
+                .foregroundStyle(RowTint())
             Text(file.relativePath).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
             if file.isDirty { Circle().fill(emphasized ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)).frame(width: 6, height: 6) }
@@ -837,6 +854,20 @@ struct FileRowContent: View {
             }
         }
         .onHover { hovering = $0 }
+    }
+}
+
+/// The colour of a sidebar row's accent (spec badge, folder icon, method, status, drift mark):
+/// the colour itself, or on a selected row (accent background, `backgroundProminence` increased:
+/// Mac, iPad sidebar) the selection's white foreground, so nothing is blue on blue. Faint fills
+/// (opacity below 0.5) become a light white wash; text stays at least 80 % white.
+struct RowTint: ShapeStyle {
+    var color: Color = .accentColor
+    var opacity: Double = 1
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        guard environment.backgroundProminence == .increased else { return color.opacity(opacity) }
+        return .white.opacity(opacity < 0.5 ? 0.22 : max(opacity, 0.8))
     }
 }
 

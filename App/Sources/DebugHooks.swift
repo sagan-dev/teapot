@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import SwiftUI
 import TeapotCore
 #if os(macOS)
 import AppKit
@@ -376,6 +377,47 @@ enum DebugHooks {
                     workspace.expandedTags.insert(Workspace.tagKey(spec.id, first.tag))
                     if let op = first.operations.dropFirst().first ?? first.operations.first { workspace.select(.operation(spec.id, op.id)) }
                 }
+            case "selectedSpec":
+                // A spec saved twice at the root (builds before 13): the copy reads "· duplicate"
+                // and folds its operations under its row; the original's row is selected.
+                guard let root = workspace.folderURL, let tea = workspace.collection(id: "teashop.openapi.yaml"),
+                      case .file(let source) = tea.source else { log("FAIL selectedSpec"); break }
+                try? FileManager.default.copyItem(at: source, to: root.appendingPathComponent("teashop-2.openapi.yaml"))
+                workspace.reload()
+                for _ in 0..<60 where workspace.collection(id: "teashop-2.openapi.yaml")?.contentHash == nil {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                let copy = workspace.collection(id: "teashop-2.openapi.yaml")
+                log(copy.flatMap(workspace.duplicateOriginal(of:))?.id == "teashop.openapi.yaml" ? "duplicate ok" : "FAIL duplicate")
+                workspace.expandedCollections.insert("teashop-2.openapi.yaml")
+                workspace.select(.collection("teashop.openapi.yaml"))
+                #if os(macOS)
+                // `-TeapotRowShot <png>`: the window snapshot does not draw the sidebar (glass), so the
+                // rows are rendered on their own, unselected and selected (accent, increased prominence).
+                if let path = UserDefaults.standard.string(forKey: "TeapotRowShot"), let copy {
+                    func rows(_ scheme: ColorScheme) -> some View {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach([false, true], id: \.self) { selected in
+                                ForEach([tea, copy], id: \.id) { spec in
+                                    HStack(spacing: 6) { SpecBadge(spec: spec); Spacer(); MethodBadge(method: "POST") }
+                                        .padding(.horizontal, 10).padding(.vertical, 7)
+                                        .background(selected ? Color.accentColor : .clear, in: .rect(cornerRadius: 8))
+                                        .environment(\.backgroundProminence, selected ? .increased : .standard)
+                                }
+                            }
+                        }
+                        .padding(10).frame(width: 340)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                        .environment(\.colorScheme, scheme)
+                    }
+                    let renderer = ImageRenderer(content: HStack(spacing: 0) { rows(.light); rows(.dark) }.environment(workspace))
+                    renderer.scale = 2
+                    if let cg = renderer.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                        try? png.write(to: URL(fileURLWithPath: path))
+                        log("row shot \(path)")
+                    }
+                }
+                #endif
             case "variable":
                 // `{{baseUrl}}` not set in `local` (with `-TeapotVariablePopover baseUrl`).
                 workspace.selectedEnvironment = "local"
