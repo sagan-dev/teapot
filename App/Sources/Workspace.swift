@@ -812,16 +812,24 @@ final class Workspace {
         case .operation(let cid, let oid):
             expandedCollections.insert(cid)
             if let folder = specFolders[cid] { expandedFolders.formUnion(TreeFolder.chain(folder).filter { !$0.isEmpty }) }
-            // The tag group of the operation opens too (state, not a forced getter, so it can be
-            // collapsed again).
-            if let group = collection(id: cid)?.document?.operationsByTag.first(where: { $0.operations.contains { $0.id == oid } }) {
-                expandedTags.insert(Self.tagKey(cid, group.tag))
+            // The path groups of the operation open too (state, not a forced getter, so they can
+            // be collapsed again).
+            if let op = collection(id: cid)?.document?.operation(id: oid) {
+                expandedTags.formUnion(Self.groupKeys(cid, path: op.path))
             }
         case .history, nil: break
         }
     }
 
     static func tagKey(_ collectionID: String, _ tag: String) -> String { collectionID + " " + tag }
+
+    /// The expansion keys of every path group an operation is in (its folders and its file).
+    static func groupKeys(_ collectionID: String, path: String) -> [String] {
+        let s = OperationGroup.segments(of: path)
+        guard !s.isEmpty else { return [] }
+        return (1..<s.count).map { tagKey(collectionID, s.prefix($0).joined(separator: "/")) }
+            + [tagKey(collectionID, s.joined(separator: "/") + ".http")]
+    }
 
     func toggleTag(_ collectionID: String, _ tag: String) {
         let key = Self.tagKey(collectionID, tag)

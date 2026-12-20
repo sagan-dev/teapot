@@ -179,6 +179,7 @@ struct SidebarView: View {
         let state = workspace.treeState
         let options = RequestTreeOptions(showUnused: workspace.showUnusedOperations, onlyDrift: workspace.showOnlyDrift, filter: filter)
         let nodes = RequestTree.build(files: state.files, linker: state.linker, links: state.links, options: options)
+        let titles = RequestTree.titles(nodes)
         let rows = RequestTree.rows(nodes, options: options) { item in
             switch item {
             case .folder(let path): workspace.expandedFolders.contains(path)
@@ -190,7 +191,7 @@ struct SidebarView: View {
         }
         Section(isExpanded: workspace.isSectionExpanded("files")) {
             ForEach(rows) { row in
-                TreeRowView(row: row, state: state, trashing: $trashing, trashingSpec: $trashingSpec, trashingFolder: $trashingFolder,
+                TreeRowView(row: row, title: titles[row.id], state: state, trashing: $trashing, trashingSpec: $trashingSpec, trashingFolder: $trashingFolder,
                             addingURL: $addingURL, urlFolder: $urlFolder)
                     .compactSidebarRow()
             }
@@ -289,10 +290,12 @@ struct TreeFilterMenu: View {
 }
 
 /// One row of the tree.
-private struct TreeRowView: View {
+struct TreeRowView: View {
     @Environment(Workspace.self) private var workspace
     @Environment(\.openTool) private var openTool
     let row: OutlineRow<RequestTreeItem>
+    /// Folders and path groups: the path below the parent row (`a / b` for compacted folders).
+    let title: String?
     let state: TreeState
     @Binding var trashing: HTTPFileDocument?
     @Binding var trashingSpec: APICollection?
@@ -304,7 +307,7 @@ private struct TreeRowView: View {
         switch row.payload {
         case .folder(let path):
             OutlineDisclosureRow(row: row, toggle: { workspace.select(.folder(path)) }) {
-                FolderRowContent(path: path, state: state, trashingSpec: $trashingSpec)
+                FolderRowContent(path: path, title: title, state: state, trashingSpec: $trashingSpec)
             }
             .tag(SidebarItem.folder(path))
             .contextMenu { folderMenu(path) }
@@ -372,18 +375,23 @@ private struct TreeRowView: View {
                 }
             }
         case .tag(let sid, let tag):
-            let count = state.linker.unusedOperations(of: sid, links: state.links).filter { ($0.tags.first ?? "default") == tag }.count
+            // A path group: a folder of path segments, or the request file of one path.
+            let isFile = tag.hasSuffix(".http")
+            let count = state.linker.unusedOperations(of: sid, links: state.links).filter {
+                let key = OperationGroup.key(of: $0.path)
+                return isFile ? key == tag : key.hasPrefix(tag + "/")
+            }.count
             OutlineDisclosureRow(row: row, toggle: { workspace.toggleTag(sid, tag) }) {
                 HStack(spacing: 6) {
-                    Image(systemName: "tag").font(.caption).foregroundStyle(.tertiary)
-                    Text(tag).lineLimit(1).foregroundStyle(.secondary)
+                    Image(systemName: isFile ? "doc.text" : "folder").font(.caption).foregroundStyle(.tertiary)
+                    Text(title ?? tag).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                     Spacer()
                     Text("\(count) unused").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { workspace.toggleTag(sid, tag) }
             }
-            .help("Operations of \(workspace.collection(id: sid)?.name ?? sid) tagged \(tag) that no request sends yet")
+            .help("Operations of \(workspace.collection(id: sid)?.name ?? sid) under \(isFile ? tag : tag + "/") that no request sends yet (Add to File writes them to \(isFile ? tag : "a file there"))")
         case .operation(let sid, let oid):
             if let spec = workspace.collection(id: sid), let op = spec.document?.operation(id: oid) {
                 OutlineDisclosureRow(row: row, toggle: {}) {
@@ -476,6 +484,7 @@ private struct TreeRowView: View {
 private struct FolderRowContent: View {
     @Environment(Workspace.self) private var workspace
     let path: String
+    var title: String?
     let state: TreeState
     @Binding var trashingSpec: APICollection?
 
@@ -487,7 +496,7 @@ private struct FolderRowContent: View {
             HStack(spacing: 6) {
                 Image(systemName: isScratch ? "tray" : "folder")
                     .foregroundStyle(RowTint())
-                Text(isScratch ? "Scratch" : TreeFolder.name(path)).fontWeight(.medium).lineLimit(1)
+                Text(isScratch ? "Scratch" : title ?? TreeFolder.name(path)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Text("\(counts.requests)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
             }
@@ -852,7 +861,8 @@ struct FileRowContent: View {
             Text("{ }")
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(RowTint())
-            Text(file.relativePath).lineLimit(1).truncationMode(.middle)
+            // The folder row above it says where it is (the help shows the whole path).
+            Text(file.name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
             if file.isDirty { Circle().fill(emphasized ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)).frame(width: 6, height: 6) }
             ZStack(alignment: .trailing) {
@@ -1003,6 +1013,70 @@ struct HTTPFilesAddMenuItems: View {
         Button("Paste cURL / Import…", systemImage: "doc.on.clipboard") { workspace.showImportFromClipboard() }
     }
 }
+
+#if DEBUG && os(macOS)
+/// Debug builds: the tree's rows rendered on their own (the window snapshot does not draw the
+/// sidebar's glass), light and dark side by side, for documentation screenshots.
+@MainActor
+enum TreeSnapshot {
+    static func write(_ workspace: Workspace, to path: String) -> Bool {
+        let state = workspace.treeState
+        let options = RequestTreeOptions(showUnused: workspace.showUnusedOperations)
+        let nodes = RequestTree.build(files: state.files, linker: state.linker, links: state.links, options: options)
+        let titles = RequestTree.titles(nodes)
+        let rows = RequestTree.rows(nodes, options: options) { item in
+            switch item {
+            case .folder(let path): workspace.expandedFolders.contains(path)
+            case .file(let path): workspace.file(atTreePath: path).map { workspace.expandedFiles.contains($0.url) } ?? false
+            case .tag(let sid, let tag): workspace.expandedTags.contains(Workspace.tagKey(sid, tag))
+            case .spec(let id): workspace.expandedCollections.contains(id)
+            default: false
+            }
+        }
+        // `-TeapotRowShotFolder`: only that folder's rows.
+        var shown = rows
+        if let folder = UserDefaults.standard.string(forKey: "TeapotRowShotFolder"),
+           let start = rows.firstIndex(where: { $0.payload == .folder(folder) }) {
+            let end = rows[(start + 1)...].firstIndex { $0.depth <= rows[start].depth } ?? rows.endIndex
+            shown = Array(rows[start..<end])
+        }
+        func column(_ scheme: ColorScheme) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(shown) { row in
+                    Group {
+                        // Swipe actions do not render outside a list: files and requests drawn here.
+                        switch row.payload {
+                        case .file(let path):
+                            if let file = workspace.file(atTreePath: path) {
+                                OutlineDisclosureRow(row: row, toggle: {}) { FileRowContent(file: file, isSelected: false) }
+                            }
+                        case .request(let path, let index):
+                            if let req = workspace.file(atTreePath: path)?.parsed.requests[safeIndex: index] {
+                                OutlineDisclosureRow(row: row, toggle: {}) {
+                                    HStack(spacing: 6) { MethodBadge(method: req.method); Text(req.displayName).lineLimit(1); Spacer(minLength: 4) }
+                                        .font(.callout)
+                                }
+                            }
+                        default:
+                            TreeRowView(row: row, title: titles[row.id], state: state, trashing: .constant(nil), trashingSpec: .constant(nil), trashingFolder: .constant(nil),
+                                        addingURL: .constant(false), urlFolder: .constant(""))
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.vertical, 10).frame(width: 380)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.colorScheme, scheme)
+        }
+        let renderer = ImageRenderer(content: HStack(spacing: 0) { column(.light); column(.dark) }.environment(workspace))
+        renderer.scale = 2
+        guard let cg = renderer.cgImage, let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
+}
+#endif
 
 /// „Move Folder to Trash?” (kept out of the sidebar body so it type-checks quickly).
 private struct TrashFolderDialog: ViewModifier {

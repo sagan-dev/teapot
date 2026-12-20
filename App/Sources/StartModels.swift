@@ -631,7 +631,13 @@ extension Workspace {
         var draft = RequestDraft(method: operation?.method ?? "GET", url: base.map { "{{\($0)}}" } ?? "", tag: tag ?? operation?.tags.first)
         if let operation {
             draft.url += operation.path.replacingOccurrences(of: #"\{([^}/]+)\}"#, with: "{{$1}}", options: .regularExpression)
-            draft.name = operation.summary ?? operation.operationId ?? ""
+            // The request's name: the summary, else `METHOD /path`; the operationId as `# @name`
+            // when another operation of the spec has the same summary.
+            let summary = operation.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            draft.name = summary.isEmpty ? "\(operation.method.uppercased()) \(operation.path)" : summary
+            if !summary.isEmpty, (collection.document?.operations.filter { $0.summary == operation.summary }.count ?? 0) > 1 {
+                draft.id = operation.operationId
+            }
             if let body = operation.requestBody, let media = body.content.first(where: \.isJSON) ?? body.content.first {
                 draft.headers = [HTTPHeader(name: "Content-Type", value: media.contentType)]
                 draft.body = media.allExamples.first?.value.map { $0.json(pretty: true) } ?? (media.isJSON ? "{\n  \n}" : "")
@@ -641,14 +647,17 @@ extension Workspace {
         } else {
             draft.url += "/"
         }
-        // A file of the spec's folder: the selected one, else the first; else `<stem>.http` there.
+        // An operation goes to the request file of its path group (`OperationGroup`: folders per
+        // static segment, `device.http` for `/…/device/{id}`); otherwise a file of the spec's
+        // folder: the selected one, else the first; else `<stem>.http` there.
         let specFolder = specFolder(collection)
         let stem = collection.fileName.replacingOccurrences(of: #"(\.openapi|\.swagger)?\.(json|ya?ml)$"#, with: "", options: [.regularExpression, .caseInsensitive])
-        var relative = (stem.isEmpty ? NewAPIGenerator.slug(collection.name) : stem) + ".http"
+        var relative = operation.flatMap { OperationGroup.file(of: $0.path) } ?? ((stem.isEmpty ? NewAPIGenerator.slug(collection.name) : stem) + ".http")
         if !specFolder.isEmpty { relative = specFolder + "/" + relative }
+        let groupFile = files.first { $0.url.standardizedFileURL == folder.appendingPathComponent(relative).standardizedFileURL }
         let inFolder = files.filter { !isScratch($0) && treeFolder(of: $0) == specFolder }
-        let existing = inFolder.first { $0.url == selectedFileURL } ?? inFolder.first
-            ?? files.first { $0.url.standardizedFileURL == folder.appendingPathComponent(relative).standardizedFileURL }
+        let existing = operation.map { OperationGroup.file(of: $0.path) != nil } == true ? groupFile
+            : (inFolder.first { $0.url == selectedFileURL } ?? inFolder.first ?? groupFile)
         presentNewRequest(draft, target: existing.map { .file($0.url) } ?? .newFile)
         if case .newRequest(let model)? = startSheet {
             model.newFilePath = relative

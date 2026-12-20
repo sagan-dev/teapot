@@ -90,7 +90,7 @@ enum DebugHooks {
         workspace.expandedCollections = Set(workspace.collections.map(\.id))
         try? await Task.sleep(for: step)
         for c in workspace.collections {
-            for g in c.document?.operationsByTag ?? [] { workspace.expandedTags.insert(Workspace.tagKey(c.id, g.tag)) }
+            for op in c.document?.operations ?? [] { workspace.expandedTags.formUnion(Workspace.groupKeys(c.id, path: op.path)) }
         }
         try? await Task.sleep(for: step)
         if let file = workspace.files.first { workspace.expandedFiles.remove(file.url) }
@@ -351,7 +351,7 @@ enum DebugHooks {
             case "unused":
                 workspace.showUnusedOperations = true
                 if let kettle = workspace.collection(id: "kettle.openapi.json"), let op = workspace.unusedOperations(of: kettle).first {
-                    for g in kettle.document?.operationsByTag ?? [] { workspace.expandedTags.insert(Workspace.tagKey(kettle.id, g.tag)) }
+                    for op in kettle.document?.operations ?? [] { workspace.expandedTags.formUnion(Workspace.groupKeys(kettle.id, path: op.path)) }
                     workspace.select(.operation(kettle.id, op.id))
                 }
             case "newSpec":
@@ -373,9 +373,8 @@ enum DebugHooks {
                 log(specs.count == 1 && entries.count == 1 ? "attach twice ok" : "FAIL attach twice: \(specs.map(\.id)) \(entries.map(\.key))")
                 workspace.expandedFiles = []
                 workspace.expandedFolders = ["Tea Catalog"]
-                if let spec = specs.first, let doc = spec.document, let first = doc.operationsByTag.first {
-                    workspace.expandedTags.insert(Workspace.tagKey(spec.id, first.tag))
-                    if let op = first.operations.dropFirst().first ?? first.operations.first { workspace.select(.operation(spec.id, op.id)) }
+                if let spec = specs.first, let doc = spec.document, let op = doc.operations.dropFirst().first ?? doc.operations.first {
+                    workspace.select(.operation(spec.id, op.id))
                 }
             case "selectedSpec":
                 // A spec saved twice at the root (builds before 13): the copy reads "· duplicate"
@@ -425,6 +424,35 @@ enum DebugHooks {
                     workspace.expandedFiles.insert(shop.url)
                     workspace.select(.request(shop.url, r.index))
                 }
+            case "paths":
+                // A spec with several path levels attached to a folder: its operations grouped by
+                // path (folders per static segment, a request file per path), compact folders, and
+                // one request already added (a real `consent-srv/v2/consents.http`).
+                guard let root = workspace.folderURL else { log("FAIL paths"); break }
+                let folder = root.appendingPathComponent("Device Hub", isDirectory: true)
+                let consents = folder.appendingPathComponent("consent-srv/v2", isDirectory: true)
+                try? FileManager.default.createDirectory(at: consents, withIntermediateDirectories: true)
+                try? "### List consents\nGET {{baseUrl}}/consent-srv/v2/consents\n".write(to: consents.appendingPathComponent("consents.http"), atomically: true, encoding: .utf8)
+                let spec = folder.appendingPathComponent("device-hub.openapi.yaml")
+                try? Self.deviceHubSpec.write(to: spec, atomically: true, encoding: .utf8)
+                workspace.reload()
+                workspace.addSpecFile(spec, folderURL: root, attachTo: "Device Hub")
+                for _ in 0..<60 where workspace.collections.contains(where: { $0.document == nil && $0.error == nil }) {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                workspace.showUnusedOperations = true
+                workspace.expandedFolders = ["Device Hub", "Device Hub/consent-srv/v2"]
+                workspace.expandedFiles = Set(workspace.files.filter { $0.relativePath.hasPrefix("Device Hub/") }.map(\.url))
+                for hub in workspace.specs(attachedTo: "Device Hub") {
+                    for op in hub.document?.operations ?? [] { workspace.expandedTags.formUnion(Workspace.groupKeys(hub.id, path: op.path)) }
+                    workspace.expandedTags.remove(Workspace.tagKey(hub.id, "health.http"))
+                }
+                #if os(macOS)
+                if let path = UserDefaults.standard.string(forKey: "TeapotRowShot") {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    log(TreeSnapshot.write(workspace, to: path) ? "tree shot \(path)" : "FAIL tree shot")
+                }
+                #endif
             case "collectionVariables":
                 // Kettle Fleet is a collection: its own environments (acc, prod), a `$shared`
                 // collection value, and the spec's view with its variables (`-TeapotOpenWindow variables`).
@@ -485,12 +513,14 @@ enum DebugHooks {
             workspace.expandedFiles = Set(workspace.files.map(\.url))
             workspace.expandedCollections = Set(workspace.collections.map(\.id))
             for c in workspace.collections {
-                for g in c.document?.operationsByTag ?? [] { workspace.expandedTags.insert(Workspace.tagKey(c.id, g.tag)) }
+                for op in c.document?.operations ?? [] { workspace.expandedTags.formUnion(Workspace.groupKeys(c.id, path: op.path)) }
             }
             try? await Task.sleep(for: pause)
             for f in workspace.files { workspace.expandedFiles.remove(f.url); try? await Task.sleep(for: .milliseconds(60)) }
             for c in workspace.collections {
-                for g in c.document?.operationsByTag ?? [] { workspace.toggleTag(c.id, g.tag); try? await Task.sleep(for: .milliseconds(60)) }
+                for op in c.document?.operations ?? [] {
+                    workspace.expandedTags.subtract(Workspace.groupKeys(c.id, path: op.path)); try? await Task.sleep(for: .milliseconds(20))
+                }
                 workspace.expandedCollections.remove(c.id)
             }
             try? await Task.sleep(for: pause)
@@ -599,5 +629,37 @@ enum DebugHooks {
         guard UserDefaults.standard.bool(forKey: "TeapotRunAll") else { return }
         workspace.runAllInFile()
     }
+}
+#endif
+
+#if DEBUG
+extension DebugHooks {
+    /// A spec with several path levels (the `paths` tree demo).
+    static let deviceHubSpec = """
+    openapi: 3.0.3
+    info: {title: Device Hub, version: "1.0"}
+    servers:
+      - {url: "https://hub.example.com", description: Production}
+      - {url: "https://sandbox.hub.example.com", description: Sandbox}
+    paths:
+      /access-srv/device/register:
+        post: {summary: Register a device, operationId: registerDevice, responses: {"201": {description: Registered}}}
+      /access-srv/device/{id}:
+        get: {summary: Get a device, operationId: getDevice, responses: {"200": {description: OK}}}
+        delete: {summary: Remove a device, operationId: removeDevice, responses: {"204": {description: Removed}}}
+      /access-srv/v1/passes:
+        post: {summary: Issue a pass, operationId: issuePass, responses: {"201": {description: Issued}}}
+      /access-srv/v1/passes/{passId}:
+        get: {summary: Get a pass, operationId: getPass, responses: {"200": {description: OK}}}
+      /consent-srv/v2/consents:
+        get: {summary: List consents, operationId: listConsents, responses: {"200": {description: OK}}}
+        post: {summary: Give consent, operationId: giveConsent, responses: {"201": {description: Given}}}
+      /consent-srv/v2/consents/{id}:
+        delete: {summary: Withdraw consent, operationId: withdrawConsent, responses: {"204": {description: Withdrawn}}}
+      /consent-srv/v2/purposes:
+        get: {summary: List purposes, operationId: listPurposes, responses: {"200": {description: OK}}}
+      /health:
+        get: {summary: Health, operationId: health, responses: {"200": {description: OK}}}
+    """
 }
 #endif
