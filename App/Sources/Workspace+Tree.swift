@@ -165,6 +165,12 @@ extension Workspace {
             let removed = specSnapshots?.record(specID: collection.id, operations: doc.operations) ?? []
             if specRemoved[collection.id] != removed { specRemoved[collection.id] = removed }
         }
+        if let parent = pendingAPIFolders.removeValue(forKey: collection.id), let doc = collection.document,
+           let folder = makeAPIFolder(title: doc.title, in: parent) {
+            attachSpec(collection, to: folder)
+            sidebarSelection = .folder(folder)
+            return
+        }
         resolveSpecAttachments()
     }
 

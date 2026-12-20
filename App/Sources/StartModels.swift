@@ -312,6 +312,8 @@ final class FindOpenAPIModel {
     var added: [String: String] = [:]
     /// The folder the spec is attached to (`""` = the opened folder): the requests it describes.
     var folder = ""
+    /// The spec goes into a new folder named after the API, inside `folder` (default).
+    var newFolder = true
     var error: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let autoStart: Bool
@@ -368,16 +370,32 @@ final class FindOpenAPIModel {
 
     /// Attached by URL: refreshed whenever the folder opens (and with Refresh).
     func addByURL(_ spec: DiscoveredSpec) {
-        guard let workspace, added[spec.id] == nil, !isRunning else { return }
-        let existed = workspace.addSpecURL(spec.url.absoluteString, attachTo: folder)
-        added[spec.id] = (existed ? "Already attached – refreshed, attached to " : "Attached by URL to ") + FolderLabel.text(folder)
+        guard let workspace, added[spec.id] == nil, !isRunning, !alreadyThere(spec) else { return }
+        guard newFolder else {
+            let existed = workspace.addSpecURL(spec.url.absoluteString, attachTo: folder)
+            added[spec.id] = (existed ? "Already attached – refreshed, attached to " : "Attached by URL to ") + FolderLabel.text(folder)
+            return
+        }
+        let existed = workspace.addSpecURLInNewFolder(spec.url.absoluteString, parent: folder)
+        added[spec.id] = existed ? "Already attached – refreshed" : "Attached by URL in a new folder"
+    }
+
+    /// A spec with this very text is already in the tree: no second copy, no second folder.
+    private func alreadyThere(_ spec: DiscoveredSpec) -> Bool {
+        guard let workspace, let c = workspace.collections.first(where: { $0.contentHash == spec.contentHash }) else { return false }
+        let f = workspace.specFolder(c)
+        workspace.revealFolder(f)
+        workspace.sidebarSelection = f.isEmpty ? .collection(c.id) : .folder(f)
+        added[spec.id] = "Already attached to " + FolderLabel.text(f)
+        return true
     }
 
     /// Saved into the chosen folder (committed with its requests) and attached to it. Saving the
     /// same spec again reuses its file.
     func download(_ spec: DiscoveredSpec) {
-        guard added[spec.id] == nil, !isRunning, let workspace, let root = workspace.folderURL,
-              let folder = workspace.url(ofTreeFolder: self.folder) else { return }
+        guard added[spec.id] == nil, !isRunning, let workspace, let root = workspace.folderURL, !alreadyThere(spec),
+              let target = newFolder ? workspace.makeAPIFolder(title: spec.title, in: self.folder) : self.folder,
+              let folder = workspace.url(ofTreeFolder: target) else { return }
         let (url, exists) = spec.saveTarget(in: folder)
         let name = url.lastPathComponent
         if !exists {
@@ -388,8 +406,8 @@ final class FindOpenAPIModel {
                 return
             }
         }
-        workspace.addSpecFile(url, folderURL: root, attachTo: self.folder)
-        added[spec.id] = (exists ? "Already saved as " : "Saved as ") + (self.folder.isEmpty ? name : self.folder + "/" + name)
+        workspace.addSpecFile(url, folderURL: root, attachTo: target)
+        added[spec.id] = (exists ? "Already saved as " : "Saved as ") + (target.isEmpty ? name : target + "/" + name)
     }
 }
 
@@ -422,6 +440,8 @@ final class NewAPIModel {
     var secretStorage: NewAPISpec.SecretStorage = .privateFile
     var createOpenAPI = false
     var addToGitignore = true
+    /// The `.http` file (and the spec) go into a new folder named after the API.
+    var ownFolder = true
     var error: String?
 
     init(workspace: Workspace) {
@@ -441,8 +461,10 @@ final class NewAPIModel {
         case .apiKey: .apiKey(header: apiKeyHeader, value: apiKeyValue)
         case .oauth2: .oauth2(oauth)
         }
-        return NewAPISpec(name: name, environments: environments.map { .init(name: $0.name.trimmingCharacters(in: .whitespaces), baseURL: $0.url) },
-                          auth: auth, secretStorage: secretStorage, createOpenAPI: createOpenAPI, addToGitignore: addToGitignore)
+        var spec = NewAPISpec(name: name, environments: environments.map { .init(name: $0.name.trimmingCharacters(in: .whitespaces), baseURL: $0.url) },
+                              auth: auth, secretStorage: secretStorage, createOpenAPI: createOpenAPI, addToGitignore: addToGitignore)
+        spec.ownFolder = ownFolder
+        return spec
     }
 
     var context: NewAPIContext? {

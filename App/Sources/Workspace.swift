@@ -135,6 +135,8 @@ final class Workspace {
     // M14 one tree
     /// Expanded folder rows (folder-relative paths).
     var expandedFolders: Set<String> = []
+    /// Specs added by URL that move into a new folder named after their title once loaded: id → parent folder.
+    @ObservationIgnored var pendingAPIFolders: [String: String] = [:]
     @ObservationIgnored var foldersExpansionSeeded = false
     /// The folder each spec is attached to (worked out, or chosen in `.teapot/collections.json`).
     var specFolders: [String: String] = [:]

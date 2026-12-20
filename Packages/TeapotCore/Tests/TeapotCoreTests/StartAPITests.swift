@@ -128,6 +128,17 @@ struct NewAPITests {
         #expect(!plan.files[0].after.contains("Secrets live"))
     }
 
+    @Test func ownFolderHoldsTheRequestsAndTheSpecNotTheEnvFiles() throws {
+        var spec = NewAPISpec(name: "Kettle Fleet", environments: [NewAPISpec.Environment(name: "local", baseURL: "http://127.0.0.1:9000")],
+                              createOpenAPI: true)
+        spec.ownFolder = true
+        var context = try Self.context(public: nil, other: false, git: false)
+        context.existingPaths.insert("Kettle Fleet")
+        let plan = try NewAPIGenerator.plan(spec, context: context)
+        #expect(plan.files.map(\.path) == ["Kettle Fleet 2/kettle-fleet.http", "Kettle Fleet 2/kettle-fleet.openapi.yaml", "http-client.env.json"])
+        #expect(plan.httpPath == "Kettle Fleet 2/kettle-fleet.http" && plan.openAPIPath == "Kettle Fleet 2/kettle-fleet.openapi.yaml")
+    }
+
     @Test func secretsGoToTheKeychainWhenChosen() throws {
         var spec = NewAPISpec(name: "Kettle Fleet", environments: Array(Self.envs.prefix(2)), auth: .apiKey(header: "X-Kettle-Key", value: "k-secret"))
         spec.secretStorage = .keychain

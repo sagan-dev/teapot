@@ -47,6 +47,24 @@ public enum TreeFolder {
     public static func name(_ folder: String) -> String {
         folder.split(separator: "/").last.map(String.init) ?? folder
     }
+
+    /// The name of a new folder for an imported API, from its title (`info.title`): characters
+    /// file systems reject (`/ \ : * ? " < > |`, control characters) become spaces, spaces
+    /// collapse, leading dots go, at most 60 characters, "API" when nothing is left. A name that
+    /// `existing` has (case-insensitive) gets " 2", " 3", …
+    public static func newName(for title: String, existing: Set<String>) -> String {
+        let rejected = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
+        let cleaned = String(String.UnicodeScalarView(title.unicodeScalars.map { rejected.contains($0) ? " " : $0 }))
+        var name = cleaned.split(separator: " ").joined(separator: " ")
+        while name.hasPrefix(".") || name.hasPrefix(" ") { name.removeFirst() }
+        name = String(name.prefix(60)).trimmingCharacters(in: .whitespaces)
+        if name.isEmpty { name = "API" }
+        let taken = Set(existing.map { $0.lowercased() })
+        var candidate = name
+        var n = 2
+        while taken.contains(candidate.lowercased()) { candidate = "\(name) \(n)"; n += 1 }
+        return candidate
+    }
 }
 
 // MARK: - Specs and requests
@@ -399,6 +417,31 @@ public enum SpecAttachment {
     }
 }
 
+/// Specs attached to the same folder with the same content, e.g. one spec saved twice as
+/// `x.openapi.json` and `x-2.openapi.json` (builds before 13 did that). The same source is
+/// already one spec (`CollectionsConfig.Entry.source`); this catches two sources, one text.
+public enum SpecDuplicates {
+    /// Specs whose `(folder, content)` another one has → the id of the one that stays: the
+    /// shortest id (`x.openapi.json` before `x-2.openapi.json`, whatever the listing order), then
+    /// the first listed. `content` is the spec's text or its hash; nil (not loaded) is never a duplicate.
+    public static func originals(_ specs: [(id: String, folder: String, content: String?)]) -> [String: String] {
+        var groups: [String: [String]] = [:]
+        var order: [String] = []
+        for s in specs {
+            guard let content = s.content else { continue }
+            let key = s.folder + "\u{0}" + content
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(s.id)
+        }
+        var out: [String: String] = [:]
+        for key in order {
+            guard let ids = groups[key], ids.count > 1, let original = ids.min(by: { $0.count < $1.count }) else { continue }
+            for id in ids where id != original { out[id] = original }
+        }
+        return out
+    }
+}
+
 // MARK: - The tree
 
 /// A row of the one sidebar tree.
@@ -487,8 +530,11 @@ public enum RequestTree {
         // A spec no request uses yet shows its operations anyway (by tag, the tags collapsed):
         // otherwise a newly attached spec is only a badge and a count.
         func unusedNodes(in folder: String) -> [OutlineNode<RequestTreeItem>] {
+            unusedNodes(of: linker.specs.filter { $0.folder == folder })
+        }
+        func unusedNodes(of specs: [FolderSpec]) -> [OutlineNode<RequestTreeItem>] {
             guard !narrowed else { return [] }
-            return linker.specs.filter { $0.folder == folder }.flatMap { spec -> [OutlineNode<RequestTreeItem>] in
+            return specs.flatMap { spec -> [OutlineNode<RequestTreeItem>] in
                 let unused = Set(linker.unusedOperations(of: spec.id, links: links).map(\.id))
                 guard !unused.isEmpty, let ops = spec.operations, options.showUnused || unused.count == ops.count else { return [] }
                 let doc = OpenAPIDocument(openAPIVersion: "3", title: "", version: "", operations: ops.filter { unused.contains($0.id) })
@@ -511,11 +557,14 @@ public enum RequestTree {
                     if kids.isEmpty, narrowed || !hasSpec { return nil }
                     return OutlineNode(id: RequestTreeItem.folder(sub).rowID, payload: .folder(sub), children: kids, isExpandable: true)
                 }
-            return subfolders + fileNodes(in: folder) + unusedNodes(in: folder)
+            // The opened folder's specs hold their own unused operations (below).
+            return subfolders + fileNodes(in: folder) + (folder.isEmpty ? [] : unusedNodes(in: folder))
         }
 
+        // A spec of the opened folder has no folder row to collapse: its row is the node, its
+        // unused operations (by tag) its children, so the whole API folds away in one click.
         let rootSpecs: [OutlineNode<RequestTreeItem>] = narrowed ? [] : linker.specs.filter { $0.folder.isEmpty }.map {
-            OutlineNode(id: RequestTreeItem.spec($0.id).rowID, payload: .spec($0.id))
+            OutlineNode(id: RequestTreeItem.spec($0.id).rowID, payload: .spec($0.id), children: unusedNodes(of: [$0]))
         }
         return rootSpecs + children(of: "")
     }

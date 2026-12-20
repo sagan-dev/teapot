@@ -23,13 +23,14 @@ struct NewAPISheet: View {
             environmentsSection
             authSection
             Section {
+                Toggle("New folder named after the API", isOn: $model.ownFolder)
                 Toggle("Start an OpenAPI spec too", isOn: $model.createOpenAPI)
                 if model.isGitRepository {
                     Toggle("Add private env files to .gitignore", isOn: $model.addToGitignore)
                 }
             } footer: {
                 if model.createOpenAPI {
-                    Text("An empty spec with the environments as servers, attached to the opened folder: it describes the new requests (completion, checks, docs). Add operations to it from its badge in the tree.")
+                    Text("An empty spec with the environments as servers, attached to the folder of the .http file: it describes the new requests (completion, checks, docs). Add operations to it from its badge in the tree.")
                 }
             }
             previewSection(plan)
@@ -196,7 +197,8 @@ struct FindOpenAPISheet: View {
                     TextField("Name", text: $model.authHeaderName).codeInput(ascii: true)
                     SecureField("Value", text: $model.authHeaderValue, prompt: Text("Bearer {{token}}"))
                 }
-                FolderPicker(selection: $model.folder, label: "Attach to")
+                Toggle("New folder named after the API", isOn: $model.newFolder)
+                FolderPicker(selection: $model.folder, label: model.newFolder ? "Inside" : "Attach to")
             } footer: {
                 Text("Looks at the address, its Swagger UI or Redoc page and the usual places (/openapi.json, /v3/api-docs, …), and looks the host up in \(SpecCatalog.defaultSources.map(\.name).joined(separator: ", ")) (each list is kept for a day). Only GET requests, at most 25, nothing outside this host except links the pages point to and the directories' specs. The spec found describes the requests of the folder it is attached to; your .http files are not changed.")
             }

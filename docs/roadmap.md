@@ -424,6 +424,14 @@ Files sections are gone; History and Templates stay, collapsible.
 5. New API, Find OpenAPI and Add Operation attach to a folder; "Inherit from collection" is
    "Inherit from folder spec".
 
+6. **An imported API is one node.** Find OpenAPI, Attach by URL and New API put the spec (and
+   New API's `.http` file) into a new folder named after the API (`info.title`, safe for the
+   file system, " 2" on a clash); "New folder named after the API" can be turned off to attach
+   to the chosen folder. "Add to File…" writes into that folder. A spec of the opened folder
+   (earlier attachments, not moved) is itself a collapsible row with its unused operations under
+   it. Two specs of one folder with the same text show "· duplicate" and offer "Move Duplicate to
+   Trash…". Selected rows draw accent colours in the selection's white (`RowTint`).
+
 Core: `SpecLinker`, `SpecAttachment`, `SpecSnapshotStore`, `RequestTree`, `SpecCheck`,
 `SpecCompletion` in TeapotCore (`OpenAPI/SpecTree.swift`, `OpenAPI/SpecCheck.swift`).
 

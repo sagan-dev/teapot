@@ -301,8 +301,14 @@ struct SpecTreeTests {
         let requests = Self.files.flatMap(\.requests)
         let links = linker.links(for: requests)
         let hidden = RequestTree.build(files: Self.files, linker: linker, links: links)
-        // "root" is used by no request: its operations show anyway, by tag.
-        #expect(hidden.map(\.payload) == [.spec("root"), .folder("a"), .folder("Kettle Fleet"), .file("mock.http"), .tag(specID: "root", tag: "teas")])
+        // "root" is used by no request: its operations show anyway, by tag, under its own row (one
+        // node to collapse the whole API).
+        #expect(hidden.map(\.payload) == [.spec("root"), .folder("a"), .folder("Kettle Fleet"), .file("mock.http")])
+        #expect(hidden[0].isExpandable && hidden[0].children.map(\.payload) == [.tag(specID: "root", tag: "teas")])
+        let collapsed = RequestTree.rows(hidden, options: .init()) { _ in false }
+        #expect(!collapsed.contains { if case .tag = $0.payload { true } else { false } })
+        let open = RequestTree.rows(hidden, options: .init()) { $0 == .spec("root") }
+        #expect(open[1].payload == .tag(specID: "root", tag: "teas") && open[1].depth == 1)
         #expect(hidden[2].children.map(\.payload) == [.file("Kettle Fleet/fleet.http")])
         #expect(hidden[1].children.map(\.payload) == [.folder("a/b")])
 
@@ -311,7 +317,7 @@ struct SpecTreeTests {
         #expect(fleet.map(\.payload) == [.file("Kettle Fleet/fleet.http"), .tag(specID: "fleet", tag: "kettles"), .tag(specID: "fleet", tag: "firmware")])
         #expect(fleet[1].children.map(\.payload) == [.operation(specID: "fleet", operationID: "GET /kettles/{id}"),
                                                      .operation(specID: "fleet", operationID: "POST /kettles/{id}/boil")])
-        #expect(shown.last?.payload == .tag(specID: "root", tag: "teas"))
+        #expect(shown[0].children.map(\.payload) == [.tag(specID: "root", tag: "teas")])
         let ids = Outline.allIDs(shown)
         #expect(Set(ids).count == ids.count)
 
@@ -372,6 +378,31 @@ struct SpecTreeTests {
         let kombucha = try #require(mock.first { $0.url.hasSuffix("/kombucha") })
         #expect(links[kombucha.key] == .undocumented(specID: "teashop.openapi.yaml"))
         #expect(links[files[2].requests[0].key] == .linked(specID: "kettle.openapi.json", operationID: "GET /kettles"))
+    }
+
+    /// A folder for an imported API, named after its title.
+    @Test func newFolderNameIsSafeAndFree() {
+        #expect(TreeFolder.newName(for: "Kettle Fleet API", existing: []) == "Kettle Fleet API")
+        #expect(TreeFolder.newName(for: "Pet/Store: v2?", existing: []) == "Pet Store v2")
+        #expect(TreeFolder.newName(for: "  ..hidden  API\n", existing: []) == "hidden API")
+        #expect(TreeFolder.newName(for: "<|>", existing: []) == "API")
+        #expect(TreeFolder.newName(for: String(repeating: "x", count: 100), existing: []).count == 60)
+        #expect(TreeFolder.newName(for: "Kettle Fleet API", existing: ["kettle fleet api", "Kettle Fleet API 2", "mock.http"]) == "Kettle Fleet API 3")
+    }
+
+    /// One spec saved twice (`cidaas.openapi.json`, `cidaas-2.openapi.json`) in the same folder:
+    /// the "-2" one is the duplicate. Another folder, other text or a spec not loaded yet is not.
+    @Test func sameContentInTheSameFolderIsADuplicate() {
+        let originals = SpecDuplicates.originals([
+            ("cidaas-2.openapi.json", "", "h1"),  // listed first (it sorts first), still the copy
+            ("cidaas.openapi.json", "", "h1"),
+            ("cidaas-3.openapi.json", "", "h1"),
+            ("api/cidaas.openapi.json", "api", "h1"),
+            ("other.openapi.json", "", "h2"),
+            ("loading.openapi.json", "", nil),
+            ("loading-2.openapi.json", "", nil),
+        ])
+        #expect(originals == ["cidaas-2.openapi.json": "cidaas.openapi.json", "cidaas-3.openapi.json": "cidaas.openapi.json"])
     }
 }
 

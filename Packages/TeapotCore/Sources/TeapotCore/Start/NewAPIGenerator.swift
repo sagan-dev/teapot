@@ -56,6 +56,9 @@ public struct NewAPISpec: Hashable, Sendable {
     public var createOpenAPI: Bool
     /// Add `http-client.private.env.json` to `.gitignore` (offered in git repositories).
     public var addToGitignore: Bool
+    /// The `.http` file and the spec go into a new folder named like the API (`TreeFolder.newName`);
+    /// env files stay in the opened folder.
+    public var ownFolder = false
 
     public init(name: String, environments: [Environment] = NewAPISpec.defaultEnvironments, auth: Auth = .none,
                 secretStorage: SecretStorage = .privateFile, createOpenAPI: Bool = false, addToGitignore: Bool = true) {
@@ -202,9 +205,10 @@ public enum NewAPIGenerator {
         let slug = slug(name)
         let prefix = variablePrefix(name)
         let existing = Set(context.existingPaths.map { $0.lowercased() })
-        let httpPath = slug + ".http"
+        let dir = spec.ownFolder ? TreeFolder.newName(for: name, existing: context.existingPaths) + "/" : ""
+        let httpPath = dir + slug + ".http"
         if existing.contains(httpPath) { throw PlanError.exists(httpPath) }
-        let openAPIPath = spec.createOpenAPI ? slug + ".openapi.yaml" : nil
+        let openAPIPath = spec.createOpenAPI ? dir + slug + ".openapi.yaml" : nil
         if let p = openAPIPath, existing.contains(p) { throw PlanError.exists(p) }
 
         let urlVariable = context.hasOtherAPIs ? prefix + "Url" : "baseUrl"

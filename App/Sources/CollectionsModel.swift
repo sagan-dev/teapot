@@ -35,6 +35,8 @@ final class APICollection: Identifiable {
     private(set) var loadedAt: Date?
     /// Bumped on every load (the tree's links are recomputed).
     private(set) var revision = 0
+    /// SHA-256 of the loaded text: two specs of one folder with the same text are duplicates.
+    private(set) var contentHash: String?
 
     static let refreshOnOpenKey = "TeapotRefreshCollectionsOnOpen"
     /// Settings ▸ Requests: specs added by URL are fetched again whenever the folder opens.
@@ -74,12 +76,15 @@ final class APICollection: Identifiable {
         defer { isLoading = false }
         do {
             let doc: OpenAPIDocument
+            let data: Data?
             switch source {
             case .file(let url):
                 doc = try await Task.detached { try OpenAPIParser().parse(fileAt: url) }.value
+                data = try? Data(contentsOf: url)
             case .remote(let url):
                 let text = try await fetchRemote(url, network: network)
                 doc = try await Task.detached { try OpenAPIParser().parse(text: text, url: url) }.value
+                data = Data(text.utf8)
                 if let old = document {
                     let summary = OpenAPIDiff.summary(old: old.operations.map { "\($0.method) \($0.path)" },
                                                       new: doc.operations.map { "\($0.method) \($0.path)" })
@@ -87,13 +92,16 @@ final class APICollection: Identifiable {
                 }
             }
             document = doc
+            contentHash = data.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }
             error = nil
             loadedAt = Date()
         } catch let e as OpenAPIError {
             document = nil
+            contentHash = nil
             error = e.description
         } catch {
             document = nil
+            contentHash = nil
             self.error = error.localizedDescription
         }
         revision += 1
@@ -313,6 +321,32 @@ extension Workspace {
         return addSpec(.init(url: trimmed), attachTo: folder)
     }
 
+    /// Adds a spec by URL in a new folder inside `parent`, named after the spec's title once it
+    /// has loaded (`TreeFolder.newName`). A URL that is already listed stays where it is.
+    @discardableResult
+    func addSpecURLInNewFolder(_ text: String, parent: String) -> Bool {
+        let source = CollectionsConfig.Entry(url: text.trimmingCharacters(in: .whitespacesAndNewlines)).source
+        if collectionsConfig.collections.contains(where: { $0.source == source && $0.hidden != true }) { return addSpecURL(text) }
+        let existed = addSpecURL(text, attachTo: parent)
+        if let key = collectionsConfig.collections.first(where: { $0.source == source })?.key { pendingAPIFolders[key] = parent }
+        return existed
+    }
+
+    /// A new folder for an API inside `parent` (`""` = the opened folder), created on disk;
+    /// its folder-relative path, nil when it could not be created.
+    func makeAPIFolder(title: String, in parent: String) -> String? {
+        guard let parentURL = url(ofTreeFolder: parent) else { return nil }
+        let existing = Set((try? FileManager.default.contentsOfDirectory(atPath: parentURL.path)) ?? [])
+        let name = TreeFolder.newName(for: title, existing: existing)
+        do {
+            try FileManager.default.createDirectory(at: parentURL.appendingPathComponent(name, isDirectory: true), withIntermediateDirectories: true)
+        } catch {
+            collectionsError = "Could not create the folder \(name): \(error.localizedDescription)"
+            return nil
+        }
+        return parent.isEmpty ? name : parent + "/" + name
+    }
+
     /// Adds a spec once (`CollectionsConfig.add`): one already listed with the same source is
     /// refreshed and selected instead of listed twice. Returns true when it was already there.
     @discardableResult
@@ -362,6 +396,12 @@ extension Workspace {
     }
 
     func collection(id: String) -> APICollection? { collections.first { $0.id == id } }
+
+    /// The spec a duplicate repeats: another spec of the same folder with the same text (`SpecDuplicates`).
+    func duplicateOriginal(of spec: APICollection) -> APICollection? {
+        let originals = SpecDuplicates.originals(collections.map { ($0.id, specFolder($0), $0.contentHash) })
+        return originals[spec.id].flatMap(collection(id:))
+    }
 
     // MARK: - Search
 
