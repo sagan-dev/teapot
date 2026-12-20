@@ -50,14 +50,24 @@ struct NewAPISheet: View {
         }
     }
 
+    private func envBinding(_ id: UUID, _ key: WritableKeyPath<NewAPIModel.EnvRow, String>) -> Binding<String> {
+        Binding(
+            get: { model.environments.first { $0.id == id }?[keyPath: key] ?? "" },
+            set: { value in
+                if let i = model.environments.firstIndex(where: { $0.id == id }) { model.environments[i][keyPath: key] = value }
+            })
+    }
+
     private var environmentsSection: some View {
         Section {
-            ForEach($model.environments) { $row in
+            // Bindings by id, not by index: removing a row while one of its fields is focused
+            // must not leave SwiftUI writing to an index that no longer exists (crash on iPad).
+            ForEach(model.environments) { row in
                 HStack {
-                    TextField("Environment", text: $row.name, prompt: Text("dev"))
+                    TextField("Environment", text: envBinding(row.id, \.name), prompt: Text("dev"))
                         .codeInput(ascii: true)
                         .frame(maxWidth: 120)
-                    TextField("Base URL", text: $row.url, prompt: Text("http://127.0.0.1:8080"))
+                    TextField("Base URL", text: envBinding(row.id, \.url), prompt: Text("http://127.0.0.1:8080"))
                         .font(.system(.body, design: .monospaced))
                         .codeInput(ascii: true)
                     Button {
