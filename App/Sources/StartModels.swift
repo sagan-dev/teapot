@@ -368,31 +368,28 @@ final class FindOpenAPIModel {
 
     /// Attached by URL: refreshed whenever the folder opens (and with Refresh).
     func addByURL(_ spec: DiscoveredSpec) {
-        guard let workspace else { return }
-        workspace.addSpecURL(spec.url.absoluteString, attachTo: folder)
-        added[spec.id] = "Attached by URL to " + FolderLabel.text(folder)
+        guard let workspace, added[spec.id] == nil, !isRunning else { return }
+        let existed = workspace.addSpecURL(spec.url.absoluteString, attachTo: folder)
+        added[spec.id] = (existed ? "Already attached – refreshed, attached to " : "Attached by URL to ") + FolderLabel.text(folder)
     }
 
-    /// Saved into the chosen folder (committed with its requests) and attached to it.
+    /// Saved into the chosen folder (committed with its requests) and attached to it. Saving the
+    /// same spec again reuses its file.
     func download(_ spec: DiscoveredSpec) {
-        guard let workspace, let root = workspace.folderURL, let folder = workspace.url(ofTreeFolder: self.folder) else { return }
-        var name = spec.suggestedFileName
-        var n = 2
-        while FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path) {
-            let ext = name.hasSuffix(".openapi.yaml") ? ".openapi.yaml" : name.hasSuffix(".openapi.json") ? ".openapi.json"
-                : name.hasSuffix(".swagger.json") ? ".swagger.json" : "." + (name as NSString).pathExtension
-            name = String(spec.suggestedFileName.dropLast(ext.count)) + "-\(n)" + ext
-            n += 1
-        }
-        let url = folder.appendingPathComponent(name)
-        do {
-            try spec.text.write(to: url, atomically: true, encoding: .utf8)
-        } catch {
-            self.error = "Could not save \(name): \(error.localizedDescription)"
-            return
+        guard added[spec.id] == nil, !isRunning, let workspace, let root = workspace.folderURL,
+              let folder = workspace.url(ofTreeFolder: self.folder) else { return }
+        let (url, exists) = spec.saveTarget(in: folder)
+        let name = url.lastPathComponent
+        if !exists {
+            do {
+                try spec.text.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                self.error = "Could not save \(name): \(error.localizedDescription)"
+                return
+            }
         }
         workspace.addSpecFile(url, folderURL: root, attachTo: self.folder)
-        added[spec.id] = "Saved as \(self.folder.isEmpty ? name : self.folder + "/" + name)"
+        added[spec.id] = (exists ? "Already saved as " : "Saved as ") + (self.folder.isEmpty ? name : self.folder + "/" + name)
     }
 }
 
@@ -463,8 +460,12 @@ final class NewAPIModel {
         return Result { try NewAPIGenerator.plan(spec, context: context) }
     }
 
+    /// Set while (and after) Create writes the files: a second tap does not write them again.
+    private(set) var isCreating = false
+
     func create() -> Bool {
-        guard let workspace, let folder = workspace.folderURL else { return false }
+        guard !isCreating, let workspace, let folder = workspace.folderURL else { return false }
+        isCreating = true
         do {
             let plan = try plan.get()
             for item in plan.keychainItems {
@@ -479,6 +480,7 @@ final class NewAPIModel {
             return true
         } catch {
             self.error = String(describing: error)
+            isCreating = false
             return false
         }
     }

@@ -209,6 +209,83 @@ struct SpecTreeTests {
         #expect(old.settings["a.yaml"]?.folder == nil)
     }
 
+    // MARK: Adding a spec once
+
+    @Test func attachingTheSameSourceTwiceKeepsOneSpec() throws {
+        var config = CollectionsConfig()
+        #expect(config.add(.init(url: "https://catalog.example/specs/cidaas.json"), attachTo: "") == "https://catalog.example/specs/cidaas.json")
+        // The same URL written differently, attached again: the first entry, now in the new folder.
+        #expect(config.add(.init(url: "HTTPS://Catalog.example:443/specs/cidaas.json#top"), attachTo: "Auth") == "https://catalog.example/specs/cidaas.json")
+        config.add(.init(path: "specs/cidaas.openapi.json"))
+        config.add(.init(path: "./specs//cidaas.openapi.json"), attachTo: "")
+        #expect(config.collections.map(\.key) == ["https://catalog.example/specs/cidaas.json", "specs/cidaas.openapi.json"])
+        #expect(config.settings["https://catalog.example/specs/cidaas.json"]?.folder == "Auth")
+        #expect(config.settings["specs/cidaas.openapi.json"]?.folder == "")
+        // A spec file the user hid is shown again, not listed twice.
+        var hidden = CollectionsConfig(collections: [.init(path: "kettle.openapi.json", hidden: true)])
+        hidden.add(.init(path: "kettle.openapi.json"))
+        #expect(hidden.collections == [.init(path: "kettle.openapi.json")])
+        // Other sources stay apart.
+        config.add(.init(url: "https://catalog.example/specs/cidaas.json?v=2"))
+        config.add(.init(url: "http://catalog.example/specs/cidaas.json"))
+        #expect(config.collections.count == 4)
+    }
+
+    @Test func aCollectionsFileListingASpecTwiceLoadsItOnce() throws {
+        let json = #"""
+        {"collections":[{"url":"https://x.example/openapi.json"},{"url":"https://x.example/openapi.json/"},
+                        {"path":"a.openapi.yaml","hidden":true},{"path":"./a.openapi.yaml"}],
+         "settings":{"https://x.example/openapi.json/":{"folder":"api"}}}
+        """#
+        let config = try JSONDecoder().decode(CollectionsConfig.self, from: Data(json.utf8))
+        #expect(config.collections == [.init(url: "https://x.example/openapi.json"), .init(path: "a.openapi.yaml")])
+        #expect(config.settings["https://x.example/openapi.json"]?.folder == "api")
+        let again = try JSONDecoder().decode(CollectionsConfig.self, from: config.encoded())
+        #expect(again.collections.count == 2)
+    }
+
+    @Test func savingTheSameFoundSpecTwiceReusesItsFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("save-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let spec = DiscoveredSpec(url: URL(string: "https://x.example/openapi.json")!, title: "Kettle Fleet", version: "1", openAPIVersion: "3.1.0",
+                                  operationCount: 1, convertedFromSwagger2: false, source: "catalog", contentHash: "h",
+                                  text: #"{"openapi":"3.1.0"}"#, isYAML: false)
+        let first = spec.saveTarget(in: folder)
+        #expect(first.url.lastPathComponent == "kettle-fleet.openapi.json" && !first.exists)
+        try spec.text.write(to: first.url, atomically: true, encoding: .utf8)
+        #expect(spec.saveTarget(in: folder) == (first.url, true))
+        // A different file of that name is kept: the spec goes next to it.
+        var other = spec
+        other.text = #"{"openapi":"3.0.3"}"#
+        #expect(other.saveTarget(in: folder).url.lastPathComponent == "kettle-fleet-2.openapi.json")
+    }
+
+    @Test func serverSuggestionsForABaseURLVariable() {
+        let servers = [
+            OpenAPIServer(url: "https://{tenant}.cidaas.example/", variables: [.init(name: "tenant", defaultValue: "demo", enumValues: ["demo", "acme"])]),
+            OpenAPIServer(url: "/v1"),
+            OpenAPIServer(url: "https://demo.cidaas.example"),
+            OpenAPIServer(url: "http://localhost:{port}", variables: [.init(name: "port", defaultValue: "8080", enumValues: [])]),
+        ]
+        #expect(OpenAPIServer.suggestions(servers) == ["https://demo.cidaas.example", "https://acme.cidaas.example", "http://localhost:8080"])
+        #expect(OpenAPIServer.suggestions([]).isEmpty)
+    }
+
+    @Test func aSpecNoRequestUsesShowsItsOperationsByTag() {
+        let linker = SpecLinker(specs: [FolderSpec(id: "new", folder: "auth", operations: Self.fleetOps)])
+        let nodes = RequestTree.build(files: Self.files, linker: linker, links: linker.links(for: Self.files.flatMap(\.requests)))
+        let auth = try? #require(nodes.first { $0.payload == .folder("auth") })
+        #expect(auth?.children.map(\.payload) == [.tag(specID: "new", tag: "kettles"), .tag(specID: "new", tag: "firmware")])
+        // Collapsed to the tags until one is opened.
+        let rows = RequestTree.rows(nodes, options: .init()) { $0 == .folder("auth") }
+        #expect(!rows.contains { if case .operation = $0.payload { true } else { false } })
+        // Once a request uses one operation, the others are counted, not listed (Show Unused Operations lists them).
+        let used = [RequestTree.File(path: "auth/a.http", requests: [Self.r("auth/a.http", 0, "GET", "{{u}}/kettles")])]
+        let usedNodes = RequestTree.build(files: used, linker: linker, links: linker.links(for: used.flatMap(\.requests)))
+        #expect(usedNodes.first?.children.map(\.payload) == [.file("auth/a.http")])
+    }
+
     // MARK: The tree
 
     static let files = [
@@ -224,7 +301,8 @@ struct SpecTreeTests {
         let requests = Self.files.flatMap(\.requests)
         let links = linker.links(for: requests)
         let hidden = RequestTree.build(files: Self.files, linker: linker, links: links)
-        #expect(hidden.map(\.payload) == [.spec("root"), .folder("a"), .folder("Kettle Fleet"), .file("mock.http")])
+        // "root" is used by no request: its operations show anyway, by tag.
+        #expect(hidden.map(\.payload) == [.spec("root"), .folder("a"), .folder("Kettle Fleet"), .file("mock.http"), .tag(specID: "root", tag: "teas")])
         #expect(hidden[2].children.map(\.payload) == [.file("Kettle Fleet/fleet.http")])
         #expect(hidden[1].children.map(\.payload) == [.folder("a/b")])
 

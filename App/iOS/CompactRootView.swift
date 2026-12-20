@@ -107,10 +107,10 @@ struct CompactHomeView: View {
                             ForEach(unused, id: \.id) { op in
                                 NavigationLink(value: CompactRoute.operation(collection.id, op.id)) {
                                     HStack(spacing: 8) {
-                                        MethodBadge(method: op.method).opacity(0.6)
+                                        MethodBadge(method: op.method)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(op.displayName).lineLimit(1).foregroundStyle(.secondary)
-                                            Text(op.path).font(.caption.monospaced()).foregroundStyle(.tertiary).lineLimit(1)
+                                            Text(op.path).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                                         }
                                     }
                                 }

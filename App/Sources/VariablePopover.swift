@@ -35,15 +35,50 @@ extension Workspace {
         }
         updateVariable(inspection.name, env: c.scope, value: value)
     }
+
+    /// Base URLs from the spec servers for `{{name}}` when it starts `url`: the servers of
+    /// `operation`'s spec, else of the specs of the selected file's folders.
+    func serverSuggestions(for name: String, url: String, servers: [OpenAPIServer]? = nil) -> [String] {
+        guard url.hasPrefix("{{\(name)}}") else { return [] }
+        let all = servers ?? selectedFile.map { file in
+            TreeFolder.chain(treeFolder(of: file)).flatMap { specs(attachedTo: $0).flatMap { $0.document?.servers ?? [] } }
+        } ?? []
+        return OpenAPIServer.suggestions(all)
+    }
+}
+
+/// Picks a base URL from the spec servers (the variable popover's value fields).
+struct ServerSuggestionsMenu: View {
+    let suggestions: [String]
+    let pick: (String) -> Void
+
+    var body: some View {
+        if !suggestions.isEmpty {
+            Menu {
+                Section("Servers of the spec") {
+                    ForEach(suggestions, id: \.self) { url in Button(url) { pick(url) } }
+                }
+            } label: {
+                Image(systemName: "server.rack")
+            }
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Use a server of the spec")
+            .accessibilityLabel("Servers of the spec")
+        }
+    }
 }
 
 /// Click / tap on a `{{variable}}`: value, source, the other environments, editing in place, or
 /// Add… when nothing defines it. Several names (the URL bar) get a switcher on top.
 struct VariablePopover: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.openTool) private var openTool
     let names: [String]
     @State var name: String
     var close: () -> Void = {}
+    /// Values to offer for a variable (the spec servers for a base URL).
+    var suggestions: (String) -> [String] = { _ in [] }
 
     @State private var draft = ""
     @State private var revealed = false
@@ -72,7 +107,7 @@ struct VariablePopover: View {
             source(i)
             if i.origin == .unresolved {
                 AddMissingVariableForm(draft: MissingVariableDraft(name: name, hasEnvironment: workspace.selectedEnvironment != nil),
-                                       remaining: 0, canSend: false) { draft, _ in
+                                       remaining: 0, canSend: false, suggestions: suggestions(name)) { draft, _ in
                     _ = workspace.addMissingVariable(draft)
                     close()
                 }
@@ -97,6 +132,14 @@ struct VariablePopover: View {
                 }
                 .font(.callout)
             }
+            Divider()
+            Button("Open Environments…", systemImage: "curlybraces.square") {
+                close()
+                // After the popover is gone (iPad presents the tool as a sheet).
+                Task { @MainActor in try? await Task.sleep(for: .milliseconds(350)); openTool(id: "variables") }
+            }
+                .buttonStyle(.borderless)
+                .font(.callout)
         }
         .padding(14)
         .frame(width: 360, alignment: .leading)
@@ -121,6 +164,7 @@ struct VariablePopover: View {
                 .onSubmit(save)
                 .onKeyPress(.escape) { editing = false; return .handled }
                 .initialFocus($fieldFocused, true)
+                ServerSuggestionsMenu(suggestions: suggestions(name)) { draft = $0 }
                 Button("Save", action: save).keyboardShortcut(.defaultAction)
             }
         } else if let value = i.value {
@@ -179,7 +223,9 @@ struct VariablePopover: View {
                 Label("Auth profile “\(p)”" + (workspace.resolver.lookup(name) == nil ? " · signs in on send" : " · token ready"),
                       systemImage: "person.badge.key")
             case .path: Label("A path into a structured value, resolved on send", systemImage: "point.3.connected.trianglepath.dotted")
-            case .unresolved: Label("Not defined in this environment", systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+            case .unresolved:
+                Label(workspace.selectedEnvironment.map { "Not set in \($0)" } ?? "Not set (no environment selected)",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             }
         }
         .font(.caption)
@@ -210,5 +256,53 @@ struct VariablePopover: View {
         let i = workspace.inspectVariable(name)
         workspace.setVariableValue(i, to: draft)
         editing = false
+    }
+}
+
+/// The URL of a request bar: `{{variables}}` coloured, unset ones red.
+enum URLVariables {
+    static func highlighted(_ url: String, unresolved: Set<String> = []) -> AttributedString {
+        var out = AttributedString()
+        var rest = url[...]
+        while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
+            out += AttributedString(String(rest[..<open.lowerBound]))
+            var v = AttributedString(String(rest[open.lowerBound..<close.upperBound]))
+            let name = rest[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespaces)
+            v.foregroundColor = unresolved.contains(name) ? .red : Color(nsColor: Theme.variable)
+            out += v
+            rest = rest[close.upperBound...]
+        }
+        out += AttributedString(String(rest))
+        return out
+    }
+
+    /// The variables of a URL, once each, unset ones first (the popover's switcher).
+    static func names(in url: String, unresolved: Set<String>) -> [String] {
+        var seen = Set<String>()
+        let names = VariableResolver.variableNames(in: url).filter { seen.insert($0).inserted }
+        return names.filter(unresolved.contains) + names.filter { !unresolved.contains($0) }
+    }
+}
+
+/// `{x}` next to a request bar's URL: opens the popover of its variables. A tap on the URL text
+/// does the same, but on iPad a selectable text can take the tap for selection; a button cannot.
+struct URLVariablesButton: View {
+    let url: String
+    let unresolved: Set<String>
+    @Binding var presented: [String]
+
+    var body: some View {
+        let names = URLVariables.names(in: url, unresolved: unresolved)
+        if !names.isEmpty {
+            Button {
+                presented = names
+            } label: {
+                Image(systemName: "curlybraces")
+                    .foregroundStyle(unresolved.isEmpty ? AnyShapeStyle(.tint) : AnyShapeStyle(.red))
+            }
+            .buttonStyle(.borderless)
+            .help(unresolved.isEmpty ? "Variables of the URL: values, where they come from" : "Not set: \(unresolved.sorted().joined(separator: ", "))")
+            .accessibilityLabel("Variables of the URL")
+        }
     }
 }

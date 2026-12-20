@@ -318,7 +318,7 @@ enum DebugHooks {
         }
         // `tree`: the one tree (M14) for screenshots: the Kettle Fleet spec attached to its folder,
         // a request linked to an operation with the docs panel, sent to the mock server.
-        // `-TeapotTreeDemo unused|drift|addToFile|findOpenAPI` shows the other states.
+        // `-TeapotTreeDemo unused|drift|addToFile|findOpenAPI|newSpec|variable` shows the other states.
         if mode == "tree" {
             for _ in 0..<60 where workspace.collections.contains(where: { $0.document == nil && $0.error == nil }) {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -352,6 +352,36 @@ enum DebugHooks {
                 if let kettle = workspace.collection(id: "kettle.openapi.json"), let op = workspace.unusedOperations(of: kettle).first {
                     for g in kettle.document?.operationsByTag ?? [] { workspace.expandedTags.insert(Workspace.tagKey(kettle.id, g.tag)) }
                     workspace.select(.operation(kettle.id, op.id))
+                }
+            case "newSpec":
+                // A spec saved twice into a folder without requests: one spec, its operations
+                // listed by tag (collapsed but the first), an unused operation selected.
+                guard let root = workspace.folderURL, let tea = workspace.collection(id: "teashop.openapi.yaml"),
+                      case .file(let source) = tea.source else { log("FAIL newSpec"); break }
+                let folder = root.appendingPathComponent("Tea Catalog", isDirectory: true)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let copy = folder.appendingPathComponent("tea-catalog.openapi.yaml")
+                try? FileManager.default.copyItem(at: source, to: copy)
+                workspace.addSpecFile(copy, folderURL: root, attachTo: "Tea Catalog")
+                workspace.addSpecFile(copy, folderURL: root, attachTo: "Tea Catalog")
+                for _ in 0..<60 where workspace.collections.contains(where: { $0.document == nil && $0.error == nil }) {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                let specs = workspace.specs(attachedTo: "Tea Catalog")
+                let entries = workspace.collectionsConfig.collections.filter { $0.path?.hasPrefix("Tea Catalog/") == true }
+                log(specs.count == 1 && entries.count == 1 ? "attach twice ok" : "FAIL attach twice: \(specs.map(\.id)) \(entries.map(\.key))")
+                workspace.expandedFiles = []
+                workspace.expandedFolders = ["Tea Catalog"]
+                if let spec = specs.first, let doc = spec.document, let first = doc.operationsByTag.first {
+                    workspace.expandedTags.insert(Workspace.tagKey(spec.id, first.tag))
+                    if let op = first.operations.dropFirst().first ?? first.operations.first { workspace.select(.operation(spec.id, op.id)) }
+                }
+            case "variable":
+                // `{{baseUrl}}` not set in `local` (with `-TeapotVariablePopover baseUrl`).
+                workspace.selectedEnvironment = "local"
+                if let shop = workspace.files.first(where: { $0.relativePath == "shop.http" }), let r = shop.parsed.requests.first {
+                    workspace.expandedFiles.insert(shop.url)
+                    workspace.select(.request(shop.url, r.index))
                 }
             case "drift":
                 workspace.showOnlyDrift = true

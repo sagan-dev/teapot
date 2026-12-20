@@ -152,6 +152,8 @@ struct AddMissingVariableForm: View {
     @State var draft: MissingVariableDraft
     var remaining = 0
     var canSend = false
+    /// Values to offer (the spec servers for a base URL).
+    var suggestions: [String] = []
     let add: (MissingVariableDraft, _ andSend: Bool) -> Void
     @State private var reveal = false
     @FocusState private var valueFocused: Bool
@@ -184,6 +186,7 @@ struct AddMissingVariableForm: View {
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)
                     }
+                    ServerSuggestionsMenu(suggestions: suggestions) { draft.value = $0 }
                 }
             }
             Picker("Scope", selection: $draft.scope) {
