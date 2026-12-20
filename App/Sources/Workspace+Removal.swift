@@ -78,6 +78,52 @@ extension Workspace {
         }
     }
 
+    /// Move Folder to Trash… (after a confirmation): the folder with its .http files and specs, and the
+    /// URL specs attached to it or below; Undo moves the folder back and restores those entries.
+    func moveFolderToTrash(_ path: String) {
+        guard !path.isEmpty, let url = url(ofTreeFolder: path) else { return }
+        let fm = FileManager.default
+        let before = collectionsConfig
+        var moved: URL?
+        do {
+            var result: NSURL?
+            do {
+                try fm.trashItem(at: url, resultingItemURL: &result)
+                moved = result as URL?
+            } catch {
+                #if os(macOS)
+                throw error
+                #else
+                // iOS without a Trash for this location: park it in the app's temporary folder, so Undo still works.
+                let parked = fm.temporaryDirectory.appendingPathComponent("Trash/\(UUID().uuidString)", isDirectory: true)
+                try fm.createDirectory(at: parked, withIntermediateDirectories: true)
+                let target = parked.appendingPathComponent(url.lastPathComponent, isDirectory: true)
+                try fm.moveItem(at: url, to: target)
+                moved = target
+                #endif
+            }
+        } catch {
+            runError = "Could not move \(TreeFolder.name(path)) to the Trash: \(error.localizedDescription)"
+            return
+        }
+        let attached = collections.filter { $0.isExplicit && TreeFolder.chain(specFolder($0)).contains(path) }
+        for spec in attached { removeCollection(spec) }
+        if let selected = selectedFileURL, selected.path.hasPrefix(url.path + "/") { selectedFileURL = nil; sidebarSelection = nil }
+        if case .folder(let p)? = sidebarSelection, TreeFolder.chain(p).contains(path) { sidebarSelection = nil }
+        reload()
+        reloadCollections()
+        showUndo("Moved \(TreeFolder.name(path)) to the Trash") { [weak self] in
+            guard let self else { return }
+            if let moved {
+                do { try fm.moveItem(at: moved, to: url) } catch { self.runError = error.localizedDescription; return }
+            }
+            self.collectionsConfig = before
+            self.saveCollectionsConfig()
+            self.reload()
+            self.reloadCollections()
+        }
+    }
+
     // MARK: Collections
 
     /// URL collection / explicit entry: Remove Collection; a discovered spec: Hide from Sidebar.
