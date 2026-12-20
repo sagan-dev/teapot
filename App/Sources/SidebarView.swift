@@ -17,6 +17,7 @@ struct SidebarView: View {
     /// Move to Trash… waits for this confirmation.
     @State private var trashing: HTTPFileDocument?
     @State private var trashingSpec: APICollection?
+    @State private var trashingFolder: String?
 
     var body: some View {
         @Bindable var workspace = workspace
@@ -83,6 +84,7 @@ struct SidebarView: View {
         } message: { file in
             Text("\(SidebarView.requestCount(file)) in \(file.relativePath). Undo is offered right after.")
         }
+        .modifier(TrashFolderDialog(path: $trashingFolder))
         .confirmationDialog("Move \(trashingSpec?.fileName ?? "") to the Trash?",
                             isPresented: Binding(get: { trashingSpec != nil }, set: { if !$0 { trashingSpec = nil } }), presenting: trashingSpec) { spec in
             Button("Move to Trash", role: .destructive) { workspace.moveSpecToTrash(spec) }
@@ -189,7 +191,7 @@ struct SidebarView: View {
         }
         Section(isExpanded: workspace.isSectionExpanded("files")) {
             ForEach(rows) { row in
-                TreeRowView(row: row, title: titles[row.id], state: state, trashing: $trashing, trashingSpec: $trashingSpec,
+                TreeRowView(row: row, title: titles[row.id], state: state, trashing: $trashing, trashingSpec: $trashingSpec, trashingFolder: $trashingFolder,
                             addingURL: $addingURL, urlFolder: $urlFolder)
                     .compactSidebarRow()
             }
@@ -290,12 +292,14 @@ struct TreeFilterMenu: View {
 /// One row of the tree.
 struct TreeRowView: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.openTool) private var openTool
     let row: OutlineRow<RequestTreeItem>
     /// Folders and path groups: the path below the parent row (`a / b` for compacted folders).
     let title: String?
     let state: TreeState
     @Binding var trashing: HTTPFileDocument?
     @Binding var trashingSpec: APICollection?
+    @Binding var trashingFolder: String?
     @Binding var addingURL: Bool
     @Binding var urlFolder: String
 
@@ -307,6 +311,11 @@ struct TreeRowView: View {
             }
             .tag(SidebarItem.folder(path))
             .contextMenu { folderMenu(path) }
+            .swipeActions(edge: .trailing) {
+                if !path.isEmpty {
+                    Button("Move to Trash", systemImage: "trash", role: .destructive) { trashingFolder = path }
+                }
+            }
         case .spec(let id):
             if let spec = workspace.collection(id: id) {
                 // A spec of the opened folder is the node of its API: its unused operations fold under it.
@@ -319,6 +328,13 @@ struct TreeRowView: View {
                 }
                 .tag(SidebarItem.collection(id))
                 .contextMenu { SpecMenuItems(spec: spec, trashingSpec: $trashingSpec) }
+                .swipeActions(edge: .trailing) {
+                    if case .file = spec.source {
+                        Button("Move to Trash", systemImage: "trash", role: .destructive) { trashingSpec = spec }
+                    } else {
+                        Button("Remove", systemImage: "minus.circle", role: .destructive) { workspace.removeCollectionWithUndo(spec) }
+                    }
+                }
                 .help(SpecBadge.helpText(spec))
             }
         case .file(let path):
@@ -397,6 +413,11 @@ struct TreeRowView: View {
     @ViewBuilder
     private func folderMenu(_ path: String) -> some View {
         Button("New HTTP File in Folder…", systemImage: "doc.badge.plus") { workspace.presentNewFile(in: path) }
+        // The folder is a collection: its environments and variables (`http-client.env.json`).
+        Button("Environments & Variables…", systemImage: "curlybraces.square") {
+            workspace.sidebarSelection = .folder(path)
+            openTool(id: "variables")
+        }
         let specs = workspace.specs(attachedTo: path)
         Divider()
         AttachSpecMenu(folder: path, addingURL: $addingURL, urlFolder: $urlFolder)
@@ -406,6 +427,10 @@ struct TreeRowView: View {
         if Platform.canReveal, let url = workspace.url(ofTreeFolder: path) {
             Divider()
             Button("Show in Finder") { Platform.reveal([url]) }
+        }
+        if !path.isEmpty {
+            Divider()
+            Button("Move Folder to Trash…", systemImage: "trash", role: .destructive) { trashingFolder = path }
         }
     }
 
@@ -1033,7 +1058,7 @@ enum TreeSnapshot {
                                 }
                             }
                         default:
-                            TreeRowView(row: row, title: titles[row.id], state: state, trashing: .constant(nil), trashingSpec: .constant(nil),
+                            TreeRowView(row: row, title: titles[row.id], state: state, trashing: .constant(nil), trashingSpec: .constant(nil), trashingFolder: .constant(nil),
                                         addingURL: .constant(false), urlFolder: .constant(""))
                         }
                     }
@@ -1052,3 +1077,19 @@ enum TreeSnapshot {
     }
 }
 #endif
+
+/// „Move Folder to Trash?” (kept out of the sidebar body so it type-checks quickly).
+private struct TrashFolderDialog: ViewModifier {
+    @Environment(Workspace.self) private var workspace
+    @Binding var path: String?
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Move \(path.map(TreeFolder.name) ?? "") to the Trash?",
+                                   isPresented: Binding(get: { path != nil }, set: { if !$0 { path = nil } }), presenting: path) { p in
+            Button("Move to Trash", role: .destructive) { workspace.moveFolderToTrash(p) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The folder with all its .http files and specs. Undo is offered right after.")
+        }
+    }
+}

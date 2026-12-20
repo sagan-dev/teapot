@@ -238,31 +238,35 @@ public struct EnvironmentStore: Sendable {
         public var isSecret: Bool { source == .keychain }
         public var synchronizable = false
         public var error: String?
+        /// The folder of the env files (relative to the opened folder, "" = the opened folder);
+        /// set by `EnvironmentChain`. A `$shared` definition of a folder is a collection variable.
+        public var folder: String?
     }
 
     /// Definitions for `env` from highest to lowest priority:
     /// private env > public env > private `$shared` > public `$shared`.
     /// Keychain references take the place of the private (or public) entry that holds them.
     public func definitions(for env: String?, secrets: SecretStore) -> [Definition] {
-        var scopes = [EnvironmentSet.sharedKey]
-        if let env { scopes.append(env) }
+        (env.map { definitions(in: $0, secrets: secrets) } ?? []) + definitions(in: EnvironmentSet.sharedKey, secrets: secrets)
+    }
+
+    /// Definitions of one scope (an environment or `$shared`): private file first.
+    public func definitions(in scope: String, secrets: SecretStore) -> [Definition] {
         var out: [Definition] = []
-        for scope in scopes.reversed() {
-            for doc in [privateDocument, publicDocument].compactMap({ $0 }) {
-                for (name, entry) in doc.entries(in: scope) {
-                    switch entry {
-                    case .value(let v):
-                        out.append(Definition(name: name, value: v, source: doc.kind == .privateFile ? .privateEnv : .publicEnv, env: scope))
-                    case .secret(let ref):
-                        var d = Definition(name: name, value: nil, source: .keychain, env: scope, synchronizable: ref.synchronizable)
-                        do {
-                            d.value = try secrets.read(account: account(env: scope, name: name))
-                            if d.value == nil { d.error = "Not in Keychain on this Mac" }
-                        } catch {
-                            d.error = String(describing: error)
-                        }
-                        out.append(d)
+        for doc in [privateDocument, publicDocument].compactMap({ $0 }) {
+            for (name, entry) in doc.entries(in: scope) {
+                switch entry {
+                case .value(let v):
+                    out.append(Definition(name: name, value: v, source: doc.kind == .privateFile ? .privateEnv : .publicEnv, env: scope))
+                case .secret(let ref):
+                    var d = Definition(name: name, value: nil, source: .keychain, env: scope, synchronizable: ref.synchronizable)
+                    do {
+                        d.value = try secrets.read(account: account(env: scope, name: name))
+                        if d.value == nil { d.error = "Not in Keychain on this Mac" }
+                    } catch {
+                        d.error = String(describing: error)
                     }
+                    out.append(d)
                 }
             }
         }
@@ -271,19 +275,26 @@ public struct EnvironmentStore: Sendable {
 
     /// The flat `name → value` map of an environment (what requests see).
     public func variables(for env: String?, secrets: SecretStore) -> [String: String] {
-        var result: [String: String] = [:]
-        for d in definitions(for: env, secrets: secrets).reversed() {
-            if let v = d.value { result[d.name] = v }
-        }
-        return result
+        Self.flatten(definitions(for: env, secrets: secrets))
     }
 
     /// Values that must never appear in history, console output or exports:
     /// Keychain values and everything in the private file.
     public func secretValues(for env: String?, secrets: SecretStore) -> [String] {
-        definitions(for: env, secrets: secrets)
-            .filter { $0.source == .keychain || $0.source == .privateEnv }
-            .compactMap(\.value)
+        Self.secretValues(of: definitions(for: env, secrets: secrets))
+    }
+
+    /// `name → value` of definitions listed highest priority first.
+    static func flatten(_ definitions: [Definition]) -> [String: String] {
+        var result: [String: String] = [:]
+        for d in definitions.reversed() {
+            if let v = d.value { result[d.name] = v }
+        }
+        return result
+    }
+
+    static func secretValues(of definitions: [Definition]) -> [String] {
+        definitions.filter { $0.source == .keychain || $0.source == .privateEnv }.compactMap(\.value)
     }
 
     /// Classic `EnvironmentSet` view (Keychain references resolved) for every environment.

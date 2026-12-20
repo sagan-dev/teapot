@@ -268,6 +268,8 @@ struct AuthView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            CollectionVariablesSection(folder: workspace.specFolder(session.collection))
+
             Section("Security schemes in the spec") {
                 ForEach(session.document.securitySchemes) { s in
                     VStack(alignment: .leading, spacing: 2) {

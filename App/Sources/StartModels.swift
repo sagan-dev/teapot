@@ -668,23 +668,46 @@ extension Workspace {
         }
     }
 
-    /// The variable holding the collection's first server: reused when the environment already
-    /// has one with that value, else `<collection>Url` added to every environment (public file).
+    /// The variable holding the collection's first server, in the env files of the spec's folder
+    /// (the collection): one with that value is reused; a folder without `baseUrl` gets an
+    /// environment per server (`addServerEnvironments`); else `<collection>Url` is added to the
+    /// folder's environments.
     func serverVariable(for collection: APICollection) -> String? {
+        let folder = specFolder(collection)
+        let folderFile = url(ofTreeFolder: folder)?.appendingPathComponent("x.http")
+        let visible = environmentVariables(for: environment(forFile: folderFile), file: folderFile)
         guard let doc = collection.document, let server = doc.servers.first?.resolvedURL([:]), server.contains("://") else {
-            return environmentVariables(for: selectedEnvironment, file: selectedFile?.url)["baseUrl"] != nil ? "baseUrl" : nil
+            return visible["baseUrl"] != nil ? "baseUrl" : nil
         }
-        let value = server.hasSuffix("/") ? String(server.dropLast()) : server
-        if let (name, _) = environmentVariables(for: selectedEnvironment, file: selectedFile?.url).first(where: { $0.value == value || $0.value == server }) {
+        if let (name, _) = visible.first(where: { $0.value == server || $0.value == server + "/" }) {
             return name
         }
+        if addServerEnvironments(doc.servers, folder: folder) { return "baseUrl" }
         let name = NewAPIGenerator.variablePrefix(collection.name) + "Url"
-        let envs = envStore.environmentNames.isEmpty ? [selectedEnvironment ?? "dev"] : envStore.environmentNames
-        for env in envs where envStore(for: env).variables(for: env, secrets: secrets)[name] == nil {
-            addVariable(name, env: env, value: value, location: .publicFile)
+        let store = envScopes.store(at: folder)
+        let envs = store.environmentNames.isEmpty ? [EnvironmentSet.sharedKey] : store.environmentNames
+        for env in envs where store.variables(for: env, secrets: secrets)[name] == nil {
+            addVariable(name, env: env, folder: folder, value: server, location: .publicFile)
         }
-        if selectedEnvironment == nil { selectedEnvironment = envs.first }
         return name
+    }
+
+    /// A collection made from a spec: `http-client.env.json` of its folder gets an environment per
+    /// server with `baseUrl` (`OpenAPIServer.environments`), unless the folder defines `baseUrl`
+    /// already. The first one becomes the collection's environment. Returns whether it wrote any.
+    @discardableResult
+    func addServerEnvironments(_ servers: [OpenAPIServer], folder: String) -> Bool {
+        let store = envScopes.store(at: folder)
+        let defined = ([EnvironmentSet.sharedKey] + store.environmentNames).contains { env in
+            store.documents.contains { $0.entry("baseUrl", in: env) != nil }
+        }
+        let envs = OpenAPIServer.environments(servers)
+        guard !defined, !envs.isEmpty else { return false }
+        for env in envs { addVariable("baseUrl", env: env.name, folder: folder, value: env.baseUrl, location: .publicFile) }
+        // The new environments belong to the folder: its first one is the collection's choice.
+        if rememberedEnvironment(owner: folder) == nil { rememberEnvironment(envs.first?.name, owner: folder) }
+        if envChain.folders.contains(folder) { environmentScopeDidChange() }
+        return true
     }
 
     func presentAddOperation(to collection: APICollection, tag: String = "") {

@@ -12,6 +12,9 @@ import Foundation
 /// - Headers until the first blank line, then the body until the next `###`.
 /// - `< ./file` body lines (file contents), `< {% ... %}` / `< script.js` pre-request
 ///   scripts, `> {% ... %}` / `> handler.js` response handlers, `<> response` refs (ignored).
+/// - `import ./other.http` and `run #Request name (@var=value)` / `run ./other.http`
+///   (JetBrains "Import HTTP requests from other .http files"): each `run` line is a request
+///   with the method `RUN` (`RunDirective`).
 public struct HTTPFileParser: Sendable {
     public static let knownMethods: Set<String> = [
         "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT",
@@ -23,7 +26,7 @@ public struct HTTPFileParser: Sendable {
     public func parse(_ text: String) -> HTTPFile {
         var state = ParserState(lines: Self.splitLines(text))
         state.run()
-        return HTTPFile(requests: state.requests, variables: state.variables, diagnostics: state.diagnostics)
+        return HTTPFile(requests: state.requests, variables: state.variables, diagnostics: state.diagnostics, imports: state.imports)
     }
 
     static func splitLines(_ text: String) -> [String] {
@@ -88,6 +91,7 @@ private struct ParserState {
     var requests: [HTTPRequestDefinition] = []
     var variables: [String: String] = [:]
     var diagnostics: [ParseDiagnostic] = []
+    var imports: [String] = []
 
     init(lines: [String]) { self.lines = lines }
 
@@ -150,6 +154,22 @@ private struct ParserState {
                 }
                 if let (name, value) = HTTPFileParser.parseVariableDeclaration(trimmed) {
                     variables[name] = value
+                    i += 1; continue
+                }
+                if let path = RunDirective.importPath(trimmed) {
+                    imports.append(path)
+                    i += 1; continue
+                }
+                if let argument = RunDirective.argument(trimmed) {
+                    // One request per `run` line; the block's name goes to the first.
+                    let lead = raw.utf16.count - trimmed.utf16.count
+                    let line = SourceRange(startLine: i + 1, startColumn: lead + 1, endLine: i + 1, endColumn: raw.utf16.count + 1)
+                    let first = !requests.contains { $0.range.startLine == startLine + 1 }
+                    requests.append(HTTPRequestDefinition(
+                        index: requests.count, name: first ? (title ?? nameTag) : nil, method: RunDirective.method, url: argument,
+                        range: SourceRange(startLine: first ? startLine + 1 : i + 1, startColumn: 1, endLine: i + 1, endColumn: raw.utf16.count + 1),
+                        requestLineRange: line))
+                    lastContentLine = i
                     i += 1; continue
                 }
                 if trimmed.hasPrefix("<") && !trimmed.hasPrefix("<>") {

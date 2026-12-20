@@ -122,7 +122,9 @@ struct EditorPane: View {
             completion: { text, caret, manual in
                 // Completion works on the whole file; ranges come back into the block.
                 let full = block == nil ? text : file.text
-                var result = graphQL.completion(fileText: full, offset: caret + offset, file: file, resolver: resolver, manual: manual)
+                // `run #request` / `run ./file.http` / `import ./file.http` (JetBrains scenarios).
+                var result = workspace.runCompletion(text: full, offset: caret + offset, file: file)
+                    ?? graphQL.completion(fileText: full, offset: caret + offset, file: file, resolver: resolver, manual: manual)
                 // M14: paths, query parameters, headers and body fields from the folder's spec.
                 if result == nil, let spec = SpecCompletion.complete(text: full, offset: caret + offset, operations: workspace.specOperations(for: file)) {
                     result = EditorCompletion(items: spec.items, replaceRange: spec.replaceRange)

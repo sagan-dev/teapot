@@ -78,7 +78,9 @@ struct EnvironmentScopesTests {
         #expect(scopes.chain(for: root.appendingPathComponent("api/a.http")).secretValues(for: "dev", secrets: secrets) == ["private-kettle"])
     }
 
-    @Test func sharedComesFromTheEnvironmentsDirectory() throws {
+    /// `$shared` values are collection variables: the nearest folder's win, whichever directory
+    /// the environment comes from (before collections, `dev` of the root hid `api`'s `$shared`).
+    @Test func sharedIsACollectionVariableOfItsDirectory() throws {
         let root = try folder([
             "http-client.env.json": #"{"$shared": {"agent": "root"}, "dev": {}}"#,
             "api/http-client.env.json": #"{"$shared": {"agent": "api"}, "acc": {}}"#,
@@ -87,8 +89,9 @@ struct EnvironmentScopesTests {
         var scopes = EnvironmentScopes(root: root)
         let chain = scopes.chain(for: root.appendingPathComponent("api/a.http"))
         #expect(chain.variables(for: "acc", secrets: secrets)["agent"] == "api")
-        #expect(chain.variables(for: "dev", secrets: secrets)["agent"] == "root")
+        #expect(chain.variables(for: "dev", secrets: secrets)["agent"] == "api")
         #expect(chain.variables(for: nil, secrets: secrets)["agent"] == "api")
+        #expect(scopes.chain(for: root.appendingPathComponent("b.http")).variables(for: "dev", secrets: secrets)["agent"] == "root")
     }
 
     @Test func symlinkedPrivatePaths() throws {

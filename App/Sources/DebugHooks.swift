@@ -453,6 +453,18 @@ enum DebugHooks {
                     log(TreeSnapshot.write(workspace, to: path) ? "tree shot \(path)" : "FAIL tree shot")
                 }
                 #endif
+            case "collectionVariables":
+                // Kettle Fleet is a collection: its own environments (acc, prod), a `$shared`
+                // collection value, and the spec's view with its variables (`-TeapotOpenWindow variables`).
+                workspace.addVariable("apiVersion", env: EnvironmentSet.sharedKey, folder: "Kettle Fleet", value: "2026-01", location: .publicFile)
+                workspace.addVariable("fleetToken", env: "acc", folder: "Kettle Fleet", value: "acc-demo-token", location: .privateFile)
+                if let kettle = workspace.collection(id: "kettle.openapi.json") {
+                    workspace.expandedFolders.insert("Kettle Fleet")
+                    workspace.showSpecSettings(kettle)
+                    try? await Task.sleep(for: .milliseconds(300))
+                    workspace.selectedEnvironment = "acc"
+                }
+                log("collection \(workspace.envScopeFolder) env \(workspace.selectedEnvironment ?? "-") baseUrl \(workspace.resolver.lookup("baseUrl") ?? "-") fleetUrl \(workspace.resolver.lookup("fleetUrl") ?? "-") apiKey \(workspace.resolver.lookup("apiKey") ?? "-")")
             case "drift":
                 workspace.showOnlyDrift = true
             case "addToFile":
