@@ -442,6 +442,35 @@ public enum SpecDuplicates {
     }
 }
 
+// MARK: - Path groups
+
+/// Where an operation's request lives in a collection: every static segment of its path is a
+/// level, `{parameters}` are none. The last static segment is the request file (the group of
+/// the path: GET, POST, PUT, DELETE of `/devices` and `/devices/{id}` are named requests of
+/// `devices.http`); the segments before it are folders. `/access-srv/device/{id}` →
+/// `access-srv/device.http`, `/access-srv/device/register` → `access-srv/device/register.http`.
+/// A path without a static segment (`/`, `/{id}`) has no group: it goes to the spec's own file.
+public enum OperationGroup {
+    /// The static segments of `path`, made safe for file names (`:` `\` → `-`).
+    public static func segments(of path: String) -> [String] {
+        let path = path.split(separator: "?").first.map(String.init) ?? path
+        return path.split(separator: "/").map(String.init)
+            .filter { !$0.isEmpty && !$0.contains("{") && $0 != "." && $0 != ".." }
+            .map { $0.replacingOccurrences(of: ":", with: "-").replacingOccurrences(of: "\\", with: "-") }
+    }
+
+    /// The request file of `path` relative to the spec's folder (`access-srv/device.http`), nil
+    /// without a static segment.
+    public static func file(of path: String) -> String? {
+        let s = segments(of: path)
+        return s.isEmpty ? nil : s.joined(separator: "/") + ".http"
+    }
+
+    /// The tree key of an operation's group: its request file without `.http` is not enough
+    /// (`device.http` and the folder `device/` can both exist), so the file keeps its extension.
+    public static func key(of path: String) -> String { file(of: path) ?? "" }
+}
+
 // MARK: - The tree
 
 /// A row of the one sidebar tree.
@@ -451,7 +480,8 @@ public enum RequestTreeItem: Hashable, Sendable {
     case spec(String)
     case file(String)
     case request(file: String, index: Int)
-    /// Unused operations of a spec under one tag.
+    /// Unused operations of a spec under one path group: a folder (`access-srv`) or a request
+    /// file (`access-srv/device.http`) of `OperationGroup`, relative to the spec's folder.
     case tag(specID: String, tag: String)
     /// An unused operation (greyed).
     case operation(specID: String, operationID: String)
@@ -469,8 +499,8 @@ public enum RequestTreeItem: Hashable, Sendable {
 }
 
 public struct RequestTreeOptions: Hashable, Sendable {
-    /// Unused operations of the specs, greyed, grouped by tag (default: hidden, counted; a spec
-    /// that no request uses yet shows them anyway).
+    /// Unused operations of the specs, greyed, grouped by path (`OperationGroup`; default: hidden,
+    /// counted; a spec that no request uses yet shows them anyway).
     public var showUnused = false
     /// Only requests with drift (removed operation, undocumented), and their files and folders.
     public var onlyDrift = false
@@ -537,15 +567,38 @@ public enum RequestTree {
             return specs.flatMap { spec -> [OutlineNode<RequestTreeItem>] in
                 let unused = Set(linker.unusedOperations(of: spec.id, links: links).map(\.id))
                 guard !unused.isEmpty, let ops = spec.operations, options.showUnused || unused.count == ops.count else { return [] }
-                let doc = OpenAPIDocument(openAPIVersion: "3", title: "", version: "", operations: ops.filter { unused.contains($0.id) })
-                return doc.operationsByTag.map { group in
-                    OutlineNode(id: RequestTreeItem.tag(specID: spec.id, tag: group.tag).rowID, payload: .tag(specID: spec.id, tag: group.tag),
-                                children: group.operations.map {
-                                    OutlineNode(id: RequestTreeItem.operation(specID: spec.id, operationID: $0.id).rowID,
-                                                payload: .operation(specID: spec.id, operationID: $0.id))
-                                })
-                }
+                return pathNodes(spec: spec.id, operations: ops.filter { unused.contains($0.id) })
             }
+        }
+
+        // Operations by path: folders, then request files, then operations without a group.
+        func pathNodes(spec: String, operations: [OpenAPIOperation], under prefix: [String] = []) -> [OutlineNode<RequestTreeItem>] {
+            func node(_ group: String, _ ops: [OpenAPIOperation]) -> OutlineNode<RequestTreeItem> {
+                OutlineNode(id: RequestTreeItem.tag(specID: spec, tag: group).rowID, payload: .tag(specID: spec, tag: group),
+                            children: ops.map {
+                                OutlineNode(id: RequestTreeItem.operation(specID: spec, operationID: $0.id).rowID,
+                                            payload: .operation(specID: spec, operationID: $0.id))
+                            })
+            }
+            var files: [String: [OpenAPIOperation]] = [:], folders: [String: [OpenAPIOperation]] = [:], loose: [OpenAPIOperation] = []
+            for op in operations {
+                let s = OperationGroup.segments(of: op.path)
+                guard s.count > prefix.count else { loose.append(op); continue }
+                let next = s[prefix.count]
+                if s.count == prefix.count + 1 { files[next, default: []].append(op) } else { folders[next, default: []].append(op) }
+            }
+            let sorted = { (keys: Dictionary<String, [OpenAPIOperation]>.Keys) in keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+            let folderNodes = sorted(folders.keys).map { name -> OutlineNode<RequestTreeItem> in
+                let path = prefix + [name]
+                let group = path.joined(separator: "/")
+                return OutlineNode(id: RequestTreeItem.tag(specID: spec, tag: group).rowID, payload: .tag(specID: spec, tag: group),
+                                   children: pathNodes(spec: spec, operations: folders[name]!, under: path), isExpandable: true)
+            }
+            let fileNodes = sorted(files.keys).map { node((prefix + [$0]).joined(separator: "/") + ".http", files[$0]!) }
+            let looseNodes = prefix.isEmpty ? loose.map {
+                OutlineNode(id: RequestTreeItem.operation(specID: spec, operationID: $0.id).rowID, payload: RequestTreeItem.operation(specID: spec, operationID: $0.id))
+            } : []
+            return compacted(folderNodes) + fileNodes + looseNodes
         }
 
         func children(of folder: String) -> [OutlineNode<RequestTreeItem>] {
@@ -557,8 +610,9 @@ public enum RequestTree {
                     if kids.isEmpty, narrowed || !hasSpec { return nil }
                     return OutlineNode(id: RequestTreeItem.folder(sub).rowID, payload: .folder(sub), children: kids, isExpandable: true)
                 }
+            let compactSubfolders = compacted(subfolders) { sub in !linker.specs.contains { $0.folder == sub } }
             // The opened folder's specs hold their own unused operations (below).
-            return subfolders + fileNodes(in: folder) + (folder.isEmpty ? [] : unusedNodes(in: folder))
+            return compactSubfolders + fileNodes(in: folder) + (folder.isEmpty ? [] : unusedNodes(in: folder))
         }
 
         // A spec of the opened folder has no folder row to collapse: its row is the node, its
@@ -567,6 +621,58 @@ public enum RequestTree {
             OutlineNode(id: RequestTreeItem.spec($0.id).rowID, payload: .spec($0.id), children: unusedNodes(of: [$0]))
         }
         return rootSpecs + children(of: "")
+    }
+
+    /// Compact folders (VS Code): a folder (or a path group of folders) without requests of its
+    /// own and with exactly one subfolder is shown merged with it, `a / b / c`, so one click opens
+    /// the level that has requests. A folder with requests, a spec, or two subfolders ends the
+    /// chain. Only the display: the folders on disk stay as they are.
+    static func compacted(_ nodes: [OutlineNode<RequestTreeItem>],
+                          canMerge: (String) -> Bool = { _ in true }) -> [OutlineNode<RequestTreeItem>] {
+        nodes.map { node in
+            var node = node
+            while node.children.count == 1, let child = node.children.first, mergeable(node, child, canMerge) {
+                node = child
+            }
+            return node
+        }
+    }
+
+    private static func mergeable(_ parent: OutlineNode<RequestTreeItem>, _ child: OutlineNode<RequestTreeItem>,
+                                  _ canMerge: (String) -> Bool) -> Bool {
+        switch (parent.payload, child.payload) {
+        case (.folder(let p), .folder): canMerge(p)
+        case (.tag(_, let p), .tag(_, let c)): !p.hasSuffix(".http") && !c.hasSuffix(".http")
+        default: false
+        }
+    }
+
+    /// Row titles of folders and path groups: the path below the parent row, `a / b / c` for a
+    /// compacted chain (`.http` dropped from request-file groups).
+    public static func titles(_ nodes: [OutlineNode<RequestTreeItem>]) -> [SidebarRowID: String] {
+        var out: [SidebarRowID: String] = [:]
+        func walk(_ nodes: [OutlineNode<RequestTreeItem>], folderBase: String, groupBase: String) {
+            for n in nodes {
+                switch n.payload {
+                case .folder(let f):
+                    out[n.id] = title(f, below: folderBase)
+                    walk(n.children, folderBase: f, groupBase: "")
+                case .tag(_, let g):
+                    let path = g.hasSuffix(".http") ? String(g.dropLast(5)) : g
+                    out[n.id] = title(path, below: groupBase)
+                    walk(n.children, folderBase: folderBase, groupBase: path)
+                default:
+                    walk(n.children, folderBase: folderBase, groupBase: groupBase)
+                }
+            }
+        }
+        walk(nodes, folderBase: "", groupBase: "")
+        return out
+    }
+
+    static func title(_ path: String, below base: String) -> String {
+        let rest = !base.isEmpty && path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path
+        return rest.split(separator: "/").joined(separator: " / ")
     }
 
     /// Visible rows; with a filter or "only drift" everything is expanded.

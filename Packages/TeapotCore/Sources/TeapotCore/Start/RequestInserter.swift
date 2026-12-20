@@ -7,6 +7,9 @@ public struct RequestDraft: Hashable, Sendable {
     public var name: String
     /// An OpenAPI tag the request belongs to (written as a comment).
     public var tag: String?
+    /// `# @name` when the title (`### …`) is not a usable name: an operationId for a summary
+    /// that several operations share, so `run #…` can tell them apart.
+    public var id: String?
     public var headers: [HTTPHeader]
     /// nil = the skeleton for the method (JSON object, GraphQL query); "" = no body.
     public var body: String?
@@ -62,7 +65,9 @@ public enum RequestInserter {
         let method = draft.method.trimmingCharacters(in: .whitespaces).uppercased()
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
         var lines = [name.isEmpty ? "###" : "### " + name]
-        if !name.isEmpty, name.range(of: #"^[A-Za-z_][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil {
+        if let id = draft.id?.trimmingCharacters(in: .whitespaces), !id.isEmpty, id != name {
+            lines.append("# @name " + id)
+        } else if !name.isEmpty, name.range(of: #"^[A-Za-z_][A-Za-z0-9_-]*$"#, options: .regularExpression) != nil {
             lines.append("# @name " + name)
         }
         if let tag = draft.tag, !tag.isEmpty { lines.append("# Tag: " + tag) }

@@ -272,12 +272,16 @@ struct SpecTreeTests {
         #expect(OpenAPIServer.suggestions([]).isEmpty)
     }
 
-    @Test func aSpecNoRequestUsesShowsItsOperationsByTag() {
+    @Test func aSpecNoRequestUsesShowsItsOperationsByPath() {
         let linker = SpecLinker(specs: [FolderSpec(id: "new", folder: "auth", operations: Self.fleetOps)])
         let nodes = RequestTree.build(files: Self.files, linker: linker, links: linker.links(for: Self.files.flatMap(\.requests)))
         let auth = try? #require(nodes.first { $0.payload == .folder("auth") })
-        #expect(auth?.children.map(\.payload) == [.tag(specID: "new", tag: "kettles"), .tag(specID: "new", tag: "firmware")])
-        // Collapsed to the tags until one is opened.
+        // A folder per static path segment, a request file per path group (`/kettles`, `/kettles/{id}`).
+        #expect(auth?.children.map(\.payload) == [.tag(specID: "new", tag: "kettles"), .tag(specID: "new", tag: "firmware.http"),
+                                                  .tag(specID: "new", tag: "kettles.http")])
+        #expect(auth?.children[0].children.map(\.payload) == [.tag(specID: "new", tag: "kettles/boil.http")])
+        #expect(auth?.children[2].children.count == 2)
+        // Collapsed to the groups until one is opened.
         let rows = RequestTree.rows(nodes, options: .init()) { $0 == .folder("auth") }
         #expect(!rows.contains { if case .operation = $0.payload { true } else { false } })
         // Once a request uses one operation, the others are counted, not listed (Show Unused Operations lists them).
@@ -303,21 +307,24 @@ struct SpecTreeTests {
         let hidden = RequestTree.build(files: Self.files, linker: linker, links: links)
         // "root" is used by no request: its operations show anyway, by tag, under its own row (one
         // node to collapse the whole API).
-        #expect(hidden.map(\.payload) == [.spec("root"), .folder("a"), .folder("Kettle Fleet"), .file("mock.http")])
-        #expect(hidden[0].isExpandable && hidden[0].children.map(\.payload) == [.tag(specID: "root", tag: "teas")])
+        // `a` holds only `a/b`: one compacted row.
+        #expect(hidden.map(\.payload) == [.spec("root"), .folder("a/b"), .folder("Kettle Fleet"), .file("mock.http")])
+        #expect(hidden[0].isExpandable && hidden[0].children.map(\.payload) == [.tag(specID: "root", tag: "teas.http")])
         let collapsed = RequestTree.rows(hidden, options: .init()) { _ in false }
         #expect(!collapsed.contains { if case .tag = $0.payload { true } else { false } })
         let open = RequestTree.rows(hidden, options: .init()) { $0 == .spec("root") }
-        #expect(open[1].payload == .tag(specID: "root", tag: "teas") && open[1].depth == 1)
+        #expect(open[1].payload == .tag(specID: "root", tag: "teas.http") && open[1].depth == 1)
         #expect(hidden[2].children.map(\.payload) == [.file("Kettle Fleet/fleet.http")])
-        #expect(hidden[1].children.map(\.payload) == [.folder("a/b")])
+        #expect(hidden[1].children.map(\.payload) == [.file("a/b/deep.http")])
+        #expect(RequestTree.titles(hidden)[hidden[1].id] == "a / b")
 
         let shown = RequestTree.build(files: Self.files, linker: linker, links: links, options: .init(showUnused: true))
         let fleet = shown[2].children
-        #expect(fleet.map(\.payload) == [.file("Kettle Fleet/fleet.http"), .tag(specID: "fleet", tag: "kettles"), .tag(specID: "fleet", tag: "firmware")])
-        #expect(fleet[1].children.map(\.payload) == [.operation(specID: "fleet", operationID: "GET /kettles/{id}"),
-                                                     .operation(specID: "fleet", operationID: "POST /kettles/{id}/boil")])
-        #expect(shown[0].children.map(\.payload) == [.tag(specID: "root", tag: "teas")])
+        #expect(fleet.map(\.payload) == [.file("Kettle Fleet/fleet.http"), .tag(specID: "fleet", tag: "kettles"),
+                                         .tag(specID: "fleet", tag: "firmware.http"), .tag(specID: "fleet", tag: "kettles.http")])
+        #expect(fleet[1].children[0].children.map(\.payload) == [.operation(specID: "fleet", operationID: "POST /kettles/{id}/boil")])
+        #expect(fleet[3].children.map(\.payload) == [.operation(specID: "fleet", operationID: "GET /kettles/{id}")])
+        #expect(shown[0].children.map(\.payload) == [.tag(specID: "root", tag: "teas.http")])
         let ids = Outline.allIDs(shown)
         #expect(Set(ids).count == ids.count)
 
@@ -350,7 +357,7 @@ struct SpecTreeTests {
             if case .folder("Kettle Fleet") = item { return true }
             return false
         }
-        #expect(rows.map(\.payload) == [.folder("a"), .folder("Kettle Fleet"), .file("Kettle Fleet/fleet.http"), .file("mock.http")])
+        #expect(rows.map(\.payload) == [.folder("a/b"), .folder("Kettle Fleet"), .file("Kettle Fleet/fleet.http"), .file("mock.http")])
         #expect(rows[2].depth == 1)
     }
 
@@ -505,5 +512,63 @@ struct SpecCheckTests {
     @Test func noCompletionOutsideASpecRequest() throws {
         #expect(try Self.complete("GET https://httpbin.example/anything\nX-") == nil)
         #expect(try Self.complete("# a comment") == nil)
+    }
+
+    // MARK: Path groups and compact folders
+
+    @Test func operationGroupsFollowStaticPathSegments() {
+        #expect(OperationGroup.file(of: "/access-srv/device/{id}") == "access-srv/device.http")
+        #expect(OperationGroup.file(of: "/access-srv/device") == "access-srv/device.http")
+        #expect(OperationGroup.file(of: "/access-srv/device/register") == "access-srv/device/register.http")
+        #expect(OperationGroup.file(of: "/users/{id}/orders/{orderId}") == "users/orders.http")
+        #expect(OperationGroup.file(of: "/{tenant}") == nil)
+        #expect(OperationGroup.file(of: "/") == nil)
+        #expect(OperationGroup.file(of: "/a:b/c?x=1") == "a-b/c.http")
+    }
+
+    @Test func pathGroupsNestAndCompact() {
+        let ops = [SpecTreeTests.op("POST", "/access-srv/device/v1/register"), SpecTreeTests.op("GET", "/access-srv/device/v1/register/{id}"),
+                   SpecTreeTests.op("DELETE", "/access-srv/device/v1/{id}"),
+                   SpecTreeTests.op("GET", "/consent-srv/v2/consents"), SpecTreeTests.op("POST", "/consent-srv/v2/consents"),
+                   SpecTreeTests.op("GET", "/consent-srv/v2/purposes"), SpecTreeTests.op("GET", "/{tenant}")]
+        let linker = SpecLinker(specs: [FolderSpec(id: "api", folder: "api", operations: ops)])
+        let nodes = RequestTree.build(files: [], linker: linker, links: [:])
+        let api = nodes[0]
+        #expect(api.payload == .folder("api"))
+        // `access-srv` holds nothing but `device`: one row. `device` holds the folder `v1` and the
+        // request file `v1.http` (`/access-srv/device/v1/{id}`): the chain ends there.
+        #expect(api.children.map(\.payload) == [.tag(specID: "api", tag: "access-srv/device"), .tag(specID: "api", tag: "consent-srv/v2"),
+                                                .operation(specID: "api", operationID: "GET /{tenant}")])
+        let titles = RequestTree.titles(nodes)
+        #expect(titles[api.children[0].id] == "access-srv / device")
+        #expect(titles[api.children[1].id] == "consent-srv / v2")
+        let device = api.children[0].children
+        #expect(device.map(\.payload) == [.tag(specID: "api", tag: "access-srv/device/v1"), .tag(specID: "api", tag: "access-srv/device/v1.http")])
+        #expect(titles[device[0].id] == "v1" && titles[device[1].id] == "v1")
+        #expect(device[0].children.map(\.payload) == [.tag(specID: "api", tag: "access-srv/device/v1/register.http")])
+        #expect(titles[device[0].children[0].id] == "register")
+        #expect(device[0].children[0].children.count == 2)
+        // Two request files end the chain.
+        let consent = api.children[1].children
+        #expect(consent.map(\.payload) == [.tag(specID: "api", tag: "consent-srv/v2/consents.http"), .tag(specID: "api", tag: "consent-srv/v2/purposes.http")])
+        #expect(titles[consent[0].id] == "consents")
+        let ids = Outline.allIDs(nodes)
+        #expect(Set(ids).count == ids.count)
+    }
+
+    @Test func foldersWithASpecOrRequestsEndACompactChain() {
+        let files = [RequestTree.File(path: "x/y/z/a.http", requests: [SpecTreeTests.r("x/y/z/a.http", 0, "GET", "https://x")]),
+                     RequestTree.File(path: "p/q.http", requests: [SpecTreeTests.r("p/q.http", 0, "GET", "https://x")]),
+                     RequestTree.File(path: "p/r/s.http", requests: [SpecTreeTests.r("p/r/s.http", 0, "GET", "https://x")])]
+        let linker = SpecLinker(specs: [FolderSpec(id: "s", folder: "x/y", operations: [])])
+        let nodes = RequestTree.build(files: files, linker: linker, links: [:])
+        // `x` holds only `x/y`, which has a spec: `x / y`, then `z` below it.
+        #expect(nodes.map(\.payload) == [.folder("p"), .folder("x/y")])
+        let titles = RequestTree.titles(nodes)
+        #expect(titles[nodes[1].id] == "x / y")
+        #expect(nodes[1].children.map(\.payload) == [.folder("x/y/z")])
+        #expect(titles[nodes[1].children[0].id] == "z")
+        // `p` has a request file: not merged.
+        #expect(nodes[0].children.map(\.payload) == [.folder("p/r"), .file("p/q.http")])
     }
 }
