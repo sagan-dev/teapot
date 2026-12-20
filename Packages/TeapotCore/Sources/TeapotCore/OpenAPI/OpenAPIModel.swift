@@ -92,6 +92,18 @@ public struct OpenAPIServer: Hashable, Sendable {
         while s.hasSuffix("/") { s.removeLast() }
         return s
     }
+
+    /// Base URLs to offer for a variable such as `{{baseUrl}}`: every absolute server, once per
+    /// value of its enum variables (the others at their defaults). Relative servers are left out.
+    public static func suggestions(_ servers: [OpenAPIServer], limit: Int = 8) -> [String] {
+        var out: [String] = []
+        for server in servers {
+            var urls = [server.resolvedURL()]
+            for v in server.variables { urls += v.enumValues.map { server.resolvedURL([v.name: $0]) } }
+            for url in urls where url.contains("://") && !out.contains(url) { out.append(url) }
+        }
+        return Array(out.prefix(limit))
+    }
 }
 
 public enum HTTPMethodName {

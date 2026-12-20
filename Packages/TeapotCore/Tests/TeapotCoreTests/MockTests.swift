@@ -413,7 +413,10 @@ struct MockSampleTests {
 
         let teas = router.respond(to: MockRequest(method: "GET", target: "/teas"))
         #expect(teas.response.status == 200)
-        #expect(try SpecValue.parseJSON(teas.response.bodyText).array?.count == 3)
+        #expect(try SpecValue.parseJSON(teas.response.bodyText)["items"]?.array?.count == 3)
+        // The inline answer is what the spec describes, so the sample shows no spec issue.
+        let listTeas = try #require(spec.operation(id: "GET /teas"))
+        #expect(SpecCheck.response(status: 200, contentType: teas.response.contentType, body: teas.response.bodyText, operation: listTeas).isEmpty)
         #expect(router.respond(to: MockRequest(method: "POST", target: "/coffee")).response.status == 418)
         let page = router.respond(to: MockRequest(method: "GET", target: "/teapot.html"))
         #expect(page.response.contentType == "text/html; charset=utf-8")

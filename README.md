@@ -1421,8 +1421,8 @@ file keeps its layout.
 - **Requests link to operations by method and path**, with no new syntax. A linked request
   gets spec completion, a check before sending and of the response, a Docs panel and the
   spec's auth profiles and mock.
-- **Drift**: ⚠ on a request whose operation was removed from the spec, *undocumented* on a
-  request to the spec's API that the spec does not describe (Add to Spec…).
+- **Drift**: ⚠ on a request whose operation was removed from the spec, a question mark
+  (*undocumented*) on a request to the spec's API that the spec does not describe (Add to Spec…).
 - **Unused operations**, greyed and grouped by tag (filter menu: Show Unused Operations, Show
   Only Drift). *Add to File…* writes one into a `.http` file, with a preview first.
 - TeapotCore: `SpecLinker`, `SpecAttachment`, `SpecSnapshotStore`, `RequestTree`, `SpecCheck`,

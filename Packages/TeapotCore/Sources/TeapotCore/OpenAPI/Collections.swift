@@ -21,6 +21,64 @@ public struct CollectionsConfig: Codable, Hashable, Sendable {
         }
 
         public var key: String { path ?? url ?? "" }
+
+        /// Where the spec comes from, normalized: two entries with the same source are one spec
+        /// (`HTTPS://Host:443/a.json#x` = `https://host/a.json`, `./specs//a.yaml` = `specs/a.yaml`).
+        public var source: String {
+            if let path { return "file:" + Self.normalize(path: path) }
+            return "url:" + Self.normalize(url: url ?? "")
+        }
+
+        public static func normalize(path: String) -> String {
+            var parts: [Substring] = []
+            for p in path.split(separator: "/") where p != "." {
+                if p == "..", let last = parts.last, last != ".." { parts.removeLast() } else { parts.append(p) }
+            }
+            return (path.hasPrefix("/") ? "/" : "") + parts.joined(separator: "/")
+        }
+
+        public static func normalize(url: String) -> String {
+            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard var c = URLComponents(string: trimmed) else { return trimmed }
+            c.scheme = c.scheme?.lowercased()
+            c.host = c.host?.lowercased()
+            if (c.scheme == "https" && c.port == 443) || (c.scheme == "http" && c.port == 80) { c.port = nil }
+            c.fragment = nil
+            if c.path.count > 1, c.path.hasSuffix("/") { c.path.removeLast() }
+            return c.string ?? trimmed
+        }
+    }
+
+    /// Adds a spec once: an entry with the same source (`Entry.source`) is reused (shown again
+    /// when it was hidden) instead of listed twice. `folder` attaches it. Returns the key in use.
+    @discardableResult
+    public mutating func add(_ entry: Entry, attachTo folder: String? = nil) -> String {
+        let key: String
+        if let i = collections.firstIndex(where: { $0.source == entry.source }) {
+            collections[i].hidden = nil
+            key = collections[i].key
+        } else {
+            collections.append(entry)
+            key = entry.key
+        }
+        if let folder { settings[key, default: Settings()].folder = folder }
+        return key
+    }
+
+    /// A file written before specs were added once may list a spec twice: the first entry stays.
+    mutating func removeDuplicates() {
+        var seen: [String: Int] = [:]
+        var kept: [Entry] = []
+        for entry in collections {
+            if let i = seen[entry.source] {
+                if entry.hidden != true { kept[i].hidden = nil }
+                if settings[kept[i].key] == nil, let s = settings[entry.key] { settings[kept[i].key] = s }
+            } else {
+                seen[entry.source] = kept.count
+                kept.append(entry)
+            }
+        }
+        collections = kept
     }
 
     /// Per collection (keyed by `Entry.key` or the discovered relative path).
@@ -76,6 +134,7 @@ public struct CollectionsConfig: Codable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         collections = try c.decodeIfPresent([Entry].self, forKey: .collections) ?? []
         settings = try c.decodeIfPresent([String: Settings].self, forKey: .settings) ?? [:]
+        removeDuplicates()
     }
 
     public static func load(from folder: URL) throws -> CollectionsConfig {

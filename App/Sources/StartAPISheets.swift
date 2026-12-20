@@ -44,7 +44,7 @@ struct NewAPISheet: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Create", action: create)
                     .keyboardShortcut(.defaultAction)
-                    .disabled((try? plan.get()) == nil)
+                    .disabled((try? plan.get()) == nil || model.isCreating)
             }
         }
     }
@@ -309,8 +309,10 @@ struct FindOpenAPISheet: View {
                     } else {
                         HStack {
                             Button("Attach by URL") { model.addByURL(spec) }
+                                .disabled(model.isRunning)
                                 .help("Kept as a URL, fetched again when the folder opens and with Refresh")
                             Button("Save to Folder") { model.download(spec) }
+                                .disabled(model.isRunning)
                                 .help("Saved as \(spec.suggestedFileName) in \(FolderLabel.text(model.folder)), committed with your requests")
                         }
                         .controlSize(.small)

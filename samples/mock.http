@@ -12,16 +12,16 @@
 # | Content-Type: application/json
 # | Cache-Control: max-age=60
 # |
-# | [
-# |   {"id": 1, "name": "Sencha", "origin": "Shizuoka", "inStock": true},
-# |   {"id": 2, "name": "Darjeeling", "origin": "West Bengal", "inStock": true},
-# |   {"id": 3, "name": "Gyokuro", "origin": "Uji", "inStock": false}
-# | ]
+# | {"items": [
+# |   {"id": "3f2a1c4e-0b1d-4e6a-9c2f-5a7b8c9d0e11", "name": "Sencha", "category": "green", "origin": "Shizuoka", "inStock": true},
+# |   {"id": "8b4e2d6f-1c3a-4f7b-8d9e-0a1b2c3d4e22", "name": "Darjeeling", "category": "black", "origin": "West Bengal", "inStock": true},
+# |   {"id": "c5d6e7f8-2a3b-4c4d-9e5f-6a7b8c9d0e33", "name": "Gyokuro", "category": "green", "origin": "Uji", "inStock": false}
+# | ], "nextCursor": null}
 GET {{mockHost}}/teas
 Accept: application/json
 
 > {%
-    client.test("three teas", () => client.assert(response.body.length === 3));
+    client.test("three teas", () => client.assert(response.body.items.length === 3));
     client.test("served by the mock", () => client.assert(response.headers.valueOf("X-Teapot-Mock") === "1"));
 %}
 

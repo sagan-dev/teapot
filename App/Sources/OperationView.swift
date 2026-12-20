@@ -144,19 +144,29 @@ private struct OperationRequestBar: View {
     @Environment(Workspace.self) private var workspace
     let session: OperationSession
     @State private var showServers = false
+    @State private var urlVariables: [String] = []
 
     var body: some View {
         let request = session.generated(in: workspace)
+        let unresolved = Set(VariableResolver.variableNames(in: request.url).filter { !$0.hasPrefix("$") && workspace.resolver.lookup($0) == nil })
+        let servers = session.operation.servers.isEmpty ? session.document.servers : session.operation.servers
         HStack(spacing: 10) {
             HStack(spacing: 8) {
                 MethodBadge(method: session.operation.method)
-                Text(Self.highlighted(request.url))
+                Text(URLVariables.highlighted(request.url, unresolved: unresolved))
                     .font(.system(size: 12.5, design: .monospaced))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .textSelection(.enabled)
                     .help(workspace.resolver.resolve(request.url).text)
+                    .onTapGesture { urlVariables = URLVariables.names(in: request.url, unresolved: unresolved) }
+                    .popover(isPresented: Binding(get: { !urlVariables.isEmpty }, set: { if !$0 { urlVariables = [] } })) {
+                        VariablePopover(names: urlVariables, name: urlVariables.first ?? "", close: { urlVariables = [] },
+                                        suggestions: { workspace.serverSuggestions(for: $0, url: request.url, servers: servers) })
+                            .adaptivePopoverPresentation(large: true)
+                    }
                 Spacer(minLength: 0)
+                URLVariablesButton(url: request.url, unresolved: unresolved, presented: $urlVariables)
                 Button {
                     showServers.toggle()
                 } label: {
@@ -211,20 +221,6 @@ private struct OperationRequestBar: View {
                   let u = URL(string: url), let e = try? await OAuthClient().discover(u).authorizationEndpoint else { continue }
             workspace.discoveredAuthEndpoints[url] = e
         }
-    }
-
-    static func highlighted(_ url: String) -> AttributedString {
-        var out = AttributedString()
-        var rest = url[...]
-        while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
-            out += AttributedString(String(rest[..<open.lowerBound]))
-            var v = AttributedString(String(rest[open.lowerBound..<close.upperBound]))
-            v.foregroundColor = Color(nsColor: Theme.variable)
-            out += v
-            rest = rest[close.upperBound...]
-        }
-        out += AttributedString(String(rest))
-        return out
     }
 }
 

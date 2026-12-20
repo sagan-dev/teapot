@@ -168,24 +168,24 @@ extension Workspace {
             collectionsConfig = CollectionsConfig()
             collectionsError = "\(CollectionsConfig.directoryName)/\(CollectionsConfig.fileName): \(error.localizedDescription)"
         }
-        let hidden = Set(collectionsConfig.collections.filter { $0.hidden == true }.map(\.key))
+        let hidden = Set(collectionsConfig.collections.filter { $0.hidden == true }.map(\.source))
         var list: [APICollection] = []
         var seen = Set<String>()
         for entry in collectionsConfig.collections where entry.hidden != true {
             if let path = entry.path {
                 let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : folderURL.appendingPathComponent(path)
                 list.append(APICollection(id: path, source: .file(url), isExplicit: true, nameOverride: entry.name))
-                seen.insert(path)
+                seen.insert(entry.source)
             } else if let s = entry.url, let url = URL(string: s) {
                 let c = APICollection(id: s, source: .remote(url), isExplicit: true, nameOverride: entry.name)
                 c.cache = SpecCache(directory: folderURL.appendingPathComponent(CollectionsConfig.directoryName + "/cache", isDirectory: true))
                 list.append(c)
-                seen.insert(s)
             }
         }
         for url in Self.scanSpecs(folderURL) {
             let rel = FolderPath.display(url, in: folderURL)
-            guard !seen.contains(rel), !hidden.contains(rel) else { continue }
+            let source = CollectionsConfig.Entry(path: rel).source
+            guard !seen.contains(source), !hidden.contains(source) else { continue }
             list.append(APICollection(id: rel, source: .file(url), isExplicit: false))
         }
         // Keep loaded collections (document, cache state) that are still listed the same way, so
@@ -298,29 +298,36 @@ extension Workspace {
             }
             relative = "\(CollectionsConfig.directoryName)/specs/\(url.lastPathComponent)"
         }
-        collectionsConfig.collections.removeAll { $0.path == relative }
-        collectionsConfig.collections.append(.init(path: relative))
-        if let folder { collectionsConfig.settings[relative, default: .init()].folder = folder }
-        saveCollectionsConfig()
-        reloadCollections()
-        expandedCollections.insert(relative)
-        revealFolder(folder)
+        addSpec(.init(path: relative), attachTo: folder)
     }
 
     /// Adds a spec by URL, attached to `folder` (else worked out from the requests that use it).
-    func addSpecURL(_ text: String, attachTo folder: String? = nil) {
+    /// Returns true when the folder already had it (it is refreshed and selected instead).
+    @discardableResult
+    func addSpecURL(_ text: String, attachTo folder: String? = nil) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), url.scheme == "http" || url.scheme == "https" else {
             collectionsError = "Enter an http(s) URL of an OpenAPI document."
-            return
+            return false
         }
-        collectionsConfig.collections.removeAll { $0.url == trimmed }
-        collectionsConfig.collections.append(.init(url: trimmed))
-        if let folder { collectionsConfig.settings[trimmed, default: .init()].folder = folder }
+        return addSpec(.init(url: trimmed), attachTo: folder)
+    }
+
+    /// Adds a spec once (`CollectionsConfig.add`): one already listed with the same source is
+    /// refreshed and selected instead of listed twice. Returns true when it was already there.
+    @discardableResult
+    private func addSpec(_ entry: CollectionsConfig.Entry, attachTo folder: String?) -> Bool {
+        let existing = collection(id: collectionsConfig.collections.first { $0.source == entry.source }?.key ?? entry.key)
+        let key = collectionsConfig.add(entry, attachTo: folder)
         saveCollectionsConfig()
         reloadCollections()
-        expandedCollections.insert(trimmed)
+        expandedCollections.insert(key)
         revealFolder(folder)
+        guard let existing, existing === collection(id: key) else { return false }
+        refreshCollection(existing)
+        let attached = specFolder(existing)
+        select(attached.isEmpty ? .collection(key) : .folder(attached))
+        return true
     }
 
     func revealFolder(_ folder: String?) {
@@ -339,8 +346,12 @@ extension Workspace {
     }
 
     /// Specs removed from the sidebar (`hidden` in `.teapot/collections.json`).
+    /// Only files still in the folder count (a hidden file deleted since has nothing to show).
     var hiddenCollectionPaths: [String] {
-        collectionsConfig.collections.filter { $0.hidden == true }.map(\.key)
+        guard let folderURL else { return [] }
+        return collectionsConfig.collections.filter { $0.hidden == true }.map(\.key).filter {
+            FileManager.default.fileExists(atPath: $0.hasPrefix("/") ? $0 : folderURL.appendingPathComponent($0).path)
+        }
     }
 
     /// Brings every removed spec back (the sidebar's "+" menu and its empty state).
