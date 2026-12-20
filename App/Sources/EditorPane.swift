@@ -3,6 +3,7 @@ import TeapotCore
 
 struct EditorPane: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.openTool) private var openTool
     let file: HTTPFileDocument
 
     var body: some View {
@@ -58,7 +59,8 @@ struct EditorPane: View {
         // (a window with an open popover cannot be captured).
         .overlay(alignment: .topLeading) {
             if let name = UserDefaults.standard.string(forKey: "TeapotVariablePopover") {
-                VariablePopover(names: [name], name: name)
+                VariablePopover(names: [name], name: name,
+                                suggestions: { workspace.serverSuggestions(for: $0, url: workspace.currentRequest?.url ?? "") })
                     .background(.background, in: .rect(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.separator))
                     .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
@@ -103,8 +105,8 @@ struct EditorPane: View {
                     workspace.run(req, in: file)
                 }
             },
-            variablePopover: { [workspace] name, close in
-                AnyView(VariablePopover(names: [name], name: name, close: close).environment(workspace))
+            variablePopover: { [workspace, openTool] name, close in
+                AnyView(VariablePopover(names: [name], name: name, close: close).environment(workspace).environment(\.openTool, openTool))
             },
             variableTooltip: { [workspace] name in workspace.variableTooltip(name) },
             revealColumn: workspace.revealColumn,
@@ -238,22 +240,22 @@ private struct RequestBar: View {
                 if let request {
                     let unresolved = workspace.unresolved(in: request, file: file)
                     MethodBadge(method: request.method)
-                    Text(Self.highlighted(request.url, unresolved: Set(unresolved)))
+                    Text(URLVariables.highlighted(request.url, unresolved: Set(unresolved)))
                         .font(.system(size: 12.5, design: .monospaced))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
                         .help(resolvedPreview(request))
-                        .onTapGesture {
-                            // Any {{token}} of the URL: its popover (unresolved ones first).
-                            var seen = Set<String>()
-                            let names = VariableResolver.variableNames(in: request.url).filter { seen.insert($0).inserted }
-                            urlVariables = names.filter(unresolved.contains) + names.filter { !unresolved.contains($0) }
-                        }
+                        // Any {{token}} of the URL: its popover (unresolved ones first).
+                        .onTapGesture { urlVariables = URLVariables.names(in: request.url, unresolved: Set(unresolved)) }
                         .popover(isPresented: Binding(get: { !urlVariables.isEmpty }, set: { if !$0 { urlVariables = [] } })) {
-                            VariablePopover(names: urlVariables, name: urlVariables.first ?? "") { urlVariables = [] }
+                            let linked = workspace.linkedOperation(request, in: file)
+                            let servers = linked.map { $0.operation.servers.isEmpty ? $0.document.servers : $0.operation.servers }
+                            VariablePopover(names: urlVariables, name: urlVariables.first ?? "", close: { urlVariables = [] },
+                                            suggestions: { workspace.serverSuggestions(for: $0, url: request.url, servers: servers) })
                                 .adaptivePopoverPresentation(large: true)
                         }
+                    URLVariablesButton(url: request.url, unresolved: Set(unresolved), presented: $urlVariables)
                 } else {
                     Text("Place the cursor in a request — ⌘↩ runs it")
                         .foregroundStyle(.secondary)
@@ -292,22 +294,6 @@ private struct RequestBar: View {
     private func resolvedPreview(_ request: HTTPRequestDefinition) -> String {
         let r = workspace.resolver.resolve(request.url)
         return r.unresolved.isEmpty ? r.text : r.text + "\nUnresolved: " + r.unresolved.joined(separator: ", ")
-    }
-
-    /// `{{variables}}` in the variable colour; unresolved ones in red.
-    static func highlighted(_ url: String, unresolved: Set<String> = []) -> AttributedString {
-        var out = AttributedString()
-        var rest = url[...]
-        while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
-            out += AttributedString(String(rest[..<open.lowerBound]))
-            var v = AttributedString(String(rest[open.lowerBound..<close.upperBound]))
-            let name = rest[open.upperBound..<close.lowerBound].trimmingCharacters(in: .whitespaces)
-            v.foregroundColor = unresolved.contains(name) ? .red : Color(nsColor: Theme.variable)
-            out += v
-            rest = rest[close.upperBound...]
-        }
-        out += AttributedString(String(rest))
-        return out
     }
 }
 

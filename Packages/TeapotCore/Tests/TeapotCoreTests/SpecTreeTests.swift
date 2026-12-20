@@ -261,6 +261,17 @@ struct SpecTreeTests {
         #expect(other.saveTarget(in: folder).url.lastPathComponent == "kettle-fleet-2.openapi.json")
     }
 
+    @Test func serverSuggestionsForABaseURLVariable() {
+        let servers = [
+            OpenAPIServer(url: "https://{tenant}.cidaas.example/", variables: [.init(name: "tenant", defaultValue: "demo", enumValues: ["demo", "acme"])]),
+            OpenAPIServer(url: "/v1"),
+            OpenAPIServer(url: "https://demo.cidaas.example"),
+            OpenAPIServer(url: "http://localhost:{port}", variables: [.init(name: "port", defaultValue: "8080", enumValues: [])]),
+        ]
+        #expect(OpenAPIServer.suggestions(servers) == ["https://demo.cidaas.example", "https://acme.cidaas.example", "http://localhost:8080"])
+        #expect(OpenAPIServer.suggestions([]).isEmpty)
+    }
+
     @Test func aSpecNoRequestUsesShowsItsOperationsByTag() {
         let linker = SpecLinker(specs: [FolderSpec(id: "new", folder: "auth", operations: Self.fleetOps)])
         let nodes = RequestTree.build(files: Self.files, linker: linker, links: linker.links(for: Self.files.flatMap(\.requests)))

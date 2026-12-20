@@ -31,7 +31,7 @@ Repeat this for every TestFlight build, before uploading. It takes about 20 minu
 
 `-TeapotRegression keep` reuses the copy from the previous launch. Use it for the relaunch check.
 
-`-TeapotRegression tree` attaches the Kettle Fleet spec to its folder, starts the mock and opens a linked request with the Docs panel, for screenshots. `-TeapotTreeDemo unused|drift|addToFile|findOpenAPI` shows the other states.
+`-TeapotRegression tree` attaches the Kettle Fleet spec to its folder, starts the mock and opens a linked request with the Docs panel, for screenshots. `-TeapotTreeDemo unused|drift|addToFile|findOpenAPI|newSpec|variable` shows the other states (`newSpec`: a spec saved twice into a folder without requests, logs `attach twice ok`; `variable`: `{{baseUrl}}` not set in `local`, with `-TeapotVariablePopover baseUrl`).
 
 `-TeapotRegression open` only opens the copy on `auth.http`, for screenshots. Add `-AppleShowScrollBars Always` (or `WhenScrolling`) to try both scroller styles for this app only; the system setting is not changed.
 
