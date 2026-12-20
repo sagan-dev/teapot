@@ -55,6 +55,10 @@ public enum OAuthError: Error, Equatable, CustomStringConvertible {
     case cancelled
     case notSignedIn(String)
     case unsupported(String)
+    /// The redirect URI's port is taken by another app (never replaced by another port).
+    case portInUse(Int)
+    /// No redirect arrived at the loopback listener in time.
+    case timedOut
 
     public var description: String {
         switch self {
@@ -67,6 +71,8 @@ public enum OAuthError: Error, Equatable, CustomStringConvertible {
         case .cancelled: "Sign-in was cancelled"
         case .notSignedIn(let id): "Not signed in to \"\(id)\" (Acquire Automatically is off) — sign in from Auth Profiles"
         case .unsupported(let s): s
+        case .portInUse(let p): "Port \(p) is in use (another app is listening). Stop it or change the redirect URI in the profile."
+        case .timedOut: "Sign-in timed out: no redirect arrived"
         }
     }
 }

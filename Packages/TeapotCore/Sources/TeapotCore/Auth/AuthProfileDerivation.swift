@@ -85,7 +85,7 @@ public enum AuthProfileDerivation {
         switch scheme.kind {
         case .openIdConnect(let url):
             pairs += [("Grant Type", .string("Authorization Code")), ("Discovery URL", .string(url)),
-                      ("Redirect URL", .string(RedirectURIChoice.default(for: RedirectURIChoice.current).absoluteString))]
+                      ("Redirect URL", .string(RedirectURIChoice.standard.absoluteString))]
             var scopes = defaultScopes ?? (["openid"] + requiredScopes.filter { $0 != "openid" })
             if !scopes.contains("openid") { scopes.insert("openid", at: 0) }
             return finish(.openIDConnect(discoveryURL: url), scopes: scopes, pkce: pkceExtension ?? true)
@@ -103,7 +103,7 @@ public enum AuthProfileDerivation {
                 pairs.append(("Grant Type", .string("Authorization Code")))
                 if let a = flow.authorizationURL { pairs.append(("Auth URL", .string(a))) }
                 if let t = flow.tokenURL { pairs.append(("Token URL", .string(t))) }
-                pairs.append(("Redirect URL", .string(RedirectURIChoice.default(for: RedirectURIChoice.current).absoluteString)))
+                pairs.append(("Redirect URL", .string(RedirectURIChoice.standard.absoluteString)))
                 // Public clients use PKCE unless the spec says otherwise.
                 return finish(.oauth2(grant: "Authorization Code"), scopes: scopes, pkce: pkceExtension ?? true)
             case "clientCredentials":

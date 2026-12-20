@@ -141,7 +141,7 @@ struct SpecDocsPanel: View {
                     Text([linked.collection.name, op.operationId, op.tags.first.map { "#" + $0 }].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
                     if let d = op.description {
-                        Text(d).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(SpecMarkdown.text(d)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
                 if !issues.isEmpty {
@@ -175,7 +175,7 @@ struct SpecDocsPanel: View {
                                 Text(r.status).font(.system(size: 11, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(Int(r.status).map { Theme.statusColor($0) } ?? .secondary)
                                     .frame(width: 34, alignment: .leading)
-                                Text(r.description ?? r.content.map(\.contentType).joined(separator: ", "))
+                                Text(r.description.map(SpecMarkdown.text) ?? AttributedString(r.content.map(\.contentType).joined(separator: ", ")))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -203,7 +203,7 @@ struct SpecDocsPanel: View {
                 Text([location, type].compactMap { $0 }.joined(separator: " · ")).font(.caption2).foregroundStyle(.tertiary)
             }
             if let description {
-                Text(description).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                Text(SpecMarkdown.text(description)).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
         }
     }

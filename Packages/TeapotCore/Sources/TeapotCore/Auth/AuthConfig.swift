@@ -13,7 +13,7 @@ import Foundation
 ///         "Token URL": "https://id.teapot.example/token",
 ///         "Client ID": "teapot-cli",
 ///         "Scope": "openid profile",
-///         "Redirect URL": "http://127.0.0.1:41800/callback",
+///         "Redirect URL": "http://localhost:3000",
 ///         "PKCE": true
 ///       } } } }
 /// ```
@@ -89,9 +89,9 @@ public struct AuthConfig: Hashable, Sendable, Identifiable {
     /// Problems found while reading the config (shown in the Auth profiles UI).
     public var issues: [String] = []
 
-    /// Default when no `Redirect URL` is configured: a loopback listener (RFC 8252 §7.3).
-    /// Without a Redirect URL: the Mac listens on a fixed loopback port (older profiles were
-    /// registered with it); iOS cannot receive loopback redirects, so it uses the app's scheme.
+    /// Migration: a profile without a `Redirect URL` keeps what it used before redirect URIs
+    /// became a profile field (the Mac listened on 127.0.0.1:41800, iOS used the app's scheme).
+    /// New profiles are written with an explicit `RedirectURIChoice.standard`.
     #if os(iOS)
     public static let defaultRedirectURL = RedirectURIChoice.customScheme
     #else

@@ -267,7 +267,7 @@ public enum NewAPIGenerator {
             if hasSecret { pairs.append(("Client Secret", .string("{{\(secretVar)}}"))) }
             if !o.scope.trimmingCharacters(in: .whitespaces).isEmpty { pairs.append(("Scope", .string(o.scope.trimmingCharacters(in: .whitespaces)))) }
             if o.grant == .authorizationCode {
-                pairs.append(("Redirect URL", .string(AuthConfig.defaultRedirectURL.absoluteString)))
+                pairs.append(("Redirect URL", .string(RedirectURIChoice.standard.absoluteString)))
                 pairs.append(("PKCE", .bool(true)))
             }
             for env in envNames {

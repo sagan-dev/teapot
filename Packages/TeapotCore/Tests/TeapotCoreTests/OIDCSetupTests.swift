@@ -36,16 +36,13 @@ import Testing
         #expect(KeycloakPreset.issuer(baseURL: "https://id.kettle.example", realm: "a/b") == nil)
     }
 
-    @Test func redirectSelectionPerPlatform() {
-        #expect(RedirectURIChoice.default(for: .macOS).absoluteString == "http://127.0.0.1/callback")
-        #expect(RedirectURIChoice.default(for: .iOS).absoluteString == "dev.sagan.teapot:/oauth/callback")
+    @Test func redirectSelection() {
+        #expect(RedirectURIChoice.standard.absoluteString == "http://localhost:3000")
         let loopback = URL(string: "http://127.0.0.1/callback")!
-        #expect(RedirectURIChoice.kind(of: loopback, on: .macOS) == .loopback(port: nil))
-        #expect(RedirectURIChoice.kind(of: URL(string: "http://127.0.0.1:41800/callback")!, on: .macOS) == .loopback(port: 41800))
-        if case .unsupported = RedirectURIChoice.kind(of: loopback, on: .iOS) {} else { Issue.record("loopback must be refused on iOS") }
-        if case .unsupported = RedirectURIChoice.kind(of: URL(string: "http://localhost:8080/cb")!, on: .macOS) {} else { Issue.record("localhost must be refused") }
-        #expect(RedirectURIChoice.kind(of: RedirectURIChoice.customScheme, on: .macOS) == .customScheme("dev.sagan.teapot"))
-        #expect(RedirectURIChoice.kind(of: RedirectURIChoice.customScheme, on: .iOS) == .customScheme("dev.sagan.teapot"))
+        #expect(RedirectURIChoice.kind(of: loopback) == .loopback(port: nil))
+        #expect(RedirectURIChoice.kind(of: URL(string: "http://127.0.0.1:41800/callback")!) == .loopback(port: 41800))
+        #expect(RedirectURIChoice.kind(of: URL(string: "http://localhost:8080/cb")!) == .loopback(port: 8080))
+        #expect(RedirectURIChoice.kind(of: RedirectURIChoice.customScheme) == .customScheme("dev.sagan.teapot"))
         #expect(RedirectURIChoice.withPort(loopback, port: 53122).absoluteString == "http://127.0.0.1:53122/callback")
     }
 

@@ -45,7 +45,8 @@ spec file watching, persisting form state.
 - Keychain-backed secrets (`{"keychain": true}` references in the private env, optional
   iCloud Keychain), *Move to Keychain* migration, masking in console / history / cURL.
 - JetBrains `Security.Auth` profiles and `$auth.token` / `$auth.idToken`: Authorization
-  Code + PKCE (`ASWebAuthenticationSession`, loopback or custom-scheme redirect), Client
+  Code + PKCE (`ASWebAuthenticationSession`; the profile's exact redirect URI, default
+  `http://localhost:3000`, received by an `NWListener` on every platform, or the app's scheme), Client
   Credentials, Password, Device Authorization, refresh, OIDC discovery, Keychain token
   cache; Auth Profiles window; OpenAPI `oauth2` / `openIdConnect` → auth profile.
 - JWT inspector: decode, time claims, HS/RS/PS/ES signature checks with PEM / JWK / JWKS
@@ -128,7 +129,8 @@ above the opened folder.
    apps) kept with bookmarks; `UITextView` editor with the shared highlighter; editor, Send,
    response tabs, environments, Data tab; tools as sheets; menu bar keyboard shortcuts.
    No Source Control on iPad (no git executable on iPadOS); OAuth via `ASWebAuthenticationSession`
-   (custom-scheme redirects recommended, loopback not verified on iPad).
+   with the same loopback listener as the Mac (the sheet keeps the app in the foreground and is
+   closed when the code arrives), or the app's scheme.
 2. **Built-in mock server**: `NWListener` on 127.0.0.1 and a user-chosen port, routes from
    `# @mock` inline responses / files and JetBrains `<>` response references in `.http` files and
    from OpenAPI examples or schema samples; `Prefer: code=…, example=…`; CORS; start / stop and a

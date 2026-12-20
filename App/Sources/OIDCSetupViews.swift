@@ -55,6 +55,65 @@ struct AuthSetupBanner: View {
     }
 }
 
+/// In place of Send on an operation that is the API's own authorization endpoint: signs in
+/// through an auth profile made from the spec's scheme (or the existing one) instead of sending
+/// the bare authorization request.
+struct SignInWithAPIButton: View {
+    @Environment(Workspace.self) private var workspace
+    let session: OperationSession
+    let scheme: OpenAPISecurityScheme
+    @State private var askingClientID = false
+    @State private var clientID = ""
+
+    /// A profile named after the scheme, or one with the same authorization URL.
+    private var existingProfile: String? {
+        if workspace.authProfileIDs.contains(scheme.name) { return scheme.name }
+        guard case .oauth2(let flows) = scheme.kind else { return nil }
+        let urls = Set(flows.compactMap(\.authorizationURL))
+        return workspace.authStatuses.first { $0.config.authURL.map { urls.contains($0.absoluteString) } ?? false }?.id
+    }
+
+    var body: some View {
+        Menu {
+            Button("Send the Request Anyway", systemImage: "paperplane") { workspace.runOperation(session) }
+        } label: {
+            Label("Sign In…", systemImage: "person.badge.key.fill").labelStyle(.titleAndIcon)
+        } primaryAction: {
+            signIn()
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.glassProminent)
+        .controlSize(.large)
+        .fixedSize()
+        .disabled(workspace.selectedEnvironment == nil && existingProfile == nil)
+        .help(existingProfile.map { "Sign in with the \"\($0)\" auth profile" }
+              ?? "This is the sign-in endpoint of \(scheme.name): create an auth profile from the spec and sign in")
+        .alert("Client ID for \(scheme.name)", isPresented: $askingClientID) {
+            TextField("Client ID", text: $clientID)
+            Button("Create Profile and Sign In") { create(clientID: clientID) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The spec does not name the client registered for this API (x-client-id). The redirect URI is \(RedirectURIChoice.standard.absoluteString); change it in Auth Profiles.")
+        }
+    }
+
+    private func signIn() {
+        if let id = existingProfile {
+            workspace.updateSettings(for: session.collection) { $0.authProfile = id }
+            workspace.perform(.signIn, profile: id)
+        } else if AuthProfileDerivation.suggestion(for: scheme).needsClientID {
+            askingClientID = true
+        } else {
+            create(clientID: nil)
+        }
+    }
+
+    private func create(clientID: String?) {
+        guard let id = workspace.createAuthProfile(from: scheme, collection: session.collection, clientID: clientID) else { return }
+        workspace.perform(.signIn, profile: id)
+    }
+}
+
 /// Auth Profiles ▸ Add OpenID Connect…: Keycloak (server + realm) or any issuer, checked through
 /// discovery and written as a `Security.Auth` profile of the selected environment.
 struct OIDCSetupSheet: View {
@@ -74,7 +133,7 @@ struct OIDCSetupSheet: View {
     @State private var idpHint = ""
     @State private var forceLogin = false
     @State private var ephemeral = false
-    @State private var useCustomScheme = Platform.isPad
+    @State private var redirectURI = RedirectURIChoice.standard.absoluteString
     @State private var discovery: OIDCDiscovery?
     @State private var checking = false
     @State private var error: String?
@@ -95,12 +154,13 @@ struct OIDCSetupSheet: View {
         }
     }
 
-    private var redirect: URL {
-        useCustomScheme ? RedirectURIChoice.customScheme : RedirectURIChoice.default(for: .macOS)
+    private var redirect: URL? {
+        RedirectURIChoice.problem(with: redirectURI, anyPort: RedirectURIField.isAnyPort(redirectURI)) == nil
+            ? URL(string: redirectURI.trimmingCharacters(in: .whitespaces)) : nil
     }
 
     private var isValid: Bool {
-        resolvedIssuer != nil && !clientID.trimmingCharacters(in: .whitespaces).isEmpty
+        resolvedIssuer != nil && redirect != nil && !clientID.trimmingCharacters(in: .whitespaces).isEmpty
             && !profileID.isEmpty && profileID.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == "." }
     }
 
@@ -138,18 +198,11 @@ struct OIDCSetupSheet: View {
                 Text("Used in requests as {{$auth.token(\"\(profileID)\")}}. No secret is written: confidential clients put {{clientSecret}} in http-client.private.env.json.")
             }
             Section {
-                if Platform.isPad {
-                    LabeledContent("Redirect URI", value: RedirectURIChoice.customScheme.absoluteString)
-                } else {
-                    Picker("Redirect URI", selection: $useCustomScheme) {
-                        Text("http://127.0.0.1 (any free port)").tag(false)
-                        Text(RedirectURIChoice.customScheme.absoluteString).tag(true)
-                    }
-                }
+                RedirectURIField(text: $redirectURI)
+            } header: {
+                Text("Redirect URI")
             } footer: {
-                Text(useCustomScheme
-                     ? "Register \(RedirectURIChoice.customScheme.absoluteString) and, for sign-out, \(RedirectURIChoice.postLogout.absoluteString) as redirect URIs of the client."
-                     : "Register http://127.0.0.1/callback (Keycloak accepts any port for 127.0.0.1, RFC 8252). Do not use localhost.")
+                Text("Sent as redirect_uri exactly as written; Teapot listens on this host and port. Register the same URI with the client (copy it). \(RedirectURIChoice.customScheme.absoluteString) also works.")
             }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
         }
@@ -208,7 +261,7 @@ struct OIDCSetupSheet: View {
     }
 
     private func save() {
-        guard isValid, let i = resolvedIssuer, let env = workspace.selectedEnvironment else { return }
+        guard isValid, let i = resolvedIssuer, let redirect, let env = workspace.selectedEnvironment else { return }
         var draft = OIDCProfileDraft(issuer: i, clientID: clientID.trimmingCharacters(in: .whitespaces), redirectURL: redirect)
         draft.discovery = discovery
         draft.scope = scope

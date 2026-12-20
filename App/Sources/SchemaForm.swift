@@ -255,7 +255,7 @@ struct SchemaField: View {
                             .lineLimit(1)
                     }
                     if let hint = hintText {
-                        Text(hint).font(.caption).foregroundStyle(.secondary).lineLimit(3).help(hint)
+                        Text(hintAttributed).font(.caption).foregroundStyle(.secondary).lineLimit(3).help(hint)
                     }
                 }
                 .padding(.leading, indent)
@@ -277,9 +277,20 @@ struct SchemaField: View {
         }
     }
 
+    /// The description as Markdown, the limits (a regex pattern among them) as plain text.
+    private var hintAttributed: AttributedString {
+        let limits = limitsText
+        var out = description.flatMap { $0.isEmpty ? nil : SpecMarkdown.text($0) } ?? AttributedString()
+        if let limits { out += AttributedString(out.characters.isEmpty ? limits : " · " + limits) }
+        return out
+    }
+
     private var hintText: String? {
-        var parts: [String] = []
-        if let description, !description.isEmpty { parts.append(description) }
+        let parts = [description.flatMap { $0.isEmpty ? nil : $0 }, limitsText].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private var limitsText: String? {
         var limits: [String] = []
         if let m = schema.minimum { limits.append("min \(SpecValue.format(m))") }
         if let m = schema.exclusiveMinimum { limits.append("> \(SpecValue.format(m))") }
@@ -288,8 +299,7 @@ struct SchemaField: View {
         if let m = schema.minLength { limits.append("≥ \(m) chars") }
         if let m = schema.maxLength { limits.append("≤ \(m) chars") }
         if let p = schema.pattern { limits.append(p) }
-        if !limits.isEmpty { parts.append(limits.joined(separator: ", ")) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        return limits.isEmpty ? nil : limits.joined(separator: ", ")
     }
 
     private var placeholderText: String {

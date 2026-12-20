@@ -37,9 +37,7 @@ struct AuthProfilesView: View {
                 .listStyle(.inset)
             }
             Divider()
-            Text(Platform.isPad
-                 ? "Sign-in opens a secure browser sheet and returns to \(RedirectURIChoice.customScheme.absoluteString); register that redirect URI (and \(RedirectURIChoice.postLogout.absoluteString) for sign-out) with your identity provider. Tokens are cached in the Keychain and refreshed before they expire."
-                 : "Sign-in opens a secure browser sheet. On the Mac the redirect goes to http://127.0.0.1 on a free port (RFC 8252; register http://127.0.0.1/callback, never localhost) unless a profile uses \(RedirectURIChoice.customScheme.absoluteString). Tokens are cached in the Keychain and refreshed before they expire.")
+            Text("Sign-in opens a secure browser sheet; Teapot listens on the profile's redirect URI (default \(RedirectURIChoice.standard.absoluteString)) and sends it as redirect_uri exactly as written, so register exactly that URI with your identity provider. Tokens are cached in the Keychain and refreshed before they expire.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(12)
@@ -95,7 +93,7 @@ private struct AuthProfileRow: View {
                         .font(.caption).foregroundStyle(.tertiary)
                 }
                 if status.config.grantType == .authorizationCode {
-                    Text("Redirect: \(status.config.effectiveRedirectURL.absoluteString)").font(.caption).foregroundStyle(.tertiary).textSelection(.enabled)
+                    ProfileRedirectURI(status: status)
                 }
                 if let e = workspace.authErrors[status.id] ?? status.lastError {
                     Text(e).font(.caption).foregroundStyle(.red).textSelection(.enabled).lineLimit(3)
@@ -186,5 +184,72 @@ private struct DeviceCodeSheet: View {
         .padding(24)
         .onMac { $0.frame(width: 380) }
         .navigationTitle("Sign In")
+    }
+}
+
+/// A profile's Redirect URI, edited in place and written to `http-client.env.json`.
+private struct ProfileRedirectURI: View {
+    @Environment(Workspace.self) private var workspace
+    let status: AuthProfileStatus
+    @State private var text = ""
+
+    private var saved: String { status.config.effectiveRedirectURL.absoluteString }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            RedirectURIField(text: $text, onSubmit: save)
+            if text != saved {
+                Button("Save", action: save)
+                    .controlSize(.small)
+                    .disabled(RedirectURIChoice.problem(with: text, anyPort: RedirectURIField.isAnyPort(text)) != nil)
+            }
+        }
+        .onAppear { text = saved }
+        .onChange(of: saved) { _, s in text = s }
+    }
+
+    private func save() {
+        guard RedirectURIChoice.problem(with: text, anyPort: RedirectURIField.isAnyPort(text)) == nil else { return }
+        workspace.setRedirectURI(text.trimmingCharacters(in: .whitespaces), profile: status.id)
+    }
+}
+
+/// "Redirect URI" with Copy, "Any free port" and validation. The URI is sent as `redirect_uri`
+/// exactly as written; Teapot listens on its host and port.
+struct RedirectURIField: View {
+    @Binding var text: String
+    var onSubmit: () -> Void = {}
+
+    static func isAnyPort(_ text: String) -> Bool {
+        URL(string: text.trimmingCharacters(in: .whitespaces)).map { RedirectURIChoice.kind(of: $0) == .loopback(port: nil) } ?? false
+    }
+
+    var body: some View {
+        let anyPort = Self.isAnyPort(text)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField("Redirect URI", text: $text, prompt: Text(RedirectURIChoice.standard.absoluteString))
+                    .codeInput(ascii: true)
+                    .font(.system(size: 12, design: .monospaced))
+                    .onSubmit(onSubmit)
+                Button("Copy", systemImage: "doc.on.doc") { Platform.copy(text) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help("Copy the redirect URI to register it at the provider")
+            }
+            Toggle("Any free port", isOn: Binding(
+                get: { anyPort },
+                set: { on in
+                    guard let url = URL(string: text.trimmingCharacters(in: .whitespaces)),
+                          case .loopback = RedirectURIChoice.kind(of: url) else { return }
+                    text = RedirectURIChoice.withPort(url, port: on ? nil : RedirectURIChoice.standardPort).absoluteString
+                }
+            ))
+            .font(.caption)
+            .help("RFC 8252: listen on any free loopback port (for providers such as Keycloak that ignore the port of 127.0.0.1)")
+            if let problem = RedirectURIChoice.problem(with: text, anyPort: anyPort) {
+                Text(problem).font(.caption).foregroundStyle(.red)
+            }
+        }
     }
 }
