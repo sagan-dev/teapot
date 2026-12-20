@@ -378,3 +378,31 @@ struct AppAuthUserAgent: AuthUserAgent {
         }
     }
 }
+
+extension Workspace {
+    /// Completion after `run ` and `import `: request names of the file and its imports, and the
+    /// other `.http` files of the folder, relative to the edited file.
+    func runCompletion(text: String, offset: Int, file: HTTPFileDocument) -> EditorCompletion? {
+        let dir = file.url.deletingLastPathComponent().standardizedFileURL
+        let parsed = HTTPFileParser().parse(text)
+        let imported = parsed.imports.compactMap { path in
+            let url = URL(fileURLWithPath: path, relativeTo: dir).standardizedFileURL
+            return files.first { $0.url.standardizedFileURL == url }?.parsed
+        }
+        let paths = files.filter { $0.url != file.url }.map { Self.relativePath(of: $0.url, from: dir) }.sorted()
+        guard let result = RunCompletion.complete(text: text, offset: offset,
+                                                  names: RunDirective.runnableNames(in: parsed, imported: imported), files: paths) else { return nil }
+        return EditorCompletion(items: result.items, replaceRange: result.replaceRange)
+    }
+
+    /// `./x.http`, `./api/x.http`, `../x.http` from a directory.
+    static func relativePath(of url: URL, from dir: URL) -> String {
+        let target = url.standardizedFileURL.pathComponents
+        let base = dir.standardizedFileURL.pathComponents
+        var common = 0
+        while common < min(target.count - 1, base.count), target[common] == base[common] { common += 1 }
+        let up = Array(repeating: "..", count: base.count - common)
+        let rest = target[common...]
+        return up.isEmpty ? "./" + rest.joined(separator: "/") : (up + rest).joined(separator: "/")
+    }
+}

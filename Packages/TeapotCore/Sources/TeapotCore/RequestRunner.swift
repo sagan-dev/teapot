@@ -87,6 +87,8 @@ public struct RunContext: Sendable {
     /// Only these iterations (0-based rows) of a loop / data-driven request are sent
     /// (`nil` = all). Used for "run this row" and "rerun failed rows".
     public var iterations: Set<Int>?
+    /// `run` lines being followed (guards against files that run each other).
+    var runDepth = 0
 
     public init(file: HTTPFile, fileName: String = "request.http", baseDirectory: URL? = nil,
                 environment: [String: String] = [:], settings: ExecutionSettings = .init(),
@@ -167,8 +169,73 @@ public actor RequestRunner {
         return results
     }
 
+    /// A `run #name` / `run ./file.http` line: the named request (this file first, then the
+    /// imports in order) or every request of the file, with the line's `(@var=value)` as file
+    /// variables. Results keep the `run` line's index so the editor shows them on that line.
+    private func runDirective(_ def: HTTPRequestDefinition, context: RunContext, onResult: @escaping ResultHandler) async -> [ExchangeResult] {
+        func failure(_ message: String) async -> [ExchangeResult] {
+            var result = ExchangeResult(requestIndex: def.index, requestName: def.displayName, method: def.method)
+            result.error = message
+            await onResult(result)
+            return [result]
+        }
+        guard context.runDepth < 8 else { return await failure("run: nested too deeply (files running each other?)") }
+        guard let directive = RunDirective.parse(def.url) else { return await failure("run: expected #request name or a file path") }
+        func load(_ path: String) -> (file: HTTPFile, url: URL)? {
+            guard let base = context.baseDirectory else { return nil }
+            let url = URL(fileURLWithPath: path, relativeTo: base).standardizedFileURL
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+            return (HTTPFileParser().parse(text), url)
+        }
+        var sub = context
+        sub.runDepth += 1
+        sub.keepWebSocketsOpen = false
+        var requests: [HTTPRequestDefinition] = []
+        func use(_ loaded: (file: HTTPFile, url: URL)) {
+            sub.file = loaded.file
+            sub.fileName = loaded.url.lastPathComponent
+            sub.baseDirectory = loaded.url.deletingLastPathComponent()
+        }
+        switch directive.target {
+        case .file(let path):
+            guard let loaded = load(path) else { return await failure("run: cannot read \(path)") }
+            use(loaded)
+            requests = loaded.file.requests
+        case .request(let name):
+            if let own = context.file.requests.first(where: { RunDirective.matches($0, name: name) }) {
+                requests = [own]
+            } else {
+                for path in context.file.imports {
+                    guard let loaded = load(path), let found = loaded.file.requests.first(where: { RunDirective.matches($0, name: name) }) else { continue }
+                    use(loaded)
+                    requests = [found]
+                    break
+                }
+            }
+            if requests.isEmpty { return await failure("run: no request named \u{201C}\(name)\u{201D} in this file or its imports") }
+        }
+        sub.file.variables.merge(directive.variables) { _, override in override }
+        let index = def.index
+        let forward: ResultHandler = { result in
+            var result = result
+            result.requestIndex = index
+            await onResult(result)
+        }
+        var results: [ExchangeResult] = []
+        for request in requests where request.method != "GRPC" {
+            if Task.isCancelled { break }
+            let exchanges = await run(request, context: sub, onResult: forward)
+            results += exchanges.map { var e = $0; e.requestIndex = index; return e }
+            if exchanges.contains(where: \.stopsRun) { break }
+        }
+        return results
+    }
+
     /// Runs one request (once, or once per loop iteration).
     public func run(_ def: HTTPRequestDefinition, context: RunContext, onResult: ResultHandler = { _ in }) async -> [ExchangeResult] {
+        if def.method == RunDirective.method {
+            return await withoutActuallyEscaping(onResult) { await runDirective(def, context: context, onResult: $0) }
+        }
         let state = ScriptState(environment: context.environment, globals: globals)
         var redactor = context.redactor
         var authValues: [String: String] = [:]
