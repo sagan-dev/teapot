@@ -159,12 +159,18 @@ public struct HTTPFile: Hashable, Sendable {
     /// In-place variables declared with `@name = value`.
     public var variables: [String: String]
     public var diagnostics: [ParseDiagnostic]
+    /// `import ./other.http` lines: files whose named requests `run #name` can run.
+    public var imports: [String]
 
-    public init(requests: [HTTPRequestDefinition], variables: [String: String], diagnostics: [ParseDiagnostic]) {
+    public init(requests: [HTTPRequestDefinition], variables: [String: String], diagnostics: [ParseDiagnostic], imports: [String] = []) {
         self.requests = requests
         self.variables = variables
         self.diagnostics = diagnostics
+        self.imports = imports
     }
+
+    /// The file runs other requests (`run` lines): a scenario.
+    public var isScenario: Bool { requests.contains { $0.method == RunDirective.method } }
 
     /// The request whose block contains `line` (1-based), if any.
     public func request(atLine line: Int) -> HTTPRequestDefinition? {
