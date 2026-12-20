@@ -193,12 +193,14 @@ struct SidebarView: View {
                     .foregroundStyle(.secondary)
                     .font(.callout)
             }
+            // Spec files the user hid (Hide Spec). Only in an empty tree: next to other specs the
+            // line read as if it were about them; otherwise it is in the "+" menu.
             let hidden = workspace.hiddenCollectionPaths
-            if !hidden.isEmpty {
+            if !hidden.isEmpty, workspace.collections.isEmpty {
                 Button {
                     workspace.showHiddenCollections()
                 } label: {
-                    Label(hidden.count == 1 ? "1 spec hidden – Show" : "\(hidden.count) specs hidden – Show", systemImage: "eye.slash")
+                    Label(hidden.count == 1 ? "Show 1 hidden spec file" : "Show \(hidden.count) hidden spec files", systemImage: "eye.slash")
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
@@ -351,7 +353,7 @@ private struct TreeRowView: View {
                     Image(systemName: "tag").font(.caption).foregroundStyle(.tertiary)
                     Text(tag).lineLimit(1).foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(count) unused").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                    Text("\(count) unused").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { workspace.toggleTag(sid, tag) }
@@ -657,17 +659,22 @@ private struct DriftMark: View {
 /// An unused operation: greyed method and path; on hover "Add to file…".
 private struct GhostOperationRow: View {
     @Environment(Workspace.self) private var workspace
+    /// Selected (accent background): the row's selected foreground, not the greyed colours.
+    @Environment(\.backgroundProminence) private var prominence
     let spec: APICollection
     let operation: OpenAPIOperation
     @State private var hovering = false
 
     var body: some View {
+        let selected = prominence == .increased
         HStack(spacing: 6) {
-            MethodBadge(method: operation.method).opacity(0.55)
+            // Greyed but readable: the path in `.secondary` (≈ 5.9:1 dark, 3.3–3.9:1 light), not
+            // `.tertiary` (≈ 1.7–2.5:1); the method keeps its colour (it faded to ≈ 1.9:1 in light).
+            MethodBadge(method: operation.method)
             Text(operation.path)
                 .font(.system(size: 12, design: .monospaced))
                 .strikethrough(operation.deprecated)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(selected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 4)

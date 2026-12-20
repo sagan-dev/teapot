@@ -46,6 +46,21 @@ public struct DiscoveredSpec: Hashable, Sendable, Identifiable {
     public var suggestedFileName: String {
         NewAPIGenerator.slug(title) + (convertedFromSwagger2 ? ".swagger" : ".openapi") + (isYAML ? ".yaml" : ".json")
     }
+
+    /// Where Save to Folder writes the spec in `folder`: `suggestedFileName`, `…-2`, … The first
+    /// file that already holds this very text is reused (`exists`), so saving twice keeps one file.
+    public func saveTarget(in folder: URL) -> (url: URL, exists: Bool) {
+        let name = suggestedFileName
+        let ext = [".openapi.yaml", ".openapi.json", ".swagger.yaml", ".swagger.json"].first { name.hasSuffix($0) }
+            ?? "." + (name as NSString).pathExtension
+        var n = 1
+        while true {
+            let url = folder.appendingPathComponent(n == 1 ? name : String(name.dropLast(ext.count)) + "-\(n)" + ext)
+            guard let data = FileManager.default.contents(atPath: url.path) else { return (url, false) }
+            if data == Data(text.utf8) { return (url, true) }
+            n += 1
+        }
+    }
 }
 
 /// One line of the live progress list ("checked /openapi.json – 404").

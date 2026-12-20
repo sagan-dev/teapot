@@ -426,7 +426,8 @@ public enum RequestTreeItem: Hashable, Sendable {
 }
 
 public struct RequestTreeOptions: Hashable, Sendable {
-    /// Unused operations of the specs, greyed, grouped by tag (default: hidden, counted).
+    /// Unused operations of the specs, greyed, grouped by tag (default: hidden, counted; a spec
+    /// that no request uses yet shows them anyway).
     public var showUnused = false
     /// Only requests with drift (removed operation, undocumented), and their files and folders.
     public var onlyDrift = false
@@ -483,11 +484,13 @@ public enum RequestTree {
                 }
         }
 
+        // A spec no request uses yet shows its operations anyway (by tag, the tags collapsed):
+        // otherwise a newly attached spec is only a badge and a count.
         func unusedNodes(in folder: String) -> [OutlineNode<RequestTreeItem>] {
-            guard options.showUnused, !narrowed else { return [] }
+            guard !narrowed else { return [] }
             return linker.specs.filter { $0.folder == folder }.flatMap { spec -> [OutlineNode<RequestTreeItem>] in
                 let unused = Set(linker.unusedOperations(of: spec.id, links: links).map(\.id))
-                guard !unused.isEmpty, let ops = spec.operations else { return [] }
+                guard !unused.isEmpty, let ops = spec.operations, options.showUnused || unused.count == ops.count else { return [] }
                 let doc = OpenAPIDocument(openAPIVersion: "3", title: "", version: "", operations: ops.filter { unused.contains($0.id) })
                 return doc.operationsByTag.map { group in
                     OutlineNode(id: RequestTreeItem.tag(specID: spec.id, tag: group.tag).rowID, payload: .tag(specID: spec.id, tag: group.tag),
