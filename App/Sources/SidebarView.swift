@@ -620,8 +620,8 @@ struct AttachSpecMenu: View {
     }
 }
 
-/// Drift on a request row: ⚠ its operation was removed from the spec; "undocumented" when the
-/// spec has no such operation.
+/// Drift on a request row: ⚠ its operation was removed from the spec; a question
+/// mark (undocumented) when the spec has no such operation.
 private struct DriftMark: View {
     let link: SpecLink
 
@@ -633,13 +633,11 @@ private struct DriftMark: View {
                 .font(.caption)
                 .accessibilityLabel("Operation removed from the spec")
         case .undocumented:
-            Text("undocumented")
-                .font(.system(size: 9.5, weight: .medium))
+            // An icon, not a word: the name keeps the room (the row's tooltip says which spec).
+            Image(systemName: "questionmark.circle")
+                .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary, lineWidth: 0.75))
-                .fixedSize()
+                .accessibilityLabel("Undocumented")
         default:
             EmptyView()
         }
