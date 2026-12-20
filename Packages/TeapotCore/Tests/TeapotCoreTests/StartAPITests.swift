@@ -200,7 +200,7 @@ struct NewAPITests {
         let plan = try NewAPIGenerator.plan(NewAPISpec(name: "Fleet", environments: [Self.envs[0]], auth: .oauth2(oauth)), context: try Self.context())
         let json = plan.store.authConfigurations(for: "dev")[0].json
         let config = AuthConfig.parse(id: "fleet", json: json)
-        #expect(config.grantType == .authorizationCode && config.pkce != nil && config.redirectURL == AuthConfig.defaultRedirectURL)
+        #expect(config.grantType == .authorizationCode && config.pkce != nil && config.redirectURL == RedirectURIChoice.standard)
         #expect(json["Client Secret"] == nil, "a public client has no secret")
         #expect(!plan.files.contains { $0.path == "http-client.private.env.json" })
     }

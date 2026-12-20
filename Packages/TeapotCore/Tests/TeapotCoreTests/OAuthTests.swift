@@ -527,7 +527,7 @@ struct LoopbackTests {
         let (data, response) = try await URLSession(configuration: .ephemeral)
             .data(from: URL(string: "http://127.0.0.1:\(port)/callback?code=c1&state=s1")!)
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
-        #expect(String(decoding: data, as: UTF8.self).contains("Signed in"))
+        #expect(String(decoding: data, as: UTF8.self).contains("You can return to Teapot"))
         let url = try await redirect
         #expect(url.query == "code=c1&state=s1")
         #expect(!LoopbackRedirectServer.isLoopback(URL(string: "https://id.teapot.example/cb")!))

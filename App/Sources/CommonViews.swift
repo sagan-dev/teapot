@@ -1,6 +1,15 @@
 import SwiftUI
 import TeapotCore
 
+/// Descriptions from specs are CommonMark: shown formatted (bold, code, links), not as source.
+enum SpecMarkdown {
+    static func text(_ source: String) -> AttributedString {
+        (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace,
+                                                                 failurePolicy: .returnPartiallyParsedIfPossible)))
+            ?? AttributedString(source)
+    }
+}
+
 struct EnvironmentPicker: View {
     @Environment(Workspace.self) private var workspace
     @Environment(\.openTool) private var openWindow

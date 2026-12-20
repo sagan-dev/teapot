@@ -60,7 +60,7 @@ struct OperationView: View {
                 Text(session.collection.name).font(.caption).foregroundStyle(.secondary)
             }
             if let d = session.operation.description {
-                Text(d).font(.callout).foregroundStyle(.secondary).lineLimit(2).help(d)
+                Text(SpecMarkdown.text(d)).font(.callout).foregroundStyle(.secondary).lineLimit(2).help(d)
             }
             ViewThatFits(in: .horizontal) {
                 tabPicker.pickerStyle(.segmented).fixedSize()
@@ -187,6 +187,8 @@ private struct OperationRequestBar: View {
                 Button("Stop", systemImage: "stop.fill") { workspace.cancelRun() }
                     .buttonStyle(.glass)
                     .controlSize(.large)
+            } else if let scheme = signInScheme {
+                SignInWithAPIButton(session: session, scheme: scheme)
             } else {
                 Button {
                     workspace.runOperation(session)
@@ -200,6 +202,25 @@ private struct OperationRequestBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .task(id: session.key) { await discoverAuthorizationEndpoints() }
+    }
+
+    /// The scheme whose authorization endpoint this operation is (oauth2 `authorizationUrl`, or
+    /// what an openIdConnect scheme's discovery names).
+    private var signInScheme: OpenAPISecurityScheme? {
+        var discovered: [String: URL] = [:]
+        for s in session.document.securitySchemes {
+            if case .openIdConnect(let url) = s.kind, let e = workspace.discoveredAuthEndpoints[url] { discovered[s.name] = e }
+        }
+        return AuthorizationEndpointMatch.scheme(for: session.operation, in: session.document, discovered: discovered)
+    }
+
+    private func discoverAuthorizationEndpoints() async {
+        for s in session.document.securitySchemes {
+            guard case .openIdConnect(let url) = s.kind, workspace.discoveredAuthEndpoints[url] == nil,
+                  let u = URL(string: url), let e = try? await OAuthClient().discover(u).authorizationEndpoint else { continue }
+            workspace.discoveredAuthEndpoints[url] = e
+        }
     }
 }
 

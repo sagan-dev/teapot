@@ -129,7 +129,7 @@ private struct SpecParameterRow: View {
                                   text: ctx.binding(parameter.id))
                 }
             case "Description":
-                Text(parameter.description ?? schema.typeLabel)
+                Text(parameter.description.map(SpecMarkdown.text) ?? AttributedString(schema.typeLabel))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
@@ -185,13 +185,8 @@ struct AuthView: View {
         let env = workspace.environments.variables(for: workspace.selectedEnvironment)
         Form {
             Section("This request") {
-                Picker("Auth", selection: $session.state.auth) {
-                    Text("Inherit from folder spec").tag(AuthSelection.inherit)
-                    Text("No auth").tag(AuthSelection.none)
-                    ForEach(session.document.securitySchemes) { s in
-                        Text("\(s.name) — \(s.summary)").tag(AuthSelection.scheme(s.name))
-                    }
-                }
+                SecuritySchemePicker(title: "Auth", selection: $session.state.auth, schemes: session.document.securitySchemes,
+                                     inheritTitle: "Inherit from folder spec", collection: session.collection.id)
                 let alternatives = AuthProfileDerivation.alternatives(for: session.operation, in: session.document)
                 if alternatives.count > 1 || alternatives.contains(where: { $0.count > 1 }) {
                     LabeledContent("The spec accepts") {
@@ -251,7 +246,7 @@ struct AuthView: View {
             }
 
             Section("Folder spec — \(session.collection.name) (\(FolderLabel.text(workspace.specFolder(session.collection))))") {
-                Picker("Default", selection: Binding(
+                SecuritySchemePicker(title: "Default", selection: Binding(
                     get: { settings.authSelection },
                     set: { sel in
                         workspace.updateSettings(for: session.collection) { s in
@@ -262,13 +257,9 @@ struct AuthView: View {
                             }
                         }
                     }
-                )) {
-                    Text("From the spec (\(session.document.security.first?.entries.first?.name ?? "none"))").tag(AuthSelection.inherit)
-                    Text("No auth").tag(AuthSelection.none)
-                    ForEach(session.document.securitySchemes) { s in
-                        Text(s.name).tag(AuthSelection.scheme(s.name))
-                    }
-                }
+                ), schemes: session.document.securitySchemes,
+                   inheritTitle: "From the spec (\(session.document.security.first?.entries.first?.name ?? "none"))",
+                   collection: session.collection.id)
                 variableField("Token variable", \.token, vars)
                 variableField("Username variable", \.username, vars)
                 variableField("Password variable", \.password, vars)
@@ -436,7 +427,7 @@ struct ExamplesView: View {
                 }
                 Divider()
                 HStack(spacing: 10) {
-                    Text(response.description ?? "").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                    Text(SpecMarkdown.text(response.description ?? "")).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     Spacer()
                     if response.content.count > 1 {
                         Picker("Content type", selection: Binding(get: { media?.contentType ?? "" }, set: { contentType = $0; exampleName = nil })) {
@@ -529,5 +520,65 @@ struct ExamplesView: View {
             }
         }
         .padding(12)
+    }
+}
+
+/// Security schemes of a spec grouped by kind (OAuth 2 / OpenID Connect, Bearer, API key, other),
+/// each with its icon and a short name; the flows are a secondary line. The button shows only the
+/// icon and name of the choice; the scheme chosen last for this spec comes first.
+struct SecuritySchemePicker: View {
+    let title: String
+    @Binding var selection: AuthSelection
+    let schemes: [OpenAPISecurityScheme]
+    let inheritTitle: String
+    /// Collection id: the recently used scheme is remembered per spec.
+    let collection: String
+
+    private var recentKey: String { "TeapotRecentAuthScheme." + collection }
+
+    var body: some View {
+        let groups = SecuritySchemeMenu.groups(schemes, recent: UserDefaults.standard.string(forKey: recentKey))
+        LabeledContent(title) {
+            Menu {
+                Picker(title, selection: Binding(get: { selection }, set: { sel in
+                    selection = sel
+                    if case .scheme(let n) = sel { UserDefaults.standard.set(n, forKey: recentKey) }
+                })) {
+                    Label(inheritTitle, systemImage: "arrow.turn.left.up").tag(AuthSelection.inherit)
+                    Label("No auth", systemImage: "lock.open").tag(AuthSelection.none)
+                    ForEach(groups) { group in
+                        Section(group.category.title) {
+                            ForEach(group.items) { item in
+                                Label {
+                                    Text(item.label)
+                                    if let d = item.detail { Text(d) }
+                                } icon: {
+                                    Image(systemName: group.category.symbol)
+                                }
+                                .tag(AuthSelection.scheme(item.name))
+                            }
+                        }
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                current
+            }
+            .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private var current: some View {
+        switch selection {
+        case .inherit: Label(inheritTitle, systemImage: "arrow.turn.left.up")
+        case .none: Label("No auth", systemImage: "lock.open")
+        case .scheme(let name):
+            if let item = SecuritySchemeMenu.item(named: name, in: schemes) {
+                Label(item.label, systemImage: item.category.symbol).help(name)
+            } else {
+                Label(name, systemImage: "questionmark.circle")
+            }
+        }
     }
 }

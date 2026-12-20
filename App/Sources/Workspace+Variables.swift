@@ -199,6 +199,21 @@ extension Workspace {
         }
     }
 
+    /// Sets a profile's `Redirect URL` in the env file that defines the profile (the public one
+    /// unless only the private file has it); other keys are left alone.
+    func setRedirectURI(_ uri: String, profile id: String) {
+        guard let env = selectedEnvironment else { return }
+        mutateEnvironments(env: env) { store in
+            let inPrivate = store.privateDocument?.authEntries(in: env).contains { $0.0 == id } == true
+                && store.publicDocument?.authEntries(in: env).contains { $0.0 == id } != true
+            var doc = (inPrivate ? store.privateDocument : store.publicDocument) ?? EnvironmentDocument(kind: .publicFile)
+            guard var entry = doc.authEntries(in: env).first(where: { $0.0 == id })?.1 else { return }
+            entry["Redirect URL"] = .string(uri)
+            doc.setAuthEntry(entry, id: id, in: env)
+            if inPrivate { store.privateDocument = doc } else { store.publicDocument = doc }
+        }
+    }
+
     /// Creates a `Security.Auth` profile from an OpenAPI `oauth2` / `openIdConnect` scheme (named
     /// after the scheme key) and makes it the collection's profile. Discovery narrows the scopes to
     /// what the provider supports. Returns the profile id.

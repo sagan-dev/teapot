@@ -1,60 +1,66 @@
 import Foundation
 
-/// Redirect URIs for interactive sign-in. Register them at the IdP:
-/// - Mac: `http://127.0.0.1/callback` (any port, RFC 8252; never `localhost`) or a fixed port;
-/// - iPad / iPhone (and the Mac when chosen): `dev.sagan.teapot:/oauth/callback`.
+/// Redirect URIs for interactive sign-in. A profile's `Redirect URL` is sent as `redirect_uri`
+/// exactly as written, and Teapot listens on its host and port (all platforms):
+/// - `http://localhost:3000` (default for new profiles), `http://127.0.0.1:<port>`,
+///   `http://[::1]:<port>`, with or without a path;
+/// - the same without a port = any free port (RFC 8252 §7.3; e.g. Keycloak accepts it);
+/// - `dev.sagan.teapot:/oauth/callback`: the app's own scheme, as a fallback.
 public enum RedirectURIChoice {
-    public enum Platform: Sendable { case macOS, iOS }
-
+    /// What a new profile gets: what most IdP clients already have registered for web dev.
+    public static let standard = URL(string: "http://localhost:3000")!
+    /// "Any free port" turned off on a port-less URI.
+    public static let standardPort = 3000
     public static let customScheme = URL(string: "dev.sagan.teapot:/oauth/callback")!
     public static let postLogout = URL(string: "dev.sagan.teapot:/oauth/logout")!
     public static let appScheme = "dev.sagan.teapot"
 
-    /// The Redirect URL a new OpenID Connect profile gets.
-    public static func `default`(for platform: Platform) -> URL {
-        switch platform {
-        case .macOS: URL(string: "http://127.0.0.1/callback")!
-        case .iOS: customScheme
-        }
-    }
-
-    public static var current: Platform {
-        #if os(iOS)
-        .iOS
-        #else
-        .macOS
-        #endif
-    }
-
     public enum Kind: Equatable, Sendable {
-        /// `http://127.0.0.1[:port]/…`; nil port = any free port.
+        /// `http://localhost|127.0.0.1|[::1][:port]/…`; nil port = any free port.
         case loopback(port: Int?)
-        /// `dev.sagan.teapot:/…` (or another app scheme): `ASWebAuthenticationSession` returns it.
+        /// `dev.sagan.teapot:/…`: `ASWebAuthenticationSession` returns it.
         case customScheme(String)
         case unsupported(String)
     }
 
-    public static func kind(of url: URL, on platform: Platform = current) -> Kind {
+    /// `localhost`, `127.0.0.1`, `::1` (Foundation drops the brackets of `[::1]`).
+    static func loopbackHost(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "http", let host = url.host?.lowercased() else { return nil }
+        let h = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        return ["localhost", "127.0.0.1", "::1"].contains(h) ? h : nil
+    }
+
+    public static func kind(of url: URL) -> Kind {
         let scheme = url.scheme?.lowercased() ?? ""
         if scheme == "http" {
-            switch url.host?.lowercased() {
-            case "127.0.0.1", "[::1]", "::1":
-                return platform == .iOS
-                    ? .unsupported("iPad and iPhone cannot receive loopback redirects; use \(customScheme.absoluteString)")
-                    : .loopback(port: url.port)
-            case "localhost":
-                return .unsupported("Use http://127.0.0.1 instead of localhost (RFC 8252); many IdPs reject localhost")
-            default:
-                return .unsupported("An http redirect must go to 127.0.0.1")
+            guard loopbackHost(url) != nil else {
+                return .unsupported("An http redirect URI must go to localhost, 127.0.0.1 or [::1]")
             }
+            if url.query != nil || url.fragment != nil { return .unsupported("A redirect URI has no query or fragment") }
+            return .loopback(port: url.port)
         }
-        if scheme == "https" { return .unsupported("https redirects need a web server; use \(customScheme.absoluteString)") }
-        if scheme.isEmpty { return .unsupported("The Redirect URL has no scheme") }
+        if scheme == "https" { return .unsupported("https redirects need a web server; use http://localhost:\(standardPort)") }
+        if scheme.isEmpty { return .unsupported("The redirect URI has no scheme") }
+        if scheme != appScheme { return .unsupported("Only http://localhost:<port> or \(customScheme.absoluteString) can return to Teapot") }
         return .customScheme(scheme)
     }
 
-    /// `http://127.0.0.1/callback` + 53122 → `http://127.0.0.1:53122/callback`.
-    public static func withPort(_ url: URL, port: Int) -> URL {
+    /// Why `text` cannot be a profile's redirect URI (nil = fine). A loopback URI needs a port
+    /// unless the profile listens on any free port.
+    public static func problem(with text: String, anyPort: Bool = false) -> String? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty, let url = URL(string: t) else { return "Enter a URI such as \(standard.absoluteString)" }
+        switch kind(of: url) {
+        case .loopback(nil) where !anyPort: return "Add the port registered at the provider, e.g. \(standard.absoluteString)"
+        case .loopback(let p?) where anyPort: return "Any free port: remove :\(p)"
+        case .loopback(let p?) where !(1...65535).contains(p): return "Port \(p) is out of range"
+        case .unsupported(let why): return why
+        default: return nil
+        }
+    }
+
+    /// `http://127.0.0.1/callback` + 53122 → `http://127.0.0.1:53122/callback`; nil port drops it.
+    public static func withPort(_ url: URL, port: Int?) -> URL {
         var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
         c?.port = port
         return c?.url ?? url
@@ -94,7 +100,7 @@ public struct OIDCProfileDraft: Hashable, Sendable {
     public var redirectURL: URL
     public var discovery: OIDCDiscovery?
 
-    public init(issuer: String, clientID: String, redirectURL: URL = RedirectURIChoice.default(for: RedirectURIChoice.current)) {
+    public init(issuer: String, clientID: String, redirectURL: URL = RedirectURIChoice.standard) {
         self.issuer = issuer
         self.clientID = clientID
         self.redirectURL = redirectURL
@@ -123,7 +129,7 @@ public struct OIDCProfileDraft: Hashable, Sendable {
         pairs.append(("Client ID", .string(clientID)))
         if let s = clientSecretVariable { pairs.append(("Client Secret", .string("{{\(s)}}"))) }
         pairs.append(("Redirect URL", .string(redirectURL.absoluteString)))
-        if case .customScheme = RedirectURIChoice.kind(of: redirectURL, on: .macOS) {
+        if case .customScheme = RedirectURIChoice.kind(of: redirectURL) {
             pairs.append(("Post Logout Redirect URL", .string(RedirectURIChoice.postLogout.absoluteString)))
         }
         let scopes = Self.supportedScopes(scope.split(separator: " ").map(String.init), discovery: discovery)

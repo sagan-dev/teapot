@@ -142,7 +142,7 @@ Packages/TeapotCore/              platform-neutral Swift package (macOS 26 / iOS
       AuthConfig.swift            JetBrains Security.Auth profiles, $auth.token / $auth.idToken
       OAuthClient.swift           token endpoint grants, PKCE, discovery, device flow
       AuthManager.swift           token cache (Keychain), refresh, sign-in orchestration
-      LoopbackRedirectServer.swift  http://127.0.0.1 redirect listener (RFC 8252)
+      LoopbackRedirectServer.swift  loopback redirect listener (localhost / 127.0.0.1 / ::1)
     JWT/
       JWT.swift                   JWS decode, time claims, JWE detection, token finder
       JWTVerifier.swift           HS/RS/PS/ES verification, PEM / JWK / JWKS keys
@@ -561,7 +561,7 @@ and used with `{{$auth.token("id")}}` (access token, or the ID token when
           "Issuer": "https://auth.teashop.example",
           "Client ID": "teapot-demo",
           "Scope": "openid orders:read",
-          "Redirect URL": "http://127.0.0.1:41800/callback",
+          "Redirect URL": "http://localhost:3000",
           "PKCE": true
         }
       }
@@ -587,11 +587,26 @@ Authorization: Bearer {{$auth.token("tea-shop")}}
   Keys of the same profile in the private env file are merged over the public ones.
 - Teapot extension: `"Issuer"` (or `"Discovery URL"`) fills missing endpoints from
   `/.well-known/openid-configuration`. JetBrains ignores it.
-- **Redirect URIs.** On the Mac the default is the loopback redirect `http://127.0.0.1/callback`
-  on a free port picked at sign-in (RFC 8252 §7.3; register `http://127.0.0.1/callback`, never
-  `localhost`). Older profiles with a fixed port (`http://127.0.0.1:41800/callback`) keep it. On
-  iPad and iPhone loopback redirects are not possible: register the app's custom scheme
-  `dev.sagan.teapot:/oauth/callback` (the Mac uses it too when a profile names it).
+- **Redirect URI.** Every authorization-code profile has a `Redirect URL` (Auth Profiles: an
+  editable field with Copy). New profiles get `http://localhost:3000`. Teapot sends it as
+  `redirect_uri` exactly as written (same path or none, same port), because many providers
+  compare it character by character, and listens on that port with Network.framework on the
+  Mac, iPad and iPhone alike: one listener on the loopback interface serves 127.0.0.1 and ::1
+  (`localhost` may resolve to either) and is not reachable from the network. Allowed:
+  `http://localhost`, `http://127.0.0.1` or `http://[::1]` with a port, or the app's scheme
+  `dev.sagan.teapot:/oauth/callback` as a fallback. **Any free port** (a URI without a port,
+  RFC 8252 §7.3) is a switch for providers such as Keycloak that ignore the loopback port. A busy
+  port is an error ("Port 3000 is in use … Stop it or change the redirect URI in the profile");
+  Teapot never moves to another port. The listener checks `state`, answers "You can return to
+  Teapot", and ends on the code, on cancel or after 10 minutes; on iPad and iPhone the sign-in
+  sheet keeps the app in the foreground and is closed once the code arrives. Profiles without a
+  `Redirect URL` keep their old behaviour (Mac `http://127.0.0.1:41800/callback`, iPad / iPhone
+  the app's scheme); profiles with `http://127.0.0.1/callback` keep any free port.
+- **Sign in with this API.** When an operation of a spec is the `authorizationUrl` of one of its
+  `securitySchemes` (oauth2 `authorizationCode`, or the `authorization_endpoint` an
+  `openIdConnect` scheme's discovery names), Send becomes **Sign In…**: it uses the profile
+  named after the scheme (or one with the same Auth URL), or creates it from the spec, then signs
+  in. "Send the Request Anyway" stays in its menu.
 - **Keycloak / OpenID Connect.** Auth Profiles ▸ Add OpenID Connect… takes a Keycloak server and
   realm (issuer `…/realms/<realm>`) or any issuer, reads discovery, and writes a profile with
   PKCE, the supported scopes, optional `audience`, `kc_idp_hint` and `prompt=login`. Nothing secret

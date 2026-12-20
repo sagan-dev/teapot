@@ -227,6 +227,8 @@ final class Workspace {
     var editedSamples: [String] = []
     /// Collections whose "Set up sign-in" banner was dismissed (this run).
     var dismissedAuthBanners: Set<String> = []
+    /// openIdConnect discovery URL → its `authorization_endpoint` ("Sign in with this API").
+    var discoveredAuthEndpoints: [String: URL] = [:]
     @ObservationIgnored var proactiveRefreshTask: Task<Void, Never>?
 
     // JWT inspector (M4)

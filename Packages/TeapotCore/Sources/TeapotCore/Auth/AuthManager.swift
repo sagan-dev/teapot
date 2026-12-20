@@ -100,6 +100,8 @@ public actor AuthManager: AuthTokenProviding {
     private var errors: [String: String] = [:]
     /// Called with every token obtained (the app adds them to its `Redactor`).
     private var onToken: (@Sendable (OAuthToken) -> Void)?
+    /// How long a loopback listener waits for the redirect.
+    let loopbackTimeout: TimeInterval = 600
 
     public init(client: OAuthClient = OAuthClient(), cache: TokenCache, userAgent: AuthUserAgent? = nil) {
         self.client = client
@@ -284,18 +286,21 @@ public actor AuthManager: AuthTokenProviding {
         var request = try OAuthClient.authorizationRequest(c)
         let callback: URL
         if LoopbackRedirectServer.isLoopback(request.redirectURL) {
+            // Mac, iPad and iPhone: a local listener on the profile's host and port receives the
+            // redirect; the browser sheet keeps the app in the foreground meanwhile.
             let server = try LoopbackRedirectServer(redirectURL: request.redirectURL)
             let port = try await server.start()
             defer { server.stop() }
-            if (request.redirectURL.port ?? 0) == 0 {
-                // `http://127.0.0.1/callback`: the request names the port the listener got.
+            if request.redirectURL.port == nil {
+                // Any free port: the request names the port the listener got.
                 var bound = c
                 bound.redirectURL = RedirectURIChoice.withPort(request.redirectURL, port: Int(port))
                 request = try OAuthClient.authorizationRequest(bound)
             }
             let started = request
+            let timeout = loopbackTimeout
             callback = try await withThrowingTaskGroup(of: URL?.self) { group in
-                group.addTask { try await server.waitForRedirect() }
+                group.addTask { try await server.waitForRedirect(timeout: timeout) }
                 group.addTask {
                     // Returns early only if the user closed the sheet.
                     let r = try await agent.authorize(url: started.url, redirectURL: started.redirectURL, ephemeral: c.ephemeralSession)
@@ -303,6 +308,7 @@ public actor AuthManager: AuthTokenProviding {
                     return r
                 }
                 while let next = try await group.next() {
+                    // Code received: cancelling the sheet's task closes it (not an error).
                     if let url = next { group.cancelAll(); return url }
                 }
                 throw OAuthError.cancelled
