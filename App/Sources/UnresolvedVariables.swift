@@ -5,7 +5,9 @@ import TeapotCore
 enum NewValueScope: String, Hashable, CaseIterable {
     /// The selected environment (default).
     case environment
-    /// `$shared`: every environment.
+    /// `$shared` of the current collection's folder: every request of the folder and its subfolders.
+    case collection
+    /// `$shared` of the opened folder: every request.
     case shared
     /// `client.global`: this folder's runtime variables, not written to any env file.
     case runtime
@@ -21,7 +23,7 @@ struct MissingVariableDraft: Identifiable, Hashable {
 
     init(name: String, hasEnvironment: Bool) {
         self.name = name
-        scope = hasEnvironment ? .environment : .shared
+        scope = hasEnvironment ? .environment : .collection
         location = VariableCatalog.suggestedLocation(for: name)
     }
 
@@ -49,8 +51,10 @@ extension Workspace {
             globals.save()
             obtainedTokens = obtainedTokens
             return nil
+        case .collection:
+            addVariable(name, env: EnvironmentSet.sharedKey, folder: envScopeFolder, value: draft.value, location: draft.location)
         case .shared:
-            addVariable(name, env: EnvironmentSet.sharedKey, value: draft.value, location: draft.location)
+            addVariable(name, env: EnvironmentSet.sharedKey, folder: "", value: draft.value, location: draft.location)
         case .environment:
             addVariable(name, env: selectedEnvironment ?? EnvironmentSet.sharedKey, value: draft.value, location: draft.location)
         }
@@ -189,17 +193,12 @@ struct AddMissingVariableForm: View {
                     ServerSuggestionsMenu(suggestions: suggestions) { draft.value = $0 }
                 }
             }
-            Picker("Scope", selection: $draft.scope) {
-                Text(workspace.selectedEnvironment ?? "No environment").tag(NewValueScope.environment)
-                Text("$shared").tag(NewValueScope.shared)
-                Text("Runtime").tag(NewValueScope.runtime)
-            }
-            .pickerStyle(.segmented)
-            .disabled(false)
+            NewValueScopePicker(scope: $draft.scope)
             if draft.scope == .runtime {
                 Text("client.global: kept for this folder, not written to an env file.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
+                NewValueScopeNote(scope: draft.scope)
                 Picker("Store in", selection: $draft.location) {
                     Text("env.json (committed)").tag(EnvironmentStore.Location.publicFile)
                     Text("Private env (git-ignored)").tag(EnvironmentStore.Location.privateFile)
@@ -230,7 +229,7 @@ struct AddMissingVariableForm: View {
         .padding(16)
         .frame(minWidth: 320, idealWidth: 380, maxWidth: 440)
         .onAppear {
-            if draft.scope == .environment, workspace.selectedEnvironment == nil { draft.scope = .shared }
+            if draft.scope == .environment, workspace.selectedEnvironment == nil { draft.scope = .collection }
         }
         .initialFocus($valueFocused, true)
     }
@@ -259,12 +258,8 @@ struct AddAllMissingVariablesForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Add \(names.count) Variables").font(.headline)
-            Picker("Scope", selection: $scope) {
-                Text(workspace.selectedEnvironment ?? "No environment").tag(NewValueScope.environment)
-                Text("$shared").tag(NewValueScope.shared)
-                Text("Runtime").tag(NewValueScope.runtime)
-            }
-            .pickerStyle(.segmented)
+            NewValueScopePicker(scope: $scope)
+            NewValueScopeNote(scope: scope)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach($drafts) { $d in
@@ -303,7 +298,7 @@ struct AddAllMissingVariablesForm: View {
         .frame(minWidth: 340, idealWidth: 440, maxWidth: 520)
         .onAppear {
             let hasEnv = workspace.selectedEnvironment != nil
-            if !hasEnv { scope = .shared }
+            if !hasEnv { scope = .collection }
             drafts = names.map { MissingVariableDraft(name: $0, hasEnvironment: hasEnv) }
         }
         .initialFocus($focusedName, names.first)
@@ -323,5 +318,46 @@ struct AddAllMissingVariablesForm: View {
         case .privateFile: "private env"
         case .keychain: "Keychain"
         }
+    }
+}
+
+/// Where a new value goes: the environment, the current collection, every folder or the session.
+struct NewValueScopePicker: View {
+    @Environment(Workspace.self) private var workspace
+    @Binding var scope: NewValueScope
+
+    var body: some View {
+        Picker("Scope", selection: $scope) {
+            Text(workspace.selectedEnvironment ?? "No environment").tag(NewValueScope.environment)
+            Text("Collection").tag(NewValueScope.collection)
+            // At the opened folder the collection is every folder already.
+            if !workspace.envScopeFolder.isEmpty { Text("All folders").tag(NewValueScope.shared) }
+            Text("Runtime").tag(NewValueScope.runtime)
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
+/// The env file a scope writes to and the requests that see the value.
+struct NewValueScopeNote: View {
+    @Environment(Workspace.self) private var workspace
+    let scope: NewValueScope
+
+    var body: some View {
+        let folder = workspace.envScopeFolder
+        let text: String? = switch scope {
+        case .environment:
+            workspace.selectedEnvironment.map { env in
+                let dir = workspace.envScopes.relativeDirectory(of: workspace.envStore(for: env))
+                return "“\(env)” in \(dir.isEmpty ? "" : dir + "/")http-client.env.json: requests of \(dir.isEmpty ? "every folder" : dir + "/") in this environment."
+            }
+        case .collection:
+            folder.isEmpty
+                ? "$shared of the opened folder: every request, in every environment."
+                : "$shared in \(folder)/http-client.env.json: every request of \(folder)/ and its subfolders, in every environment."
+        case .shared: "$shared of the opened folder: every request, in every environment."
+        case .runtime: nil
+        }
+        if let text { Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
     }
 }

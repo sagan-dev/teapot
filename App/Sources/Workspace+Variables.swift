@@ -9,7 +9,7 @@ extension Workspace {
 
     /// Masks Keychain / private values of the selected environment and tokens obtained this session.
     var redactor: Redactor {
-        var r = Redactor(secrets: envStore.secretValues(for: selectedEnvironment, secrets: secrets))
+        var r = Redactor(secrets: envChain.secretValues(for: selectedEnvironment, secrets: secrets))
         r.add(obtainedTokens)
         // Cookie values of the jar are masked too (Settings ▸ "Mask cookie values").
         if UserDefaults.standard.object(forKey: "maskCookieValues") as? Bool ?? true, let jar = currentCookieJar {
@@ -27,21 +27,48 @@ extension Workspace {
 
     // MARK: Catalog
 
-    func variableCatalog(environment: String?) -> VariableCatalog {
-        VariableCatalog.build(
-            environment: environment, store: envStore(for: environment), secrets: secrets,
-            fileVariables: selectedFile?.parsed.variables ?? [:], fileName: selectedFile?.name,
+    /// Every variable of the current collection in `environment`: the file's `@variables`, the
+    /// env files of the collection and its parents, `client.global`.
+    func variableCatalog(environment: String?, file: HTTPFileDocument? = nil) -> VariableCatalog {
+        // The selected file's `@variables` count only while its folder is the collection shown.
+        let file = file ?? selectedFile.flatMap { envScopes.chainDirectories(for: $0.url).first == envScopeFolder ? $0 : nil }
+        return VariableCatalog.build(
+            environment: environment, chain: envChain, secrets: secrets,
+            fileVariables: file?.parsed.variables ?? [:], fileName: file?.name,
             globals: globals.variables
         )
     }
 
     /// The Data tab's variables table for `request` (selected environment, the file's folders).
     func variableUsage(of request: HTTPRequestDefinition, in file: HTTPFileDocument) -> [RequestVariableUsage] {
-        let catalog = VariableCatalog.build(
-            environment: selectedEnvironment, store: envStore(for: selectedEnvironment), secrets: secrets,
-            fileVariables: file.parsed.variables, fileName: file.name, globals: globals.variables
-        )
-        return RequestVariableUsage.usage(of: request, in: file.parsed, fileText: file.text, catalog: catalog)
+        RequestVariableUsage.usage(of: request, in: file.parsed, fileText: file.text,
+                                   catalog: variableCatalog(environment: selectedEnvironment, file: file))
+    }
+
+    // MARK: Collections
+
+    /// Folders of the current collection, nearest first ("" = the opened folder): where a
+    /// collection variable can go.
+    var collectionFolders: [String] { envChain.folders.isEmpty ? [""] : envChain.folders }
+
+    /// "Collection “payments”", or "All folders" for the opened folder.
+    func collectionTitle(_ folder: String) -> String {
+        folder.isEmpty ? "All folders" : "Collection “\((folder as NSString).lastPathComponent)”"
+    }
+
+    /// Where a candidate comes from, for scope columns: the environment, the collection, …
+    func scopeTitle(_ c: VariableCatalog.Candidate) -> String {
+        guard c.isCollectionVariable, let folder = c.folder else { return c.scope }
+        return collectionTitle(folder)
+    }
+
+    /// `api/http-client.env.json` · dev: the env file of a candidate.
+    func envFileDescription(_ c: VariableCatalog.Candidate) -> String {
+        let file = c.source == .publicEnv ? EnvironmentSet.publicFileName : EnvironmentSet.privateFileName
+        let dir = c.folder ?? ""
+        let path = dir.isEmpty ? file : "\(dir)/\(file)"
+        let scope = c.isCollectionVariable ? "$shared · \(collectionTitle(dir))" : c.scope
+        return c.source == .keychain ? "Keychain · \(dir.isEmpty ? "" : dir + " · ")\(scope)" : "\(path) · \(scope)"
     }
 
     /// `{{names}}` of the current `.http` file that nothing defines.
@@ -52,10 +79,11 @@ extension Workspace {
 
     // MARK: Editing
 
-    /// Edits the env files `env` belongs to for the selected file: the directory it is defined
-    /// in, else the nearest directory with an env file, else the file's own directory (new files).
-    func mutateEnvironments(env: String?, _ change: (inout EnvironmentStore) throws -> Void) {
-        var store = envStore(for: env)
+    /// Edits the env files of `folder` (a collection), else the ones `env` belongs to for the
+    /// current collection: the directory it is defined in, else the nearest directory with an env
+    /// file, else the collection's own directory (new files).
+    func mutateEnvironments(env: String?, folder: String? = nil, _ change: (inout EnvironmentStore) throws -> Void) {
+        var store = folder.map { envScopes.store(at: $0) } ?? envStore(for: env)
         do {
             try change(&store)
             try envScopes.save(store)
@@ -68,26 +96,27 @@ extension Workspace {
         configureAuth()
     }
 
-    func updateVariable(_ name: String, env: String, value: String) {
-        mutateEnvironments(env: env) { try $0.update(value, name: name, env: env, secrets: secrets) }
+    func updateVariable(_ name: String, env: String, folder: String? = nil, value: String) {
+        mutateEnvironments(env: env, folder: folder) { try $0.update(value, name: name, env: env, secrets: secrets) }
     }
 
-    func addVariable(_ name: String, env: String, value: String, location: EnvironmentStore.Location) {
+    /// `folder`: a collection variable (`env` = `$shared`) of that folder.
+    func addVariable(_ name: String, env: String, folder: String? = nil, value: String, location: EnvironmentStore.Location) {
         let n = name.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty else { return }
-        mutateEnvironments(env: env) { try $0.set(value, name: n, env: env, location: location, secrets: secrets) }
+        mutateEnvironments(env: env, folder: folder) { try $0.set(value, name: n, env: env, location: location, secrets: secrets) }
     }
 
-    func removeVariable(_ name: String, env: String) {
-        mutateEnvironments(env: env) { try $0.remove(name, env: env, secrets: secrets) }
+    func removeVariable(_ name: String, env: String, folder: String? = nil) {
+        mutateEnvironments(env: env, folder: folder) { try $0.remove(name, env: env, secrets: secrets) }
     }
 
-    func moveToKeychain(_ name: String, env: String, synchronizable: Bool) {
-        mutateEnvironments(env: env) { try $0.moveToKeychain(name, env: env, synchronizable: synchronizable, secrets: secrets) }
+    func moveToKeychain(_ name: String, env: String, folder: String? = nil, synchronizable: Bool) {
+        mutateEnvironments(env: env, folder: folder) { try $0.moveToKeychain(name, env: env, synchronizable: synchronizable, secrets: secrets) }
     }
 
-    func moveToPrivateFile(_ name: String, env: String) {
-        mutateEnvironments(env: env) { try $0.moveToPrivateFile(name, env: env, secrets: secrets) }
+    func moveToPrivateFile(_ name: String, env: String, folder: String? = nil) {
+        mutateEnvironments(env: env, folder: folder) { try $0.moveToPrivateFile(name, env: env, secrets: secrets) }
     }
 
     /// Migration helper: every plain value of `http-client.private.env.json` → Keychain.

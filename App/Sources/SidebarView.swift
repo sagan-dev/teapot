@@ -289,6 +289,7 @@ struct TreeFilterMenu: View {
 /// One row of the tree.
 private struct TreeRowView: View {
     @Environment(Workspace.self) private var workspace
+    @Environment(\.openTool) private var openTool
     let row: OutlineRow<RequestTreeItem>
     let state: TreeState
     @Binding var trashing: HTTPFileDocument?
@@ -389,6 +390,11 @@ private struct TreeRowView: View {
     @ViewBuilder
     private func folderMenu(_ path: String) -> some View {
         Button("New HTTP File in Folder…", systemImage: "doc.badge.plus") { workspace.presentNewFile(in: path) }
+        // The folder is a collection: its environments and variables (`http-client.env.json`).
+        Button("Environments & Variables…", systemImage: "curlybraces.square") {
+            workspace.sidebarSelection = .folder(path)
+            openTool(id: "variables")
+        }
         let specs = workspace.specs(attachedTo: path)
         Divider()
         AttachSpecMenu(folder: path, addingURL: $addingURL, urlFolder: $urlFolder)
