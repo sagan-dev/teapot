@@ -168,7 +168,7 @@ extension Workspace {
 
     /// Discovered spec files (by name) + specs listed in `.teapot/collections.json`.
     func reloadCollections() {
-        guard let folderURL else { collections = []; return }
+        guard let folderURL else { collections = []; forgetRemovedCollections(); return }
         do {
             collectionsConfig = try CollectionsConfig.load(from: folderURL)
             collectionsError = nil
@@ -210,6 +210,7 @@ extension Workspace {
             return c
         }
         collections = list
+        forgetRemovedCollections()
         // Only the folder's first load expands the first rows; later reloads keep the user's state.
         expandedCollections = SidebarExpansion.reloaded(expandedCollections, seeded: &collectionsExpansionSeeded,
                                                         ids: list.map(\.id), defaultExpanded: 2)
@@ -223,6 +224,20 @@ extension Workspace {
             }
         }
         resolveSpecAttachments()
+    }
+
+    /// Drops what still points at a spec that is no longer listed (a top-level API folder moved
+    /// to the Trash, Remove Collection, Hide from Sidebar): the selected spec or operation row,
+    /// its operation sessions and a pending "new folder named after the API".
+    func forgetRemovedCollections() {
+        let listed = Dictionary(collections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        switch sidebarSelection {
+        case .collection(let id)?, .operation(let id, _)?:
+            if listed[id] == nil { sidebarSelection = nil }
+        default: break
+        }
+        sessions = sessions.filter { listed[$0.value.collection.id] === $0.value.collection }
+        pendingAPIFolders = pendingAPIFolders.filter { listed[$0.key] != nil }
     }
 
     /// Refresh (⌘R on a spec): a conditional GET for a spec added by URL, a re-read for a file.
@@ -416,8 +431,10 @@ extension Workspace {
     /// The editable request of an operation (created on first open, kept for the app session).
     func session(collectionID: String, operationID: String) -> OperationSession? {
         let key = collectionID + " " + operationID
-        if let s = sessions[key] { return s }
-        guard let c = collection(id: collectionID), let doc = c.document, let op = doc.operation(id: operationID) else { return nil }
+        guard let c = collection(id: collectionID) else { return nil }
+        // A session of an earlier instance of the spec (removed, then added again) is not reused.
+        if let s = sessions[key], s.collection === c { return s }
+        guard let doc = c.document, let op = doc.operation(id: operationID) else { return nil }
         let s = OperationSession(collection: c, document: doc, operation: op)
         sessions[key] = s
         return s
