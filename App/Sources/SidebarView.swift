@@ -294,7 +294,7 @@ struct TreeRowView: View {
     @Environment(Workspace.self) private var workspace
     @Environment(\.openTool) private var openTool
     let row: OutlineRow<RequestTreeItem>
-    /// Folders and path groups: the path below the parent row (`a / b` for compacted folders).
+    /// Folders and path groups: the path below the parent row (`a/b` for compacted folders).
     let title: String?
     let state: TreeState
     @Binding var trashing: HTTPFileDocument?
@@ -384,9 +384,9 @@ struct TreeRowView: View {
             OutlineDisclosureRow(row: row, toggle: { workspace.toggleTag(sid, tag) }) {
                 HStack(spacing: 6) {
                     Image(systemName: isFile ? "doc.text" : "folder").font(.caption).foregroundStyle(.tertiary)
-                    Text(title ?? tag).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    TreePathTitle(title: title ?? tag).foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(count) unused").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("\(count) unused").font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { workspace.toggleTag(sid, tag) }
@@ -480,6 +480,63 @@ struct TreeRowView: View {
     }
 }
 
+/// The title of a folder or path-group row, `graph/device-categories` for a compacted chain. Short
+/// of room, the leading segments give way first (`gr…/device-categories`) and the last segment,
+/// the node the row opens, is cut at its start, never at its end.
+struct TreePathTitle: View {
+    let title: String
+
+    var body: some View {
+        content.layoutPriority(1)
+    }
+
+    @ViewBuilder private var content: some View {
+        let slash = title.lastIndex(of: "/")
+        let head = slash.map { String(title[...$0]) } ?? ""
+        let last = slash.map { String(title[title.index(after: $0)...]) } ?? title
+        if head.isEmpty {
+            Text(last).lineLimit(1).truncationMode(.head)
+        } else {
+            PathTitleLayout {
+                Text(head).lineLimit(1).truncationMode(.middle).clipped()
+                Text(last).lineLimit(1).truncationMode(.head)
+            }
+        }
+    }
+}
+
+/// The leading segments and the last one side by side: the last gets its whole width first (cut at
+/// its start only when it alone is too wide); the leading ones get what is left, and are left out
+/// when that is too little for more than an ellipsis.
+private struct PathTitleLayout: Layout {
+    static let minHead: CGFloat = 28
+
+    private func widths(_ subviews: Subviews, _ width: CGFloat?) -> (head: CGFloat, last: CGFloat) {
+        let head = subviews[0].sizeThatFits(.unspecified).width
+        let last = subviews[1].sizeThatFits(.unspecified).width
+        guard let width, width < head + last else { return (head, last) }
+        let lastWidth = min(last, width)
+        let rest = width - lastWidth
+        return (rest >= Self.minHead ? rest : 0, rest >= Self.minHead ? lastWidth : width)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let w = widths(subviews, proposal.width)
+        let height = subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+        return CGSize(width: w.head + w.last, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let w = widths(subviews, bounds.width)
+        let head = ProposedViewSize(width: w.head, height: bounds.height)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: head)
+        // A cut title is narrower than the width it was given: the last segment follows it directly.
+        let used = w.head > 0 ? min(w.head, subviews[0].sizeThatFits(head).width) : 0
+        subviews[1].place(at: CGPoint(x: bounds.minX + used, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: w.last, height: bounds.height))
+    }
+}
+
 /// Folder row: icon, name, request count; under it the badge of each spec attached to it.
 private struct FolderRowContent: View {
     @Environment(Workspace.self) private var workspace
@@ -496,9 +553,9 @@ private struct FolderRowContent: View {
             HStack(spacing: 6) {
                 Image(systemName: isScratch ? "tray" : "folder")
                     .foregroundStyle(RowTint())
-                Text(isScratch ? "Scratch" : title ?? TreeFolder.name(path)).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                TreePathTitle(title: isScratch ? "Scratch" : title ?? TreeFolder.name(path)).fontWeight(.medium)
                 Spacer(minLength: 4)
-                Text("\(counts.requests)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                Text("\(counts.requests)").font(.caption.monospacedDigit()).foregroundStyle(.tertiary).fixedSize()
             }
             ForEach(specs) { spec in
                 HStack(spacing: 6) {
@@ -1040,12 +1097,18 @@ enum TreeSnapshot {
             let end = rows[(start + 1)...].firstIndex { $0.depth <= rows[start].depth } ?? rows.endIndex
             shown = Array(rows[start..<end])
         }
+        // `-TeapotRowShotWidth`: a narrower column (truncation of long titles).
+        let width = UserDefaults.standard.double(forKey: "TeapotRowShotWidth") > 0 ? UserDefaults.standard.double(forKey: "TeapotRowShotWidth") : 380
         func column(_ scheme: ColorScheme) -> some View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(shown) { row in
                     Group {
-                        // Swipe actions do not render outside a list: files and requests drawn here.
+                        // Swipe actions do not render outside a list: folders, files and requests drawn here.
                         switch row.payload {
+                        case .folder(let path):
+                            OutlineDisclosureRow(row: row, toggle: {}) {
+                                FolderRowContent(path: path, title: titles[row.id], state: state, trashingSpec: .constant(nil))
+                            }
                         case .file(let path):
                             if let file = workspace.file(atTreePath: path) {
                                 OutlineDisclosureRow(row: row, toggle: {}) { FileRowContent(file: file, isSelected: false) }
@@ -1066,7 +1129,7 @@ enum TreeSnapshot {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.vertical, 10).frame(width: 380)
+            .padding(.vertical, 10).frame(width: width)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, scheme)
         }

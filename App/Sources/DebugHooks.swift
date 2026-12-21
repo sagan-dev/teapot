@@ -426,8 +426,10 @@ enum DebugHooks {
                 }
             case "paths":
                 // A spec with several path levels attached to a folder: its operations grouped by
-                // path (folders per static segment, a request file per path), compact folders, and
-                // one request already added (a real `consent-srv/v2/consents.http`).
+                // path (folders per static segment, a request file per path), compact folders (a
+                // path folder with one child is one row: `graph/device-categories`,
+                // `audit-srv/admin/v1/events`), and one request already added (a real
+                // `consent-srv/v2/consents.http`, its folders on disk compacted to `consent-srv/v2`).
                 guard let root = workspace.folderURL else { log("FAIL paths"); break }
                 let folder = root.appendingPathComponent("Device Hub", isDirectory: true)
                 let consents = folder.appendingPathComponent("consent-srv/v2", isDirectory: true)
@@ -658,6 +660,12 @@ extension DebugHooks {
         delete: {summary: Withdraw consent, operationId: withdrawConsent, responses: {"204": {description: Withdrawn}}}
       /consent-srv/v2/purposes:
         get: {summary: List purposes, operationId: listPurposes, responses: {"200": {description: OK}}}
+      /access-srv/graph/device-categories:
+        post: {summary: Link device categories, operationId: linkDeviceCategories, responses: {"201": {description: Linked}}}
+      /access-srv/device-categories/{id}:
+        get: {summary: Get a device category, operationId: getDeviceCategory, responses: {"200": {description: OK}}}
+      /audit-srv/admin/v1/events:
+        get: {summary: List audit events, operationId: listAuditEvents, responses: {"200": {description: OK}}}
       /health:
         get: {summary: Health, operationId: health, responses: {"200": {description: OK}}}
     """

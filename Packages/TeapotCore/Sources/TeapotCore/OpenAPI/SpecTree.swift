@@ -623,10 +623,14 @@ public enum RequestTree {
         return rootSpecs + children(of: "")
     }
 
-    /// Compact folders (VS Code): a folder (or a path group of folders) without requests of its
-    /// own and with exactly one subfolder is shown merged with it, `a / b / c`, so one click opens
-    /// the level that has requests. A folder with requests, a spec, or two subfolders ends the
-    /// chain. Only the display: the folders on disk stay as they are.
+    /// Compact folders (VS Code): a folder without requests of its own and with exactly one
+    /// subfolder is shown merged with it, `a/b/c`, so one click opens the level that has requests.
+    /// A folder with requests, a spec, or two subfolders ends the chain. A path group of an
+    /// OpenAPI spec merges the same way, and also into its only request file (`graph` holding only
+    /// `graph/device-categories.http` is one `graph/device-categories` row): the merged row is the
+    /// deepest node, with its id, expansion and actions. Folders on disk never merge into a file
+    /// (as in VS Code: the folder row keeps its menu and counts). Only the display: the folders on
+    /// disk stay as they are.
     static func compacted(_ nodes: [OutlineNode<RequestTreeItem>],
                           canMerge: (String) -> Bool = { _ in true }) -> [OutlineNode<RequestTreeItem>] {
         nodes.map { node in
@@ -642,12 +646,12 @@ public enum RequestTree {
                                   _ canMerge: (String) -> Bool) -> Bool {
         switch (parent.payload, child.payload) {
         case (.folder(let p), .folder): canMerge(p)
-        case (.tag(_, let p), .tag(_, let c)): !p.hasSuffix(".http") && !c.hasSuffix(".http")
+        case (.tag(_, let p), .tag): !p.hasSuffix(".http")
         default: false
         }
     }
 
-    /// Row titles of folders and path groups: the path below the parent row, `a / b / c` for a
+    /// Row titles of folders and path groups: the path below the parent row, `a/b/c` for a
     /// compacted chain (`.http` dropped from request-file groups).
     public static func titles(_ nodes: [OutlineNode<RequestTreeItem>]) -> [SidebarRowID: String] {
         var out: [SidebarRowID: String] = [:]
@@ -672,7 +676,7 @@ public enum RequestTree {
 
     static func title(_ path: String, below base: String) -> String {
         let rest = !base.isEmpty && path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path
-        return rest.split(separator: "/").joined(separator: " / ")
+        return rest.split(separator: "/").joined(separator: "/")
     }
 
     /// Visible rows; with a filter or "only drift" everything is expanded.
