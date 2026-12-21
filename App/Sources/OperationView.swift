@@ -176,6 +176,8 @@ private struct OperationRequestBar: View {
                 .help("Base URL: servers of the spec or {{baseUrl}} from the environment")
                 .popover(isPresented: $showServers, arrowEdge: .bottom) {
                     ServerPicker(session: session).padding(14).frame(width: 380)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .presentationCompactAdaptation(.popover)
                 }
             }
             .padding(.horizontal, 10)
@@ -235,17 +237,42 @@ private struct ServerPicker: View {
         let envBase = workspace.environments.variables(for: workspace.selectedEnvironment)["baseUrl"]
         VStack(alignment: .leading, spacing: 10) {
             Text("Base URL").font(.headline)
-            Picker("Server", selection: Binding(
+            let selected = Binding(
                 get: { settings.server ?? -1 },
                 set: { v in workspace.updateSettings(for: session.collection) { $0.server = v < 0 ? nil : v } }
-            )) {
-                Text(envBase.map { "Environment baseUrl (\($0))" } ?? "Automatic ({{baseUrl}} if defined, else first server)").tag(-1)
-                ForEach(Array(servers.enumerated()), id: \.offset) { i, server in
-                    Text(server.description.map { "\($0) — \(server.url)" } ?? server.url).tag(i)
-                }
+            )
+            let options: [(tag: Int, title: String)] =
+                [(-1, envBase.map { "Environment baseUrl (\($0))" } ?? "Automatic ({{baseUrl}} if defined, else first server)")]
+                + servers.enumerated().map { i, server in (i, server.description.map { "\($0) — \(server.url)" } ?? server.url) }
+            #if os(macOS)
+            Picker("Server", selection: selected) {
+                ForEach(options, id: \.tag) { Text($0.title).tag($0.tag) }
             }
             .radioPickerStyle()
             .labelsHidden()
+            #else
+            // A menu picker in a popover clips long URLs and does not size the popover: the options
+            // as rows that wrap, the chosen one checked.
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(options, id: \.tag) { option in
+                    Button {
+                        selected.wrappedValue = option.tag
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: selected.wrappedValue == option.tag ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(selected.wrappedValue == option.tag ? Color.accentColor : .secondary)
+                            Text(option.title)
+                                .multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            #endif
             let index = settings.server ?? (envBase == nil ? 0 : -1)
             if servers.indices.contains(index), !servers[index].variables.isEmpty {
                 Divider()
