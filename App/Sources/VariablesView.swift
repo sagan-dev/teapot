@@ -119,10 +119,10 @@ struct VariablesView: View {
     }
 
     private static let columns = [
-        ZebraColumn(title: "Name", width: 170),
+        ZebraColumn(title: "Name", width: 150),
         ZebraColumn(title: "Value"),
-        ZebraColumn(title: "Source", width: 150),
-        ZebraColumn(title: "Scope", width: 190),
+        ZebraColumn(title: "Source", width: 125),
+        ZebraColumn(title: "Scope", width: 110),
     ]
 
     @ViewBuilder
@@ -292,6 +292,48 @@ private struct VariableValueCell: View {
     }
 }
 
+/// Full-width, multi-line editor for the winning value in the inspector – the table cell is too narrow
+/// for long values (URLs, tokens, JSON).
+private struct VariableValueEditor: View {
+    let candidate: VariableCatalog.Candidate
+    let revealed: Bool
+    let commit: (String) -> Void
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    private var masked: Bool { (candidate.source == .keychain || candidate.source == .privateEnv) && !revealed }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("VALUE").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Group {
+                if masked {
+                    SecureField("value", text: $text)
+                        .onSubmit { commit(text) }
+                } else {
+                    TextField("value", text: $text, axis: .vertical)
+                        .lineLimit(1...10)
+                        .foregroundStyle(Color(nsColor: Theme.jsonString))
+                }
+            }
+            .codeInput()
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5, design: .monospaced))
+            .focused($focused)
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background.secondary, in: .rect(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focused ? Color.accentColor : .clear, lineWidth: 1))
+        }
+        .onAppear { text = candidate.value ?? "" }
+        .onChange(of: candidate.value) { _, v in if !focused { text = v ?? "" } }
+        .onChange(of: focused) { _, f in
+            if !f, text != (candidate.value ?? "") { commit(text) }
+        }
+        .onDisappear { if text != (candidate.value ?? "") { commit(text) } }
+    }
+}
+
 /// Right column: the resolution chain of the selected variable and storage actions.
 private struct VariableInspector: View {
     @Environment(Workspace.self) private var workspace
@@ -319,6 +361,13 @@ private struct VariableInspector: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                         .help("Reveal or hide secret values")
+                    }
+
+                    if [.publicEnv, .privateEnv, .keychain].contains(row.winner.source), row.winner.value != nil {
+                        VariableValueEditor(candidate: row.winner, revealed: revealed.contains(row.name)) { value in
+                            workspace.updateVariable(row.name, env: row.winner.scope, folder: row.winner.folder, value: value)
+                        }
+                        .id(row.id)
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
