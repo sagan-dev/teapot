@@ -39,6 +39,8 @@ targets:
         buildPhase: resources
     dependencies:
       - package: TeapotCore
+    scheme:
+      testTargets: [TeapotTests]
     entitlements:
       path: App/macOS/Teapot.entitlements
       properties:
@@ -76,6 +78,23 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_PREVIEWS: YES
         COMBINE_HIDPI_IMAGES: YES
+
+  # Unit tests of the app's model. Not hosted: the sources are compiled into the bundle, so the
+  # sandboxed app (and its container) is not launched.
+  TeapotTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: App/Tests
+      - path: App/Sources
+      - path: App/macOS
+        excludes: [TeapotApp.swift, Info.plist, "*.entitlements"]
+    dependencies:
+      - package: TeapotCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.sagan.teapot.tests
+        GENERATE_INFOPLIST_FILE: YES
 
   # iPad and iPhone app (M8, M11): same bundle id as the macOS app (universal purchase).
   TeapotPad:

@@ -161,6 +161,8 @@ extension Workspace {
     /// A spec finished loading: remember its operations (removed ones are flagged on requests)
     /// and attach it again (its operations decide where).
     func collectionDidLoad(_ collection: APICollection) {
+        // Removed (or replaced by a reload) while it was loading: nothing of it is shown any more.
+        guard collections.contains(where: { $0 === collection }) else { return }
         if let doc = collection.document {
             let removed = specSnapshots?.record(specID: collection.id, operations: doc.operations) ?? []
             if specRemoved[collection.id] != removed { specRemoved[collection.id] = removed }
